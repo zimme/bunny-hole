@@ -1,5 +1,21 @@
 # Bunny Hole
 
+Bunny Hole is starting fresh in Rust. The
+[runtime decision](docs/decisions/rust-runtime.md) and
+[implementation plan](docs/plan/README.md) describe the direction. The new project
+currently contains an in-memory device and route policy model, CLI argument parsing and
+login discovery rules. It has no network listener, authenticated dashboard or deployable
+tunnel yet.
+
+Run `sh scripts/check-rust.sh` with Rust 1.93.1, rustfmt and Clippy. Open the
+[interactive dashboard preview](docs/previews/dashboard.html) locally to try device and
+route approvals using synthetic data. The preview has no backend.
+
+## Earlier Deno and FRP implementation
+
+The following instructions apply to the reference implementation only. Its CLI,
+deployment template and release workflows do not build or publish the Rust project.
+
 [![ComVer compliant](https://img.shields.io/badge/ComVer-compliant-brightgreen.svg)](https://gitlab.com/staltz/comver)
 
 Bunny Hole is a self-hosted reverse HTTP tunnel for services behind NAT or a firewall.
@@ -154,7 +170,7 @@ Register a cluster before deploying the controller:
 
 ```sh
 umask 077
-bunny-hole cluster prepare --url https://hole.example.com --name home \
+bunny-hole cluster prepare --url https://bunny-hole.example.com --name home \
   --namespace bunny-hole-system --secret-name bunny-hole-home-credentials \
   > cluster-enrollment.yaml
 ```

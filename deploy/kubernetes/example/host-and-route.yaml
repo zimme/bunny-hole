@@ -4,7 +4,7 @@ metadata:
   name: home
   namespace: bunny-hole-system
 spec:
-  url: https://hole.example.com
+  url: https://bunny-hole.example.com
   transport: wss
   credentialsSecretRef:
     name: bunny-hole-home-credentials

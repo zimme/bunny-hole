@@ -1,0 +1,151 @@
+# Control plane work orders
+
+Use [RFC 0001](../rfcs/0001-rust-tunnels.md) and the [delivery rules](README.md). Each
+numbered item is a work package. Implement its steps in order, as separate reviewable
+changes when they cross an ownership boundary. Use fake clocks, deterministic ID sources
+and temporary databases in tests. No real identities or deployments.
+
+## A01 — Discovery policy
+
+**Needs** none. **Owner** `src/discovery.rs`, `tests/discovery.rs`.
+
+1. Parse a bare ASCII DNS name or explicit HTTPS origin. Accept ASCII case and normalize
+   to lowercase. Require at least two valid labels, 1–63 bytes each, 253 bytes total.
+   Reject IP literals, numeric final labels, wildcard, whitespace, user info, path
+   except explicit root, query, fragment and malformed port. Permit a nonzero explicit
+   port on explicit HTTPS only. Validate the final prefixed name too.
+2. Return an exact descriptor URL and a typed fallback decision, with no I/O. Bare names
+   try `bunny-hole.<domain>` then the apex only on authoritative NXDOMAIN. Explicit
+   origin and pinned reconnect have exactly one candidate. Never fall back on no
+   address, timeout, TLS error, redirect, HTTP status, invalid descriptor or identity
+   mismatch.
+3. Table-test all cases, exact path, label lengths, port boundaries and upper case.
+   Mutating the fallback condition must fail a test. Hand off to C01 and A02.
+
+## A02 — Bootstrap, discovery exchange and pending enrollment
+
+**Needs** A01. **Owner** `src/identity/`, `src/store/`, `tests/enrollment.rs`.
+
+1. Add the locked Rust dependencies in one owner change. Choose maintained SQLite,
+   Ed25519, random, TLS, DNS and serialization libraries. Record licenses and features.
+   Initialize the SQLite schema in a transaction, enforce foreign keys, one writer and
+   bounded busy waits. Write the signing identity with exclusive creation and
+   restrictive permissions. Missing identity beside an existing database stops startup.
+   Never regenerate silently.
+2. Serve a bounded signed descriptor over verified HTTPS. Specify the canonical
+   encoding, protocol version, management origin, host public key and allowed connector
+   endpoints. Give C02 success and tampering fixtures. C02 exclusively owns fetching,
+   trust confirmation and client key storage.
+3. Create pending enrollments with random opaque IDs, a public key fingerprint phrase, a
+   15 minute deadline and bounded admission. Derive and compare the phrase independently
+   on both sides. A duplicate request cannot update an existing key or reactivate a
+   revoked device. Expose status only to the requesting key or authenticated owner.
+4. Test restart, concurrent initial creation, interrupted writes, replay, malformed
+   keys, expired pending records, bounded denial under saturation, swapped descriptors
+   and log redaction. Hand the store transaction interface and signed fixtures to A03.
+   No bearer route authority is issued here.
+
+## A03 — Owner access
+
+**Needs** A02. **Owner** `src/owner/`, `tests/owner.rs`.
+
+1. Bootstrap the owner public key from deployment settings. Keep the offline private key
+   in a human-operated client. Define purpose-separated, length delimited proofs over
+   host ID, action, immutable object digest, revision, nonce and expiry. Store and
+   consume one-use challenges atomically.
+2. Implement registration, sign-in, recovery and credential removal with an audited
+   WebAuthn library. Require exact management origin, RP ID, user verification and one
+   challenge per flow. Never accept a device proof here.
+3. Issue short, rotating, server-side owner sessions with host-only Secure, HttpOnly,
+   SameSite cookies. Require CSRF token, exact Origin and fresh proof for writes.
+   Invalidate sessions after revocation. Test simultaneous approvals, wrong purpose,
+   stale revision, failed ceremony consumption, counter policy, revoked credential and
+   recovery after loss of every passkey.
+4. Hand A04 a verified owner command containing subject, action and expected revision.
+   Never expose a raw signature, cookie or challenge in audit records.
+
+## A04 — Durable grants and route approvals
+
+**Needs** A03. **Owner** `src/policy/`, grant migrations, `tests/grants.rs`.
+
+1. Extend the route type with distinct HTTP and HTTPS target schemes, verified origin
+   name and port. Retain the plain HTTP default for the C01 grammar. Require explicit
+   trust roots for private TLS and reject target changes on replay. Extend the
+   [local model](../../src/lib.rs) with stable enrollment IDs, revisions and durable
+   grant limits. Device approval changes pending to active with zero grants. Permit
+   exact web names or protocol-specific mapped port ranges, bounded lifetimes and
+   quotas. Reserve management names and ports. Reject ambiguous overlapping policies.
+   Random allocation draws only from an explicitly authorized namespace or pool.
+2. Give every request a unique ID and immutable canonical digest including enrollment,
+   public binding, origin scheme, exact destination, private-network consent, lifetime
+   and revision. Reject missing or stale grants. An exact automatic grant can proceed. A
+   confirmation grant waits for one matching, unexpired owner command. Bind confirmation
+   to that request only.
+3. Check current authorization again inside each mutation transaction. In the same
+   transaction update state, advance revision, record audit event and enqueue disconnect
+   or cleanup work. A terminal revocation wins against delayed confirmations, session
+   issuance and provisioning callbacks.
+4. Race revocation against each asynchronous boundary. Test target substitution, role
+   confusion, overlapping grants, quota contention, private network opt-in, retries,
+   restart and audit bounds. Mutate the transactional status check. Return a versioned
+   authorization decision to A05 and A06.
+
+## A05 — Authenticated session ownership
+
+**Needs** A04 and R01. **Owner** `src/session/`, `tests/sessions.rs`.
+
+1. Specify the wire transcript with R01 before implementing either end. Challenge
+   possession of the enrolled key with a fresh random nonce valid for at most 60
+   seconds. Bind both identities, connection nonce, protocol version, transport and
+   expiry. Verify a host-signed, single-use admission on the same connection. Never
+   reuse admission for route administration.
+2. One serialized owner installs a new session only after authentication and the final
+   active-device check. Increment a generation, invalidate old dispatch, cancel old work
+   and await bounded cleanup. No stale close callback can remove a newer session.
+   Restart starts offline. Use jittered bounded reconnects and fresh proofs.
+   Authentication failure terminates fallback.
+3. Test out-of-order success, concurrent replacement, expired admission, duplicate
+   nonce, transport substitution, heartbeat loss, blocked shutdown and revocation during
+   handshake. Mutate the generation comparison. Hand runtime workers a session handle
+   with cancellation, never a global token.
+
+## A06 — Reservations, leases and dispatch
+
+**Needs** A04 and A05. **Owner** `src/routes/`, route migrations, `tests/leases.rs`.
+
+1. Allocate a unique normalized hostname or a unique pair of protocol and public port
+   inside a transaction. Keep local port separate. Check capacity, ownership,
+   authorization revision and provisioning status. Store pending, provisioning, ready,
+   offline, retiring and failed states independently of temporary or persistent
+   lifetime. Record operation IDs and idempotent results.
+2. Use short renewable host-enforced leases for temporary routes. Record absolute expiry
+   for recovery and use monotonic deadlines while running. Persistent reservations
+   survive offline periods. No route forwards without a current session, valid grant,
+   confirmed local binding and verified ingress. Limit a delta to its own route. Release
+   a name only after verified cleanup and a quarantine interval.
+3. Dispatch by immutable route ID, revision and session generation. Never trust a
+   viewer-supplied destination. On revocation fence dispatch before cleanup. Replay
+   durable cleanup intent after crashes. Ignore stale acknowledgements.
+4. Test simultaneous allocators, overlapping TCP and UDP port numbers, ambiguous
+   commits, clock jumps, lease renewal at expiry, parent crash, delayed deletion after
+   reassignment, offline restore and independent active streams. Provide read-only
+   snapshots and durable operation status to A07.
+
+## A07 — Management API and host process
+
+**Needs** A02–A06. **Owner** `src/bin/bunny-hole-host.rs`, `src/api/`,
+`docs/rfcs/control.openapi.yaml`, `tests/control.rs`.
+
+1. Freeze a new OpenAPI contract and fixtures before wiring clients. Separate public
+   discovery, pending enrollment, device-signed commands and owner-only approval, grant,
+   revocation and audit endpoints. Include typed errors, expected revision, operation ID
+   and paginated snapshots. Require request size, time and concurrency ceilings. Do not
+   copy the Deno wire contract.
+2. Wire listeners, SQLite owner, runtime adapter and shutdown. Keep health separate from
+   readiness. Mark ready only after identity, migrations, listener binding and session
+   owner initialization. Drain on shutdown, reject new work, close every child and
+   report failure if cleanup times out.
+3. Exercise the real client serializer against the host with temporary SQLite and local
+   TLS. Cover unknown fields, wrong authority, replay, revoked credentials,
+   cancellation, overload, redaction and restart. Deliver signed synthetic fixtures, CLI
+   errors and a stable dashboard view model.

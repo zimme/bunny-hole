@@ -1,7 +1,7 @@
 # Agent instructions
 
-Bunny Hole is a Deno-first, security-sensitive reverse HTTP tunnel. This file is the
-canonical instruction source for all coding agents.
+Bunny Hole is a security-sensitive reverse tunnel. The new runtime is written in Rust.
+This file is the canonical instruction source for all coding agents.
 
 ## Agent workflow
 
@@ -21,7 +21,18 @@ make a change pass.
 Before changing tunnel placement, read the
 [Bunny Hole routing decision](docs/decisions/bunny-hole-edge-routing.md).
 
+For the new Rust project, read the [runtime decision](docs/decisions/rust-runtime.md)
+and [design proposal](docs/rfcs/0001-rust-tunnels.md). Follow the
+[work queue and handoff rules](docs/plan/README.md) for assignments. The old Deno and
+FRP code is reference material. Rust has no v1 compatibility requirement. Treat open RFC
+questions as unverified. Link behavior evidence when completing a work item.
+
 ## Code map
+
+- `src/`: new Rust project. Use `sh scripts/check-rust.sh` for formatting, lint,
+  behavior tests and the device identity mutation witness.
+
+### Existing Deno reference
 
 - `apps/host`: ingress, enrollment, authorization, durable state, and FRP server.
 - `apps/connector`: CLI, identity, origin policy, and supervised FRP client.
@@ -37,7 +48,7 @@ Use `docs/architecture.md` for topology, `docs/protocol.md` for the wire contrac
 complete validation environment. Check `docs/versioning.md` before public API or release
 changes.
 
-## Commands
+## Deno reference commands
 
 Use the toolchain pinned in `.tool-versions` and the Compose-native development service.
 The consumer template pins Terraform in its `.terraform-version` file. From the host:
@@ -80,12 +91,11 @@ environment variables select the pipeline.
 - Preserve one region, one host instance, and one active connector per enrollment.
 - Do not claim public WebSocket, TCP, UDP, multi-region, multi-replica, or end-to-end
   HTTP/2 support.
-- Public traffic routes only by exact configured hostname. A viewer never selects a
-  tunnel or destination.
+- HTTP routes only by exact configured hostname. TCP and UDP require explicit protocol
+  and public port grants. A viewer never selects a tunnel or destination.
 - Connector origins remain loopback-only unless explicitly opted into a private network.
-- Preserve Ed25519 challenge-response authentication, host-signed admission, the strict
-  pinned FRP profile, state transitions, streaming backpressure, cancellation, and
-  timeouts.
+- Preserve Ed25519 challenge-response authentication, host-signed admission, state
+  transitions, streaming backpressure, cancellation, and timeouts.
 - Strip internal, hop-by-hop, and spoofable forwarding headers. Never log secrets.
 - Never request credentials in an agent-controlled conversation or command. Pause while
   a human uses the dashboard or a private interactive terminal.
@@ -126,10 +136,11 @@ Read `docs/correctness.md` before changing protocol, authorization, persistence,
 lifecycle behavior. Enumerate applicable input, identity, time, lifecycle, concurrency,
 partial-effect, and exposure cases before implementation. Map each to a behavior test or
 an enforced invariant. Security changes must maintain a mutation witness in
-`scripts/correctness_check.ts`. CI runs those witnesses; a control change that outgrows
-its witness must replace the witness, not remove the gate. Never claim coverage alone
-proves correctness. Prefer explicit state/event transitions and one owner for effects,
-with awaited cleanup and bounded cancellation.
+`scripts/check-rust.sh` for Rust or `scripts/correctness_check.ts` for Deno. CI runs
+those witnesses; a control change that outgrows its witness must replace the witness,
+not remove the gate. Never claim coverage alone proves correctness. Prefer explicit
+state/event transitions and one owner for effects, with awaited cleanup and bounded
+cancellation.
 
 ## Completion
 

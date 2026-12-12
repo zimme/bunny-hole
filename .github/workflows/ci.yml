@@ -18,6 +18,17 @@ env:
   COMPOSE_BAKE: "false"
 
 jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: rust:1.93.1-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup component add clippy rustfmt
+      - run: sh scripts/check-rust.sh
+
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 45

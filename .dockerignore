@@ -11,3 +11,5 @@ docs
 tests
 *.md
 !README.md
+
+target

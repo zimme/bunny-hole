@@ -6,6 +6,9 @@ Container, Docker, Kubernetes, and upstream FRP documentation.
 Before changing tunnel placement, read the
 [Bunny Hole routing decision](decisions/bunny-hole-edge-routing.md).
 
+This page describes v1. The [Rust runtime decision](decisions/rust-runtime.md) and
+[tunnel design proposal](rfcs/0001-rust-tunnels.md) cover future work.
+
 ## Chosen architecture
 
 Bunny Hole combines a small Deno control/HTTP plane with unmodified FRP pinned in
