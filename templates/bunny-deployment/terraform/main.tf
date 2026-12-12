@@ -15,8 +15,8 @@ resource "bunnynet_compute_container_app" "host" {
   regions_allowed     = [var.region]
   regions_required    = [var.region]
   regions_max_allowed = 1
-  autoscaling_min     = 1
-  autoscaling_max     = 1
+  autoscaling_min     = var.replica_count
+  autoscaling_max     = var.replica_count
 
   container {
     name            = "host"
@@ -156,6 +156,14 @@ resource "bunnynet_compute_container_app" "host" {
     precondition {
       condition     = length(local.all_hostnames) == length(var.application_hostnames) + 2
       error_message = "management_hostname, connector_hostname, and application_hostnames must all be distinct; host routing is exact."
+    }
+
+    precondition {
+      condition = var.worker_dns_zone_domain == null ? true : alltrue([
+        for hostname in [var.management_hostname, var.connector_hostname] :
+        !(hostname == var.worker_dns_zone_domain || endswith(hostname, ".${var.worker_dns_zone_domain}"))
+      ])
+      error_message = "The management and connector hostnames are Terraform-owned and reserved; they may not be inside worker_dns_zone_domain."
     }
 
     precondition {

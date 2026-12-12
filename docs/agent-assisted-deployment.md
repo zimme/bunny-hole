@@ -91,6 +91,19 @@ and certificate/DNS validation, and never claim a setting is verified without ch
 the deployed result. Endpoint renames require a separate review because they may
 recreate a Pull Zone.
 
+## Provisioning worker and key boundary
+
+The template separates two credential domains (see its
+[`PROVISIONING.md`](../templates/bunny-deployment/PROVISIONING.md)): the protected
+Terraform workflows, and an independently deployed provisioning worker with its own
+scoped key. An agent may edit and validate the public `worker_key_scopes` declaration,
+the dedicated worker zone name/ID and the inventories. It must never create, request,
+read, paste or rotate either credential, and the worker key must not appear in a
+workflow, `tfvars`, shell argument or chat. Permission claims marked UNVERIFIED stay
+unverified until the operator reports the dashboard's actual permission names and
+resource scoping as non-secret text. If isolation to one zone or Pull Zone cannot be
+confirmed, stop and recommend reviewed provisioning rather than a broader key.
+
 ## Prompt to give an agent
 
 ```text

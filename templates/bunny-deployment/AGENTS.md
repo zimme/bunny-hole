@@ -12,6 +12,8 @@ deployment.
   `sha256:` digest. Never use `latest`, a branch, or a locally built image. A released
   `MAJOR.MINOR.0-rc.N` candidate may be used only for explicitly authorized evaluation
   with `allow_release_candidate=true`; it is not a stable release.
+- `replica_count` is fixed at 1 by validation and the persistent `state` volume is
+  required. Never relax either, or the single `region`, to make a plan pass.
 - Keep the management/public endpoint on container port 8080 and the connector endpoint
   on port 7000. Disable caching on both Pull Zones and enable WebSockets only on the
   connector Pull Zone.
@@ -19,6 +21,13 @@ deployment.
   registry token, owner private key, passkey response, connector configuration,
   Kubernetes Secret, Terraform state, or binary plan. A human supplies secrets through
   protected GitHub Environments or a separate private terminal.
+- The provisioning worker's key is a separate credential domain described in
+  `PROVISIONING.md`. It is never a Terraform variable, workflow secret, host environment
+  variable or agent-visible value. `worker_key_scopes` declares scopes for review only
+  and must select numeric resource IDs, never all resources, Magic Containers or account
+  permissions. Permission rows marked UNVERIFIED stay so until the operator confirms
+  them in the dashboard. If isolation cannot be shown, use reviewed provisioning instead
+  of broader access.
 - Planning, applying, importing, destroying, rotating, revoking, and changing DNS or TLS
   are external mutations. Do none of them without explicit human authorization.
 - AI-visible handoffs may contain only public hostnames and URLs, region, ComVer, image
@@ -35,6 +44,8 @@ Use the Terraform version in `.terraform-version` and the committed provider loc
 terraform -chdir=terraform fmt -check -recursive
 terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly
 terraform -chdir=terraform validate -no-color
+terraform -chdir=terraform test -no-color
+python3 scripts/check_contract.py && python3 scripts/test_contract.py
 ```
 
 Pull requests run only these secret-free checks. `plan` and `apply` are manual,

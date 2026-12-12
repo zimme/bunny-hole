@@ -167,3 +167,24 @@ output "deployment_handoff" {
     nextAction = var.enable_hostname_tls ? "Verify deployed edge behavior before marking the handoff verified." : "After DNS propagation, set enable_hostname_tls=true in a separately reviewed apply."
   }
 }
+
+output "ownership_inventory" {
+  description = "Secret-free resource ownership summary. Terraform owns the app, volume, endpoints, adopted Pull Zones, exact hostnames and records outside the worker zone; the provisioning worker owns only ledger-backed records inside worker_dns_zone_domain. See PROVISIONING.md."
+  value = {
+    terraform = {
+      application      = var.application_name
+      region           = var.region
+      replicaCount     = var.replica_count
+      persistentVolume = { name = "state", mountPath = "/var/lib/bunny-hole", sizeGb = var.volume_size_gb }
+      hostnames        = sort(tolist(local.all_hostnames))
+      dnsRecordKeys    = sort(keys(local.dns_records))
+    }
+    provisioningWorker = {
+      dnsZoneDomain = var.worker_dns_zone_domain
+      dnsZoneId     = var.worker_dns_zone_id
+      declaredScopes = [
+        for scope in var.worker_key_scopes : "${scope.product}.${scope.action}:${join(",", scope.resource_ids)}"
+      ]
+    }
+  }
+}

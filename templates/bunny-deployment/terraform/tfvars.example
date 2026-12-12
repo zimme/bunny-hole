@@ -37,3 +37,11 @@ enable_hostname_tls = false
 public_ghcr_registry_id = null
 # When linking Bunny DNS, pair the existing domain above with its verified ID.
 # dns_zone_id = 12345
+
+# Replica count is fixed at 1 by validation; it exists only so the contract is explicit.
+# replica_count = 1
+# Optional dedicated worker zone and its declared (review-only) key scopes. The key
+# itself is never placed here.
+# worker_dns_zone_domain = "apps.hole.example"
+# worker_dns_zone_id     = 0 # replace with the verified numeric zone ID
+# worker_key_scopes      = [{ product = "DnsZone", action = "Read", resource_ids = ["REPLACE_WITH_ZONE_ID"] }]

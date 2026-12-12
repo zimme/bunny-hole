@@ -1,0 +1,180 @@
+"""Offline static contract checks for the deployment template.
+
+Usage: python3 scripts/check_contract.py [template-root]
+
+Reads files only. It never runs Terraform, never contacts a provider and never needs a
+credential. `check(root)` returns human-readable violations; an empty list passes.
+"""
+
+from pathlib import Path
+import re
+import sys
+
+PROTECTED = {
+    "bunnynet_compute_container_app",
+    "bunnynet_pullzone",
+    "bunnynet_pullzone_hostname",
+    "bunnynet_dns_record",
+}
+SECRET_ENV = re.compile(r"(API_KEY|PRIVATE_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)", re.I)
+# Secrets that may exist in workflows. The worker key must never be one of them.
+WORKFLOW_SECRETS = {
+    "BUNNYNET_PLAN_KEY",
+    "BUNNYNET_BOOTSTRAP_KEY",
+    "BUNNYNET_APPLY_KEY",
+    "TF_TOKEN_APP_TERRAFORM_IO",
+}
+
+
+def _blocks(text, header):
+    """Yield (header_match, body) for each brace-balanced block starting at `header`."""
+    for match in re.finditer(header, text):
+        depth, i = 0, text.index("{", match.start())
+        start = i
+        while i < len(text):
+            depth += text[i] == "{"
+            depth -= text[i] == "}"
+            i += 1
+            if depth == 0:
+                break
+        yield match, text[start:i]
+
+
+def check(root):
+    root = Path(root)
+    out = []
+    tf = root / "terraform"
+    main = (tf / "main.tf").read_text()
+    variables = (tf / "variables.tf").read_text()
+
+    # Topology: one region, one instance.
+    for needle, why in [
+        ("regions_allowed     = [var.region]", "regions_allowed must be exactly [var.region]"),
+        ("regions_required    = [var.region]", "regions_required must be exactly [var.region]"),
+        ("regions_max_allowed = 1", "regions_max_allowed must be 1"),
+        ("autoscaling_min     = var.replica_count", "autoscaling_min must be var.replica_count"),
+        ("autoscaling_max     = var.replica_count", "autoscaling_max must be var.replica_count"),
+    ]:
+        if needle not in main:
+            out.append(f"topology: {why}")
+    replica = re.search(r'variable "replica_count" \{.*?\n\}', variables, re.S)
+    if not replica or "var.replica_count == 1" not in replica.group(0):
+        out.append("topology: replica_count validation must require == 1")
+    region = re.search(r'variable "region" \{.*?\n\}', variables, re.S)
+    pattern = re.search(r"regex\(\"([^\"]*)\"", region.group(0)).group(1) if region else ","
+    if "," in re.sub(r"\{\d+,\d+\}", "", pattern):
+        out.append("topology: region validation must admit exactly one code")
+
+    # Required persistent volume, mounted where the host keeps identity and state.
+    volumes = re.findall(r'\n  volume \{\s*name = "([^"]+)"\s*size = var\.volume_size_gb', main)
+    mounts = re.findall(r'volumemount \{\s*name = "([^"]+)"\s*path = "/var/lib/bunny-hole"', main)
+    if len(volumes) != 1 or volumes != mounts:
+        out.append("volume: exactly one volume sized by volume_size_gb mounted at /var/lib/bunny-hole is required")
+    size = re.search(r'variable "volume_size_gb" \{.*?\n\}', variables, re.S)
+    if not size or "var.volume_size_gb >= 1" not in size.group(0):
+        out.append("volume: volume_size_gb must be at least 1")
+
+    # Record/hostname/zone/app deletion must be blocked.
+    seen = set()
+    for tfile in tf.glob("*.tf"):
+        for match, body in _blocks(tfile.read_text(), r'resource "(\w+)" "(\w+)" \{'):
+            kind = match.group(1)
+            if kind in PROTECTED:
+                seen.add(kind)
+                if not re.search(r"lifecycle \{[^\n]*\n(?:.*\n)*?\s*prevent_destroy = true", body):
+                    out.append(f"lifecycle: {kind}.{match.group(2)} lacks prevent_destroy = true")
+    for kind in PROTECTED - seen:
+        out.append(f"lifecycle: expected resource type {kind} was not found")
+
+    # Host runtime must not carry credentials; the worker key is never Terraform input.
+    for _, body in _blocks(main, r"\n    env \{"):
+        name = re.search(r'name\s*=\s*"([^"]+)"', body).group(1)
+        if SECRET_ENV.search(name):
+            out.append(f"host-env: {name} looks like a credential and may not reach the host")
+    for tfile in tf.glob("*.tf"):
+        text = tfile.read_text()
+        if re.search(r"worker.*(api_key|secret|token)", text, re.I) and "variable" in text:
+            if re.search(r'variable "worker\w*(key|secret|token)\w*"', text) and 'variable "worker_key_scopes"' not in text:
+                out.append("worker: no variable may carry a worker credential")
+        if re.search(r'variable "\w*(api_key|secret|token|password)\w*"', text, re.I):
+            out.append(f"credential: {tfile.name} declares a credential variable")
+
+    # Key scope inputs must be bounded.
+    scopes = re.search(r'variable "worker_key_scopes" \{.*?\n\}\n', variables, re.S)
+    body = scopes.group(0) if scopes else ""
+    for needle, why in [
+        ("length(scope.resource_ids) >= 1", "empty resource_ids (all resources) must be rejected"),
+        ('"MagicContainers"', "MagicContainers must be denied to the worker key"),
+        ('"All"', "grant-all names must be rejected"),
+        ("worker_dns_zone_id", "DnsZone scopes must be pinned to the dedicated zone"),
+    ]:
+        if needle not in body:
+            out.append(f"scopes: {why}")
+
+    # Workflows.
+    wf_dir = root / ".github/workflows"
+    for wf in sorted(wf_dir.glob("*.yml")):
+        text = wf.read_text()
+        name = wf.name
+        if re.search(r"upload-artifact|actions/cache|download-artifact", text):
+            out.append(f"workflow: {name} may not upload/cache artifacts (state and plans stay private)")
+        if re.search(r"pull_request_target", text):
+            out.append(f"workflow: {name} may not use pull_request_target")
+        if re.search(r"TF_LOG|set -x|--debug|\bxtrace\b", text):
+            out.append(f"workflow: {name} enables verbose/trace logging")
+        if name != "check.yml" and re.search(r"\.tfplan|-out=|terraform (?:\S+ )?show(?!\s+-json)", text):
+            out.append(f"workflow: {name} references plan or state paths directly")
+        if re.search(r"uses:\s*\S+@(?:main|master|latest|v?\d+)\s*(?:#.*)?$", text, re.M) and not re.search(r"@[0-9a-f]{40}", text):
+            out.append(f"workflow: {name} uses mutable action references")
+        for secret in re.findall(r"secrets\.([A-Z0-9_]+)|secrets\[", text):
+            if secret and secret not in WORKFLOW_SECRETS:
+                out.append(f"workflow: {name} uses unexpected secret {secret}")
+        for dynamic in re.findall(r"secrets\[[^\]]*\]", text):
+            for key in re.findall(r"'([A-Z0-9_]+)'", dynamic):
+                if key not in WORKFLOW_SECRETS:
+                    out.append(f"workflow: {name} uses unexpected secret {key}")
+        if re.search(r"(?i)worker|provision", re.sub(r"#.*", "", "\n".join(
+                line for line in text.splitlines() if "secrets" in line))):
+            out.append(f"workflow: {name} may not reference the provisioning-worker credential")
+        if name == "check.yml":
+            if "secrets." in text or "secrets[" in text or "environment:" in text:
+                out.append("workflow: check.yml (pull-request path) may not use secrets or environments")
+        else:
+            if not re.search(r"^on:\s*\n\s+workflow_dispatch:", text, re.M) or re.search(r"^\s+(push|pull_request|schedule):", text, re.M):
+                out.append(f"workflow: {name} must be manual (workflow_dispatch only)")
+            if "github.ref_name == github.event.repository.default_branch" not in text:
+                out.append(f"workflow: {name} must be restricted to the default branch")
+            if "environment: production" not in text:
+                out.append(f"workflow: {name} must use the protected production environment")
+            if "persist-credentials: false" not in text:
+                out.append(f"workflow: {name} must not persist checkout credentials")
+
+    # Scripts must not print or retain plans, state or credentials.
+    script = (root / "scripts/deployment.sh").read_text()
+    if re.search(r"set -x|\bcat\b[^\n]*(tfplan|reviewed)|\becho\b[^\n]*BUNNYNET_API_KEY|terraform[^\n]*state pull", script):
+        out.append("script: deployment.sh prints or pulls plans, state or credentials")
+    if 'trap \'rm -rf "$plan_dir"\' EXIT' not in script or "umask 077" not in script:
+        out.append("script: deployment.sh must keep plans private (umask 077) and remove them on exit")
+    if any("GITHUB_STEP_SUMMARY" in line and re.search(r"plan_path|plan_dir|reviewed\.|\.tfplan|state", line)
+           for line in script.splitlines()):
+        out.append("script: deployment.sh writes plan or state paths to the step summary")
+
+    # The documentation inventories must exist and mark what is unverified.
+    inv = root / "PROVISIONING.md"
+    if not inv.exists():
+        out.append("docs: PROVISIONING.md (ownership and permission inventories) is missing")
+    else:
+        text = inv.read_text()
+        for heading in ("## Resource ownership inventory", "## Permission inventory", "## Queue and API boundary"):
+            if heading not in text:
+                out.append(f"docs: PROVISIONING.md lacks '{heading}'")
+        if "UNVERIFIED" not in text:
+            out.append("docs: PROVISIONING.md must mark unverified permission claims")
+    return out
+
+
+if __name__ == "__main__":
+    problems = check(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parents[1])
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    sys.exit(1 if problems else 0)

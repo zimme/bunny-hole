@@ -211,6 +211,27 @@ runtime; the controller has no owner or Bunny account credential. The Bunny Hole
 no Compose commands. Docker socket access grants daemon control; use a private proxy
 restricted to the documented GET endpoint.
 
+## Provisioning boundary and permissions
+
+The consumer template's
+[`PROVISIONING.md`](../templates/bunny-deployment/PROVISIONING.md) defines the
+infrastructure contract: one region, `replica_count = 1`, a required persistent volume,
+separate management (8080) and connector (7000) endpoints, and a ledger-backed
+provisioning worker that is deployed separately and reached only through a narrow intent
+queue/API. Terraform owns the app, volume, endpoints, adopted Pull Zones and the
+management and connector hostnames. The worker may own only records inside one dedicated
+DNS zone. Its key lives in a credential domain isolated from the host, connector,
+pull-request CI and agent commands, and is never a Terraform or workflow input. The host
+holds no Bunny credential.
+
+Bunny's scoped-key documentation describes per-product selected resources, but this
+repository has not verified the live permission names or whether hostname, certificate
+and DNS-record operations can be confined to one zone or Pull Zone. The inventories in
+`PROVISIONING.md` mark each such row **UNVERIFIED**. If the dedicated zone or Pull Zone
+cannot be isolated, do not create the worker key; add the name through the reviewed,
+protected Terraform workflows instead of broadening runtime access. The worker
+implementation and live checks belong to a later, separately authorized work order.
+
 ## Operations and cost
 
 - **Logs:** use Magic Container logs for structured host events, connector stderr for

@@ -40,6 +40,11 @@ variable "application_hostnames" {
     ])
     error_message = "application_hostnames must contain only lower-case exact DNS names without schemes, paths, wildcards, or trailing dots."
   }
+
+  validation {
+    condition     = !contains(var.application_hostnames, var.management_hostname) && !contains(var.application_hostnames, var.connector_hostname)
+    error_message = "application_hostnames may not include the management or connector hostname: endpoints are separate and management stays reserved."
+  }
 }
 
 variable "connector_hostname" {
@@ -254,5 +259,108 @@ variable "dns_zone_id" {
   validation {
     condition     = var.dns_zone_id == null ? true : var.dns_zone_domain != null && var.dns_zone_id > 0 && floor(var.dns_zone_id) == var.dns_zone_id
     error_message = "dns_zone_id must be a positive integer paired with dns_zone_domain."
+  }
+}
+
+variable "replica_count" {
+  description = "Fixed Magic Containers instance count. Exactly 1: SQLite state and the live FRP session are process-local."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.replica_count == 1
+    error_message = "replica_count must be exactly 1. Bunny Hole supports one region, one host instance and one active connector per enrollment."
+  }
+}
+
+variable "worker_dns_zone_domain" {
+  description = "Optional dedicated Bunny DNS zone whose records are owned by the provisioning worker, never by this Terraform root or by the host. Must differ from dns_zone_domain."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition = var.worker_dns_zone_domain == null ? true : (
+      length(var.worker_dns_zone_domain) <= 253 &&
+      can(regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$", var.worker_dns_zone_domain)) &&
+      !strcontains(var.worker_dns_zone_domain, "*")
+    )
+    error_message = "worker_dns_zone_domain must be null or a lower-case exact zone name without a wildcard or trailing dot."
+  }
+
+  validation {
+    condition = (var.worker_dns_zone_domain == null || var.dns_zone_domain == null) ? true : (
+      var.worker_dns_zone_domain != var.dns_zone_domain &&
+      !endswith(var.worker_dns_zone_domain, ".${var.dns_zone_domain}") &&
+      !endswith(var.dns_zone_domain, ".${var.worker_dns_zone_domain}")
+    )
+    error_message = "worker_dns_zone_domain must be a separate zone: it may not equal, contain or sit inside dns_zone_domain, so worker and Terraform records cannot collide."
+  }
+}
+
+variable "worker_dns_zone_id" {
+  description = "Verified numeric ID of worker_dns_zone_domain. Documentation/review input only; Terraform never reads or writes records in this zone."
+  type        = number
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.worker_dns_zone_id == null ? true : var.worker_dns_zone_domain != null && var.worker_dns_zone_id > 0 && floor(var.worker_dns_zone_id) == var.worker_dns_zone_id
+    error_message = "worker_dns_zone_id must be a positive integer paired with worker_dns_zone_domain."
+  }
+
+  validation {
+    condition     = var.worker_dns_zone_id == null || var.dns_zone_id == null ? true : var.worker_dns_zone_id != var.dns_zone_id
+    error_message = "worker_dns_zone_id must differ from dns_zone_id."
+  }
+}
+
+variable "worker_key_scopes" {
+  description = "Declared scopes of the separately held provisioning-worker API key, for review and the permission inventory. Each entry must name selected resource IDs; Terraform never creates, reads or receives the key. UNVERIFIED against the live Bunny permission model."
+  type = list(object({
+    product      = string
+    action       = string
+    resource_ids = list(string)
+  }))
+  default = []
+
+  validation {
+    condition = alltrue([
+      for scope in var.worker_key_scopes :
+      can(regex("^[A-Z][A-Za-z]{1,40}$", scope.product)) && can(regex("^[A-Z][A-Za-z]{1,40}$", scope.action))
+    ])
+    error_message = "worker_key_scopes product and action must be plain product/action names such as DnsZone and Read; wildcards and 'All' are rejected."
+  }
+
+  validation {
+    condition = alltrue([
+      for scope in var.worker_key_scopes :
+      !contains(["All", "Admin", "Any"], scope.product) && !contains(["All", "Admin", "Any", "Delete"], scope.action)
+    ])
+    error_message = "worker_key_scopes may not use a grant-all product/action or a blanket Delete action."
+  }
+
+  validation {
+    condition = alltrue([
+      for scope in var.worker_key_scopes :
+      length(scope.resource_ids) >= 1 && alltrue([for id in scope.resource_ids : can(regex("^[1-9][0-9]*$", id))])
+    ])
+    error_message = "Every worker_key_scopes entry must list selected numeric resource IDs. An empty list means all resources of that product and is rejected."
+  }
+
+  validation {
+    condition = alltrue([
+      for scope in var.worker_key_scopes :
+      !startswith(scope.product, "MagicContainers") && !contains(["Account", "Billing", "ApiKey", "User", "Team"], scope.product)
+    ])
+    error_message = "The worker key may never hold Magic Containers, account, billing, API-key or team permissions; changing the host or Terraform-owned resources is reviewed provisioning."
+  }
+
+  validation {
+    condition = alltrue([
+      for scope in var.worker_key_scopes :
+      scope.product != "DnsZone" ? true : (var.worker_dns_zone_id == null ? false : contains(scope.resource_ids, tostring(var.worker_dns_zone_id)))
+    ])
+    error_message = "DnsZone scopes must select exactly the dedicated worker_dns_zone_id so a worker key cannot reach another zone."
   }
 }

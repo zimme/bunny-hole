@@ -42,6 +42,12 @@ locals {
   dns_records = var.dns_zone_domain == null ? {} : {
     for key, target in local.dns_targets : key => merge(target, {
       record_name = target.hostname == var.dns_zone_domain ? "" : trimsuffix(target.hostname, ".${var.dns_zone_domain}")
-    }) if target.hostname == var.dns_zone_domain || endswith(target.hostname, ".${var.dns_zone_domain}")
+    }) if (target.hostname == var.dns_zone_domain || endswith(target.hostname, ".${var.dns_zone_domain}")) && !(
+      # Records inside the dedicated worker zone belong to the provisioning worker's
+      # ledger; Terraform must never also own (or later delete) them.
+      var.worker_dns_zone_domain == null ? false : (
+        target.hostname == var.worker_dns_zone_domain || endswith(target.hostname, ".${var.worker_dns_zone_domain}")
+      )
+    )
   }
 }
