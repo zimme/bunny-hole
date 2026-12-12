@@ -618,10 +618,67 @@ sed "s/    SELECT RAISE(ABORT, 'session generation cannot be deleted');/    SELE
 require_failed_test the_durable_generation_never_moves_back_or_disappears --test sessions
 cp src/store/v4.sql "$work/src/store/v4.sql"
 
+# R03 witnesses start from pristine sources.
+rm -rf "$work/src"
+cp -R src "$work/"
+
+# R03 WSS fallback witnesses. Fallback happens only for an unavailable transport.
+sed 's/(Err(FailureClass::TransportUnavailable), Identity::Valid) => Selection::Wss,/(Err(_), Identity::Valid) => Selection::Wss,/' \
+  src/wss/select.rs > "$work/src/wss/select.rs"
+require_failed_test fallback_is_selected_only_for_transport_unavailability_with_a_valid_identity --test wss
+cp src/wss/select.rs "$work/src/wss/select.rs"
+
+# The queue cap, not only max_streams_per_session, bounds the WSS stream count.
+sed 's/\.min(by_queue - 2)/.min(by_queue + 62)/' \
+  src/wss/mod.rs > "$work/src/wss/mod.rs"
+require_failed_test the_queue_cap_bounds_the_stream_count --test wss
+cp src/wss/mod.rs "$work/src/wss/mod.rs"
+
+# accept itself must refuse a stale generation.
+sed 's|self.shared.live()?; // accept-live|();|' \
+  src/wss/conn.rs > "$work/src/wss/conn.rs"
+require_failed_test accept_refuses_peer_streams_once_the_generation_is_stale --test wss
+cp src/wss/conn.rs "$work/src/wss/conn.rs"
+
+# A replaced session must be closed by its watcher, not left to stream.
+sed 's/if !shared.current.is_current(shared.generation) {/if false {/' \
+  src/wss/conn.rs > "$work/src/wss/conn.rs"
+require_failed_test a_superseded_session_closes_promptly_and_delivers_nothing_more --test wss
+cp src/wss/conn.rs "$work/src/wss/conn.rs"
+
+# An admission is bound to the connection (and session) it was issued for.
+sed 's/if self.binding(admitted.session) != admitted.channel_binding {/if false {/' \
+  src/wss/conn.rs > "$work/src/wss/conn.rs"
+require_failed_test admission_from_another_connection_or_session_is_rejected --test wss
+cp src/wss/conn.rs "$work/src/wss/conn.rs"
+
+# Before admission the peer may open only the control stream.
+sed 's/if \*seen {/if false {/' \
+  src/wss/conn.rs > "$work/src/wss/conn.rs"
+require_failed_test pre_bind_peers_get_one_control_stream_and_nothing_else --test wss
+cp src/wss/conn.rs "$work/src/wss/conn.rs"
+
+# A text frame is a protocol violation; only binary messages carry data.
+sed 's/Message::Text(_) => {/Message::Text(text) => { this.rbuf = text.into(); }\n                        Message::Frame(_) if false => {/' \
+  src/wss/io.rs > "$work/src/wss/io.rs"
+require_failed_test text_frames_are_rejected_and_binary_frames_are_not --test wss
+cp src/wss/io.rs "$work/src/wss/io.rs"
+
+# The library enforces the maximum message and frame size.
+sed 's/\.max_message_size(Some(MAX_MESSAGE_BYTES))/.max_message_size(None)/; s/\.max_frame_size(Some(MAX_MESSAGE_BYTES))/.max_frame_size(None)/' \
+  src/wss/endpoint.rs > "$work/src/wss/endpoint.rs"
+require_failed_test oversized_and_malformed_messages_are_rejected --test wss
+cp src/wss/endpoint.rs "$work/src/wss/endpoint.rs"
+
+# A pending WSS connection holds its handshake slot until bound or dropped.
+sed 's/slot: Some(slot),/slot: None,/' src/wss/endpoint.rs > "$work/src/wss/endpoint.rs"
+require_failed_test pending_connections_hold_a_slot_until_bound_or_dropped --test wss
+cp src/wss/endpoint.rs "$work/src/wss/endpoint.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 95 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 95), ran $rejected" >&2
+[ "$rejected" -ge 104 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 104), ran $rejected" >&2
   exit 1
 }
 
