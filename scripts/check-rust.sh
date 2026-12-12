@@ -120,10 +120,35 @@ sed 's/!database_exists)/true)/' src/store/mod.rs > "$work/src/store/mod.rs"
 require_failed_test missing_identity_beside_existing_database_stops_startup --test enrollment
 cp src/store/mod.rs "$work/src/store/mod.rs"
 
+# R02 QUIC session witnesses. The stream budget is the one owner of both the host-wide
+# and per-session caps.
+sed 's/(used < self.max).then_some(used + 1)/Some(used + 1)/' \
+  src/quic/mod.rs > "$work/src/quic/mod.rs"
+require_failed_test per_session_stream_cap_refuses_excess_opens --test quic
+cp src/quic/mod.rs "$work/src/quic/mod.rs"
+
+# A session is stale as soon as it no longer holds the owner's current generation.
+sed 's/self.0.load(Ordering::Acquire) == generation.get()/true/' \
+  src/quic/mod.rs > "$work/src/quic/mod.rs"
+require_failed_test stale_generation_is_rejected_at_bind_and_while_running --test quic
+cp src/quic/mod.rs "$work/src/quic/mod.rs"
+
+# An admission is bound to the connection (and session) it was issued for.
+sed 's/if expected != admitted.channel_binding {/if false {/' \
+  src/quic/conn.rs > "$work/src/quic/conn.rs"
+require_failed_test admission_from_another_connection_or_session_is_rejected --test quic
+cp src/quic/conn.rs "$work/src/quic/conn.rs"
+
+# An expired admission must not become a session.
+sed 's/if Instant::now() >= admitted.expires_at {/if false {/' \
+  src/quic/conn.rs > "$work/src/quic/conn.rs"
+require_failed_test expired_admission_is_rejected --test quic
+cp src/quic/conn.rs "$work/src/quic/conn.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 15 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 15), ran $rejected" >&2
+[ "$rejected" -ge 19 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 19), ran $rejected" >&2
   exit 1
 }
 
