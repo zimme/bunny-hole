@@ -47,6 +47,35 @@ pub const HEADER_LEN: usize = 6;
 /// Largest valid numeric identifier (fits a QUIC variable-length integer).
 pub const MAX_ID: u64 = (1 << 62) - 1;
 
+/// Slack above the largest legitimate payload of a kind, reserved for future optional
+/// fields a receiver would skip. Anything beyond it is rejected before it is read.
+const OPTIONAL_SLACK: u32 = 64;
+
+/// Largest legitimate payload of each kind: every field present at its maximum size
+/// (3 bytes of field header each). A hostname is at most 253 bytes, a viewer 16.
+const fn kind_payload_max(kind: u8) -> u32 {
+    match kind {
+        1 => 8,                            // Hello
+        2 => 22,                           // HelloAck
+        3 | 4 => 11,                       // Ping, Pong
+        5 => 11 + 11 + 4 + (3 + 253) + 19, // StreamOpen
+        6 | 8 => 15,                       // StreamClose, AssociationClose
+        7 => 27,                           // AssociationOpen
+        9 => 4,                            // Close
+        _ => 0,
+    }
+}
+
+/// Smallest permitted `max_control_frame_bytes`: every legitimate control frame fits.
+pub const MIN_CONTROL_FRAME_BYTES: u32 = kind_payload_max(5);
+
+/// Effective payload cap for a kind: the configured cap and the per-kind cap.
+fn payload_cap(kind: u8, limits: &Limits) -> u32 {
+    limits
+        .max_control_frame_bytes()
+        .min(kind_payload_max(kind) + OPTIONAL_SLACK)
+}
+
 // ---------------------------------------------------------------------------------
 // Identifiers
 
@@ -146,6 +175,8 @@ pub enum CapabilityError {
     /// WSS cannot carry datagrams.
     DatagramsNeedQuic,
     TransportMismatch,
+    /// HelloAck values inconsistent with the capability or the local limits.
+    InvalidAck,
 }
 
 impl fmt::Display for CapabilityError {
@@ -153,6 +184,7 @@ impl fmt::Display for CapabilityError {
         f.write_str(match self {
             Self::DatagramsNeedQuic => "datagrams require the QUIC transport",
             Self::TransportMismatch => "peers use different transports",
+            Self::InvalidAck => "acknowledged limits are inconsistent or exceed local limits",
         })
     }
 }
@@ -194,6 +226,8 @@ impl Capabilities {
         Ok(Negotiated {
             transport: self.transport,
             datagrams: self.datagrams && peer.datagrams,
+            max_streams: None,
+            max_datagram_bytes: None,
         })
     }
 }
@@ -202,6 +236,10 @@ impl Capabilities {
 pub struct Negotiated {
     transport: Transport,
     datagrams: bool,
+    /// Effective per-session open cap, set by [`Negotiated::with_ack`].
+    max_streams: Option<u32>,
+    /// Effective datagram size, set by [`Negotiated::with_ack`].
+    max_datagram_bytes: Option<u32>,
 }
 
 impl Negotiated {
@@ -217,6 +255,37 @@ impl Negotiated {
     /// UDP is unavailable unless bounded datagrams were negotiated.
     pub fn udp_available(&self) -> bool {
         self.datagrams
+    }
+
+    /// Bind the peer's HelloAck values. The peer's numbers must be consistent with the
+    /// negotiated datagram capability and within the local limits; the effective values
+    /// are the minimum of local and peer.
+    pub fn with_ack(
+        mut self,
+        local: &Limits,
+        max_streams: u32,
+        max_datagram_bytes: u32,
+    ) -> Result<Self, CapabilityError> {
+        if max_streams == 0
+            || max_streams > local.max_streams_per_session()
+            || (max_datagram_bytes > 0) != self.datagrams
+            || max_datagram_bytes > local.max_datagram_bytes()
+        {
+            return Err(CapabilityError::InvalidAck);
+        }
+        self.max_streams = Some(max_streams.min(local.max_streams_per_session()));
+        self.max_datagram_bytes = Some(max_datagram_bytes.min(local.max_datagram_bytes()));
+        Ok(self)
+    }
+
+    /// Effective per-session cap on open streams plus associations, once bound.
+    pub fn max_streams(&self) -> Option<u32> {
+        self.max_streams
+    }
+
+    /// Effective datagram size (zero without datagrams), once bound.
+    pub fn max_datagram_bytes(&self) -> Option<u32> {
+        self.max_datagram_bytes
     }
 }
 
@@ -342,6 +411,9 @@ impl Limits {
         check("idle_timeout", secs(c.idle_timeout), dl)?;
         check("handshake_timeout", secs(c.handshake_timeout), dl)?;
         check("operation_timeout", secs(c.operation_timeout), dl)?;
+        if c.max_control_frame_bytes < MIN_CONTROL_FRAME_BYTES {
+            return Err(LimitError::Inconsistent("max_control_frame_bytes"));
+        }
         if c.max_streams_per_session > c.max_concurrent_streams {
             return Err(LimitError::Inconsistent("max_streams_per_session"));
         }
@@ -447,7 +519,7 @@ impl fmt::Debug for Viewer {
 
 /// The only destinations a stream can request. Protocol and address are one value, so
 /// an HTTP stream with a port or a TCP stream with a hostname cannot be represented.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum OpenTarget {
     /// Exact lowercase hostname.
     Http {
@@ -456,6 +528,16 @@ pub enum OpenTarget {
     Tcp {
         port: NonZeroU16,
     },
+}
+
+/// Debug redacts the hostname, which identifies a customer.
+impl fmt::Debug for OpenTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http { host } => write!(f, "Http {{ host: <redacted len={}> }}", host.len()),
+            Self::Tcp { port } => f.debug_struct("Tcp").field("port", port).finish(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -551,6 +633,8 @@ impl std::error::Error for FrameError {}
 pub enum AdmitError {
     /// Hello/HelloAck are only valid before a context exists.
     UnexpectedMessage,
+    /// The peer sent Close; nothing further is admitted.
+    Closed,
     UnknownRoute,
     /// Message target differs from the endpoint the route lease grants.
     EndpointMismatch,
@@ -566,6 +650,7 @@ impl fmt::Display for AdmitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::UnexpectedMessage => "message not valid in an established session",
+            Self::Closed => "session closed",
             Self::UnknownRoute => "no lease for route",
             Self::EndpointMismatch => "target does not match leased endpoint",
             Self::DuplicateId => "identifier already used in this session",
@@ -656,7 +741,7 @@ pub fn parse_header(bytes: &[u8], limits: &Limits) -> Result<Header, FrameError>
         return Err(FrameError::UnknownKind(bytes[1]));
     }
     let declared = u32::from_be_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]);
-    let max = limits.max_control_frame_bytes();
+    let max = payload_cap(bytes[1], limits);
     if declared > max {
         return Err(FrameError::TooLarge { declared, max });
     }
@@ -809,13 +894,49 @@ fn valid_host(name: &str) -> bool {
 /// Decode a payload whose header already passed [`parse_header`]. Re-checks the cap so a
 /// caller that skipped the header cannot bypass it.
 pub fn decode_payload(kind: u8, payload: &[u8], limits: &Limits) -> Result<Message, FrameError> {
-    use tag::*;
-    if payload.len() > limits.max_control_frame_bytes() as usize {
+    let cap = payload_cap(kind, limits);
+    if payload.len() > cap as usize {
         return Err(FrameError::TooLarge {
             declared: payload.len().min(u32::MAX as usize) as u32,
-            max: limits.max_control_frame_bytes(),
+            max: cap,
         });
     }
+    let message = decode_fields(kind, payload)?;
+    message.validate(limits)?;
+    Ok(message)
+}
+
+impl Message {
+    /// Semantic validity shared by encode and decode, so neither accepts what the other
+    /// would reject.
+    pub fn validate(&self, limits: &Limits) -> Result<(), FrameError> {
+        match self {
+            Message::HelloAck {
+                capabilities,
+                max_streams,
+                max_datagram_bytes,
+            } => {
+                if *max_streams == 0 || *max_streams > limits.max_streams_per_session() {
+                    return Err(FrameError::InvalidValue(tag::MAX_STREAMS));
+                }
+                if (*max_datagram_bytes > 0) != capabilities.datagrams()
+                    || *max_datagram_bytes > limits.max_datagram_bytes()
+                {
+                    return Err(FrameError::InvalidValue(tag::MAX_DATAGRAM));
+                }
+                Ok(())
+            }
+            Message::StreamOpen(StreamOpen {
+                target: OpenTarget::Http { host },
+                ..
+            }) if !valid_host(host) => Err(FrameError::InvalidValue(tag::HOST)),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn decode_fields(kind: u8, payload: &[u8]) -> Result<Message, FrameError> {
+    use tag::*;
     let f = Fields::parse(payload)?;
     match kind {
         kind::HELLO => {
@@ -829,15 +950,6 @@ pub fn decode_payload(kind: u8, payload: &[u8], limits: &Limits) -> Result<Messa
             let capabilities = f.capabilities()?;
             let max_streams = f.u32(MAX_STREAMS)?;
             let max_datagram_bytes = f.u32(MAX_DATAGRAM)?;
-            if max_streams == 0 {
-                return Err(FrameError::InvalidValue(MAX_STREAMS));
-            }
-            if (max_datagram_bytes > 0) != capabilities.datagrams() {
-                return Err(FrameError::InvalidValue(MAX_DATAGRAM));
-            }
-            if max_datagram_bytes > limits.max_datagram_bytes() {
-                return Err(FrameError::InvalidValue(MAX_DATAGRAM));
-            }
             Ok(Message::HelloAck {
                 capabilities,
                 max_streams,
@@ -960,6 +1072,7 @@ fn put_capabilities(buf: &mut Vec<u8>, c: &Capabilities) -> Result<(), FrameErro
 /// Encode a message into one frame, enforcing the same validity and caps a receiver does.
 pub fn encode_frame(message: &Message, limits: &Limits) -> Result<Vec<u8>, FrameError> {
     use tag::*;
+    message.validate(limits)?;
     let mut p = Vec::new();
     let kind = match message {
         Message::Hello { capabilities } => {
@@ -1032,19 +1145,10 @@ pub fn encode_frame(message: &Message, limits: &Limits) -> Result<Vec<u8>, Frame
             kind::CLOSE
         }
     };
-    let cap = limits.max_control_frame_bytes();
+    let cap = payload_cap(kind, limits);
     let declared = u32::try_from(p.len()).unwrap_or(u32::MAX);
     if declared > cap {
         return Err(FrameError::TooLarge { declared, max: cap });
-    }
-    // Hosts are validated on the way out exactly as on the way in.
-    if let Message::StreamOpen(StreamOpen {
-        target: OpenTarget::Http { host },
-        ..
-    }) = message
-        && !valid_host(host)
-    {
-        return Err(FrameError::InvalidValue(HOST));
     }
     let mut frame = Vec::with_capacity(HEADER_LEN + p.len());
     frame.push(WIRE_VERSION);
@@ -1087,6 +1191,7 @@ pub struct SessionContext {
     last_stream: Option<StreamId>,
     associations: BTreeSet<AssociationId>,
     last_association: Option<AssociationId>,
+    closed: bool,
 }
 
 impl SessionContext {
@@ -1115,6 +1220,7 @@ impl SessionContext {
             last_stream: None,
             associations: BTreeSet::new(),
             last_association: None,
+            closed: false,
         })
     }
 
@@ -1146,12 +1252,30 @@ impl SessionContext {
         })
     }
 
+    /// Streams and associations share one per-session cap: the smaller of the local
+    /// `max_streams_per_session` and the value bound by [`Negotiated::with_ack`]. The
+    /// host-wide `max_concurrent_streams` is enforced by the transport (R02/R03).
+    fn open_cap(&self) -> usize {
+        let local = self.limits.max_streams_per_session();
+        self.negotiated
+            .max_streams()
+            .map_or(local, |n| n.min(local)) as usize
+    }
+
     /// Admit a decoded peer message. Identifiers must be strictly increasing, so a closed
-    /// identifier can never be reused within a session.
+    /// identifier can never be reused within a session. After the peer's Close nothing
+    /// is admitted.
     pub fn admit(&mut self, message: &Message) -> Result<Option<Dispatch>, AdmitError> {
+        if self.closed {
+            return Err(AdmitError::Closed);
+        }
         match message {
             Message::Hello { .. } | Message::HelloAck { .. } => Err(AdmitError::UnexpectedMessage),
-            Message::Ping { .. } | Message::Pong { .. } | Message::Close { .. } => Ok(None),
+            Message::Ping { .. } | Message::Pong { .. } => Ok(None),
+            Message::Close { .. } => {
+                self.closed = true;
+                Ok(None)
+            }
             Message::StreamOpen(open) => {
                 let public = match &open.target {
                     OpenTarget::Http { host } => Endpoint::Http(host.clone()),
@@ -1161,7 +1285,7 @@ impl SessionContext {
                 if self.last_stream.is_some_and(|last| open.stream <= last) {
                     return Err(AdmitError::DuplicateId);
                 }
-                if self.open_count() >= self.limits.max_streams_per_session() as usize {
+                if self.open_count() >= self.open_cap() {
                     return Err(AdmitError::StreamLimit);
                 }
                 self.last_stream = Some(open.stream);
@@ -1190,7 +1314,7 @@ impl SessionContext {
                 {
                     return Err(AdmitError::DuplicateId);
                 }
-                if self.open_count() >= self.limits.max_streams_per_session() as usize {
+                if self.open_count() >= self.open_cap() {
                     return Err(AdmitError::StreamLimit);
                 }
                 self.last_association = Some(*association);

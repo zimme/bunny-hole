@@ -43,4 +43,19 @@ sed 's/if declared > max {/if false {/' src/transport.rs > "$work/src/transport.
 require_failed_test oversize_declared_length_is_rejected_before_payload_is_read_or_allocated --test transport
 cp src/transport.rs "$work/src/transport.rs"
 
+# A lease must authorize the exact endpoint a stream names, not just the route.
+sed 's/if &lease.public != public {/if false {/' src/transport.rs > "$work/src/transport.rs"
+require_failed_test authorization_comes_from_context_leases_not_frame_fields --test transport
+cp src/transport.rs "$work/src/transport.rs"
+
+# Identifiers must be strictly increasing so a closed or duplicate ID is never reused.
+sed 's/open.stream <= last/false/' src/transport.rs > "$work/src/transport.rs"
+require_failed_test duplicate_reused_and_unknown_stream_ids_are_rejected --test transport
+cp src/transport.rs "$work/src/transport.rs"
+
+# UDP associations are refused unless datagrams were negotiated.
+sed 's/if !self.negotiated.udp_available() {/if false {/' src/transport.rs > "$work/src/transport.rs"
+require_failed_test udp_requires_negotiated_datagrams --test transport
+cp src/transport.rs "$work/src/transport.rs"
+
 sh scripts/check-delivery.sh

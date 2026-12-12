@@ -516,7 +516,7 @@ fn maximum_limits_are_accepted_and_one_over_is_rejected() {
     }
     // minimum of one everywhere is valid
     let one = LimitsConfig {
-        max_control_frame_bytes: 1,
+        max_control_frame_bytes: MIN_CONTROL_FRAME_BYTES,
         max_stream_frame_bytes: 1,
         max_concurrent_streams: 1,
         max_streams_per_session: 1,
@@ -528,6 +528,14 @@ fn maximum_limits_are_accepted_and_one_over_is_rejected() {
         operation_timeout: std::time::Duration::from_nanos(1),
     };
     assert!(Limits::new(one).is_ok());
+    // a control cap that cannot hold the largest legitimate control frame is rejected
+    assert_eq!(
+        Limits::new(LimitsConfig {
+            max_control_frame_bytes: MIN_CONTROL_FRAME_BYTES - 1,
+            ..d()
+        }),
+        Err(LimitError::Inconsistent("max_control_frame_bytes"))
+    );
     assert_eq!(
         Limits::new(LimitsConfig {
             max_streams_per_session: 2,
@@ -569,31 +577,97 @@ impl Read for Counting<'_> {
     }
 }
 
+fn largest_stream_open() -> Message {
+    // 63.63.63.61 labels plus dots: a 253 byte name, with the longest viewer address.
+    let host = [63, 63, 63, 61].map(|n| "a".repeat(n)).join(".");
+    assert_eq!(host.len(), 253);
+    Message::StreamOpen(StreamOpen {
+        stream: sid(MAX_ID),
+        route: rid(MAX_ID),
+        target: OpenTarget::Http { host },
+        viewer: Some(Viewer::new("2001:db8::1".parse().unwrap())),
+    })
+}
+
 #[test]
-fn frame_at_cap_is_accepted_one_over_is_rejected() {
-    let m = Message::Ping { nonce: 5 };
-    let len = encode_frame(&m, &limits()).unwrap().len() - HEADER_LEN;
-    let exact = small_limits(len as u32);
-    assert!(encode_frame(&m, &exact).is_ok());
-    let bytes = encode_frame(&m, &exact).unwrap();
-    assert_eq!(decode_frame(&bytes, &exact).unwrap().0, m);
-    let under = small_limits(len as u32 - 1);
+fn largest_legitimate_frame_fits_the_minimum_control_cap() {
+    let min = small_limits(MIN_CONTROL_FRAME_BYTES);
+    let bytes = encode_frame(&largest_stream_open(), &min).unwrap();
+    assert_eq!(bytes.len() - HEADER_LEN, MIN_CONTROL_FRAME_BYTES as usize);
+    assert_eq!(decode_frame(&bytes, &min).unwrap().0, largest_stream_open());
+    // every message fits in the minimum
+    for m in all_messages() {
+        assert!(encode_frame(&m, &min).is_ok(), "{m:?}");
+    }
+}
+
+#[test]
+fn configured_cap_applies_at_and_one_over() {
+    let payload = |pad: usize| {
+        let bytes = encode_frame(&largest_stream_open(), &limits()).unwrap();
+        let mut p = bytes[HEADER_LEN..].to_vec();
+        p.extend(field(0x90, &vec![0; pad]));
+        p
+    };
+    // largest payload + 3 byte field header + padding
+    let cap = MIN_CONTROL_FRAME_BYTES + 3 + 2;
+    let lim = small_limits(cap);
+    let at = frame(WIRE_VERSION, STREAM_OPEN, &payload(2));
+    assert_eq!(decode_frame(&at, &lim).unwrap().0, largest_stream_open());
+    let over = frame(WIRE_VERSION, STREAM_OPEN, &payload(3));
+    assert_eq!(
+        decode_frame(&over, &lim).unwrap_err(),
+        FrameError::TooLarge {
+            declared: cap + 1,
+            max: cap
+        }
+    );
+}
+
+#[test]
+fn per_kind_cap_bounds_padding_with_skipped_optional_fields() {
+    // Ping is 11 bytes; with the reserved slack its cap is 75 bytes, far below the
+    // configured 16 KiB control cap.
+    let ping_cap = 11 + 64;
+    let padded = |total: usize| {
+        let mut p = field(NONCE, &[0; 8]);
+        let pad = total - p.len() - 3;
+        p.extend(field(0x90, &vec![0; pad]));
+        assert_eq!(p.len(), total);
+        frame(WIRE_VERSION, PING, &p)
+    };
+    assert_eq!(
+        decode_frame(&padded(ping_cap), &limits()).unwrap().0,
+        Message::Ping { nonce: 0 }
+    );
+    let over = padded(ping_cap + 1);
+    let err = FrameError::TooLarge {
+        declared: ping_cap as u32 + 1,
+        max: ping_cap as u32,
+    };
+    assert_eq!(decode_frame(&over, &limits()).unwrap_err(), err);
+    assert_eq!(
+        read_frame(&mut over.as_slice(), &limits()).unwrap_err(),
+        err
+    );
+    let big = padded(16 * 1024);
     assert!(matches!(
-        encode_frame(&m, &under),
-        Err(FrameError::TooLarge { .. })
+        decode_frame(&big, &limits()).unwrap_err(),
+        FrameError::TooLarge { .. }
     ));
+    // the payload entry point cannot be used to bypass the cap either
     assert!(matches!(
-        decode_frame(&bytes, &under),
+        decode_payload(PING, &big[HEADER_LEN..], &limits()),
         Err(FrameError::TooLarge { .. })
     ));
 }
 
 #[test]
 fn oversize_declared_length_is_rejected_before_payload_is_read_or_allocated() {
-    // The declared length is one over the cap and the payload bytes never arrive. A
-    // check made only after reading the payload would report Truncated instead.
-    let cap = limits().max_control_frame_bytes();
-    for declared in [cap + 1, u32::MAX] {
+    // The declared length is one over the kind's cap and the payload bytes never
+    // arrive. A check made only after reading the payload would report Truncated.
+    let cap = 11 + 64;
+    for declared in [cap + 1, 16 * 1024, u32::MAX] {
         let mut header = vec![WIRE_VERSION, PING];
         header.extend_from_slice(&declared.to_be_bytes());
         let err = FrameError::TooLarge { declared, max: cap };
@@ -606,11 +680,8 @@ fn oversize_declared_length_is_rejected_before_payload_is_read_or_allocated() {
         assert_eq!(read_frame(&mut r, &limits()).unwrap_err(), err);
         assert_eq!(r.read, HEADER_LEN, "must not read payload bytes");
     }
-    let at_cap = {
-        let mut h = vec![WIRE_VERSION, PING];
-        h.extend_from_slice(&cap.to_be_bytes());
-        h
-    };
+    let mut at_cap = vec![WIRE_VERSION, PING];
+    at_cap.extend_from_slice(&cap.to_be_bytes());
     assert_eq!(parse_header(&at_cap, &limits()).unwrap().len, cap);
 }
 
@@ -893,4 +964,229 @@ fn debug_and_error_output_never_contain_peer_strings_or_viewer_addresses() {
     // Message debug of a legitimate stream open redacts the viewer, and the context
     // carries no frame-supplied identity.
     assert!(outputs[3].contains("<redacted>"));
+}
+
+// ---- review follow-ups ----
+
+#[test]
+fn debug_redacts_peer_hostnames_in_open_target_stream_open_and_message() {
+    let host = "customer-acme.example.com";
+    let open = StreamOpen {
+        stream: sid(1),
+        route: rid(1),
+        target: OpenTarget::Http { host: host.into() },
+        viewer: Some(Viewer::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9)))),
+    };
+    let message = Message::StreamOpen(open.clone());
+    // round trip through the codec to prove a decoded value is redacted too
+    let bytes = encode_frame(&message, &limits()).unwrap();
+    let decoded = decode_frame(&bytes, &limits()).unwrap().0;
+    for out in [
+        format!("{:?}", open.target),
+        format!("{open:?}"),
+        format!("{message:?}"),
+        format!("{decoded:#?}"),
+    ] {
+        assert!(!out.contains("acme"), "{out}");
+        assert!(!out.contains(host), "{out}");
+        assert!(!out.contains("198.51.100.9"), "{out}");
+        assert!(out.contains("<redacted len=25>"), "{out}");
+    }
+}
+
+fn raw_ack(transport: u8, datagrams: u8, streams: u32, dg: u32) -> Vec<u8> {
+    frame(
+        WIRE_VERSION,
+        2,
+        &[
+            field(0x01, &[transport]),
+            field(0x02, &[datagrams]),
+            field(0x0C, &streams.to_be_bytes()),
+            field(0x0D, &dg.to_be_bytes()),
+        ]
+        .concat(),
+    )
+}
+
+#[test]
+fn encode_and_decode_accept_and_reject_the_same_hello_ack() {
+    let l = limits();
+    let wss = Capabilities::new(Transport::Wss, false).unwrap();
+    let mut checked = 0;
+    for (caps, t, d) in [(wss, 2u8, 0u8), (quic(false), 1, 0), (quic(true), 1, 1)] {
+        for streams in [
+            0,
+            1,
+            l.max_streams_per_session(),
+            l.max_streams_per_session() + 1,
+        ] {
+            for dg in [0, 7, l.max_datagram_bytes(), l.max_datagram_bytes() + 1] {
+                let m = Message::HelloAck {
+                    capabilities: caps,
+                    max_streams: streams,
+                    max_datagram_bytes: dg,
+                };
+                let encoded = encode_frame(&m, &l);
+                let raw = raw_ack(t, d, streams, dg);
+                let decoded = decode_frame(&raw, &l);
+                assert_eq!(encoded.is_ok(), decoded.is_ok(), "{m:?}");
+                if let (Ok(e), Ok(_)) = (&encoded, &decoded) {
+                    assert_eq!(e, &raw);
+                }
+                if let (Err(a), Err(b)) = (&encoded, &decoded) {
+                    assert_eq!(a, b, "{m:?}");
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 48);
+    // the finding's example
+    let bad = Message::HelloAck {
+        capabilities: wss,
+        max_streams: 0,
+        max_datagram_bytes: 7,
+    };
+    assert!(encode_frame(&bad, &l).is_err());
+}
+
+#[test]
+fn encode_and_decode_agree_for_hello_stream_open_and_association_open() {
+    let l = limits();
+    for m in all_messages() {
+        let bytes = encode_frame(&m, &l).unwrap();
+        assert_eq!(decode_frame(&bytes, &l).unwrap().0, m);
+    }
+    for host in [
+        "a.example.com",
+        "A.example.com",
+        "nodots",
+        "a..b.com",
+        "-a.b.com",
+        "",
+    ] {
+        let m = Message::StreamOpen(StreamOpen {
+            stream: sid(1),
+            route: rid(1),
+            target: OpenTarget::Http { host: host.into() },
+            viewer: None,
+        });
+        let raw = frame(
+            WIRE_VERSION,
+            STREAM_OPEN,
+            &open_payload(1, &[field(0x06, host.as_bytes())]),
+        );
+        assert_eq!(
+            encode_frame(&m, &l),
+            decode_frame(&raw, &l).map(|(_, n)| raw[..n].to_vec()),
+            "{host:?}"
+        );
+    }
+    // Hello and AssociationOpen carry only typed values that are valid by construction.
+    let assoc = Message::AssociationOpen {
+        association: aid(1),
+        route: rid(1),
+        port: port(1),
+    };
+    let bytes = encode_frame(&assoc, &l).unwrap();
+    assert_eq!(decode_frame(&bytes, &l).unwrap().0, assoc);
+    let wss_dg = frame(
+        WIRE_VERSION,
+        1,
+        &[field(0x01, &[2]), field(0x02, &[1])].concat(),
+    );
+    assert!(decode_frame(&wss_dg, &l).is_err());
+}
+
+#[test]
+fn ack_values_bind_into_negotiation_and_admit_enforces_the_minimum() {
+    let l = limits();
+    let n = quic(false).negotiate(&quic(false)).unwrap();
+    assert_eq!(n.max_streams(), None);
+    assert_eq!(
+        n.with_ack(&l, 0, 0),
+        Err(CapabilityError::InvalidAck),
+        "zero streams"
+    );
+    assert_eq!(
+        n.with_ack(&l, l.max_streams_per_session() + 1, 0),
+        Err(CapabilityError::InvalidAck),
+        "above local limit"
+    );
+    assert_eq!(
+        n.with_ack(&l, 2, 5),
+        Err(CapabilityError::InvalidAck),
+        "datagram size without datagrams"
+    );
+    let dg = quic(true).negotiate(&quic(true)).unwrap();
+    assert_eq!(dg.with_ack(&l, 2, 0), Err(CapabilityError::InvalidAck));
+    assert_eq!(
+        dg.with_ack(&l, 2, l.max_datagram_bytes() + 1),
+        Err(CapabilityError::InvalidAck)
+    );
+    let bound = dg.with_ack(&l, 2, 800).unwrap();
+    assert_eq!(
+        (bound.max_streams(), bound.max_datagram_bytes()),
+        (Some(2), Some(800))
+    );
+
+    // peer allows 2, local allows 128: admit enforces 2
+    let mut c = SessionContext::new(
+        SessionId::new([7; 16]).unwrap(),
+        Generation::new(1).unwrap(),
+        bound,
+        l,
+        vec![lease(1, Endpoint::Http("api.example.com".into()), 1)],
+    )
+    .unwrap();
+    assert!(c.admit(&open_http(1, 1, "api.example.com")).is_ok());
+    assert!(c.admit(&open_http(2, 1, "api.example.com")).is_ok());
+    assert_eq!(
+        c.admit(&open_http(3, 1, "api.example.com")),
+        Err(AdmitError::StreamLimit)
+    );
+    // peer allows more than local: local wins
+    let tight = Limits::new(LimitsConfig {
+        max_streams_per_session: 1,
+        ..LimitsConfig::default()
+    })
+    .unwrap();
+    let bound = dg.with_ack(&tight, 1, 800).unwrap();
+    assert_eq!(bound.max_streams(), Some(1));
+    // the wire also rejects an ack above the local limit
+    let raw = raw_ack(1, 1, tight.max_streams_per_session() + 1, 800);
+    assert_eq!(
+        decode_frame(&raw, &tight).unwrap_err(),
+        FrameError::InvalidValue(0x0C)
+    );
+}
+
+#[test]
+fn nothing_is_admitted_after_close() {
+    let mut c = context(true, limits());
+    assert!(c.admit(&open_http(1, 1, "api.example.com")).is_ok());
+    assert_eq!(
+        c.admit(&Message::Close {
+            reason: CloseReason::Normal
+        }),
+        Ok(None)
+    );
+    for m in [
+        open_http(2, 1, "api.example.com"),
+        Message::StreamClose {
+            stream: sid(1),
+            reason: CloseReason::Normal,
+        },
+        Message::AssociationOpen {
+            association: aid(1),
+            route: rid(3),
+            port: port(5353),
+        },
+        Message::Ping { nonce: 1 },
+        Message::Close {
+            reason: CloseReason::Normal,
+        },
+    ] {
+        assert_eq!(c.admit(&m), Err(AdmitError::Closed), "{m:?}");
+    }
 }
