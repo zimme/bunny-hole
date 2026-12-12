@@ -5,6 +5,7 @@
 pub mod cli;
 pub mod config;
 pub mod discovery;
+pub mod transport;
 
 use std::net::SocketAddr;
 use std::num::NonZeroU16;

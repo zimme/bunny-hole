@@ -37,4 +37,10 @@ sed 's/if management_listen == application_listen {/if false {/' \
 require_failed_test management_and_application_listeners_must_differ --test config
 cp src/config.rs "$work/src/config.rs"
 
+# Transport framing must reject an oversize declared length before reading or allocating
+# the payload.
+sed 's/if declared > max {/if false {/' src/transport.rs > "$work/src/transport.rs"
+require_failed_test oversize_declared_length_is_rejected_before_payload_is_read_or_allocated --test transport
+cp src/transport.rs "$work/src/transport.rs"
+
 sh scripts/check-delivery.sh
