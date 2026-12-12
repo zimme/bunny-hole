@@ -3,4 +3,21 @@ name = "bunny-hole"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.93"
+license = "MIT"
 publish = false
+default-run = "bunny-hole"
+
+# Single crate: one library plus two executables. Split into a workspace only
+# when a dependency boundary needs it (see docs/development.md).
+[[bin]]
+name = "bunny-hole"
+path = "src/bin/bunny-hole.rs"
+
+[[bin]]
+name = "bunny-hole-host"
+path = "src/bin/bunny-hole-host.rs"
+
+# No dependencies yet. Every addition needs a reviewed entry in the dependency
+# inventory in docs/development.md. Git, path and wildcard requirements are
+# rejected by scripts/check-delivery.sh.
+[dependencies]

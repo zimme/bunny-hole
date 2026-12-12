@@ -1,0 +1,6 @@
+# Keep in step with the container tag in .github/workflows/ci.yml;
+# scripts/check-delivery.sh rejects drift.
+[toolchain]
+channel = "1.93.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

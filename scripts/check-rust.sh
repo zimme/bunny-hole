@@ -15,7 +15,7 @@ cp tests/*.rs "$work/tests/"
 require_failed_test() {
   test_name="$1"
   shift
-  if (cd "$work" && cargo test --locked "$@" "$test_name" -- --exact) > "$work/result" 2>&1 ||
+  if (cd "$work" && CARGO_TARGET_DIR="$work/target" cargo test --locked "$@" "$test_name" -- --exact) > "$work/result" 2>&1 ||
     ! grep -Fq "test $test_name ... FAILED" "$work/result"; then
     cat "$work/result"
     echo "Expected mutation failure in $test_name" >&2
@@ -31,3 +31,10 @@ cp src/lib.rs "$work/src/lib.rs"
 sed 's/if failure == DiscoveryFailure::AuthoritativeNxDomain {/if true {/' \
   src/discovery.rs > "$work/src/discovery.rs"
 require_failed_test fallback_is_permitted_only_for_authoritative_nxdomain --test discovery
+
+sed 's/if management_listen == application_listen {/if false {/' \
+  src/config.rs > "$work/src/config.rs"
+require_failed_test management_and_application_listeners_must_differ --test config
+cp src/config.rs "$work/src/config.rs"
+
+sh scripts/check-delivery.sh

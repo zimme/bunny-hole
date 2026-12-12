@@ -144,6 +144,59 @@ unresponsive daemon cannot block the remaining evidence. It inspects selected li
 fields without dumping container environments. These diagnostics do not retry validation
 or turn a failed gate into a success.
 
+## Rust delivery contract
+
+The Rust runtime is one crate, `bunny-hole`: a library plus two executables. A
+workspace split waits for a dependency boundary that needs it. The toolchain is pinned
+in `rust-toolchain.toml` to the CI container version (1.93.1 with clippy and rustfmt);
+`scripts/check-delivery.sh` rejects drift.
+
+| Executable        | Role                                                                          |
+| ----------------- | ----------------------------------------------------------------------------- |
+| `bunny-hole`      | CLI and connector. The local control daemon is a subcommand of this binary.   |
+| `bunny-hole-host` | Host: management listener, application listener, SQLite policy and identity.  |
+
+Both are skeletons until their owning tickets land. The management and provisioning
+binaries named by O03 do not exist yet; O03 packages only binaries their owners add.
+
+**Supported targets.** Only `x86_64-unknown-linux-gnu`, the target the CI container
+builds and tests. macOS, Windows, musl and arm64 are unsupported until a CI job builds
+and tests them (O08/G2). `rust-toolchain.toml` lists no extra targets.
+
+**Wire contract.** The Rust wire protocol is a clean contract defined by the RFC. It
+excludes FRP negotiation, FRP-compatible framing and import of Deno state.
+
+**Configuration.** Typed in `src/config.rs`; behavior covered by `tests/config.rs`. No
+required setting has a default, errors name a setting but never its value, and unknown
+`BUNNY_HOLE_*` names are rejected. CI, development and project-name variables never
+select behavior.
+
+| Setting                         | Used by   | Rule                                          |
+| ------------------------------- | --------- | --------------------------------------------- |
+| `BUNNY_HOLE_DOMAIN`             | host      | required lowercase DNS name, two or more labels |
+| `BUNNY_HOLE_STATE_DIR`          | both      | required absolute path                        |
+| `BUNNY_HOLE_MANAGEMENT_LISTEN`  | host      | required socket address                       |
+| `BUNNY_HOLE_APPLICATION_LISTEN` | host      | required socket address, differs from management |
+| `BUNNY_HOLE_CONTROL_SOCKET`     | connector | optional absolute path, default `<state>/control.sock` |
+
+**Local commands.** Without a local toolchain, run these in the pinned CI image.
+
+```sh
+cargo build --locked                  # build both executables
+cargo test --locked                   # behavior tests
+sh scripts/check-rust.sh              # format, lint, tests, mutation witnesses, delivery
+sh scripts/check-delivery.sh          # clean locked build, lockfile and policy checks
+```
+
+`check-delivery.sh` builds a copy containing only tracked build inputs with a fresh
+target directory, requires `--locked` to reject a missing `Cargo.lock`, rejects git,
+path, patch and wildcard dependencies and build scripts, and rejects any reference to
+the Deno runtime in Rust sources. Always pass `--locked`.
+
+**Dependency and license inventory.** Direct dependencies: none. `Cargo.lock` holds
+only the project crate (MIT). Add an entry here (crate, version, license, purpose,
+reviewer) with each dependency; A02 adds cryptography and SQLite and owns that review.
+
 ## Cache design
 
 The development Dockerfile copies `deno.json`, `deno.lock`, and the smaller

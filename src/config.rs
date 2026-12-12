@@ -1,0 +1,173 @@
+//! Typed process configuration. Values arrive through a caller-supplied lookup
+//! so this module has no environment, filesystem, network or clock effects.
+//!
+//! Required settings are never defaulted. Errors name the setting but never
+//! echo its value. Deployment context (CI, development) does not change
+//! behavior here.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+pub const DOMAIN: &str = "BUNNY_HOLE_DOMAIN";
+pub const STATE_DIR: &str = "BUNNY_HOLE_STATE_DIR";
+pub const MANAGEMENT_LISTEN: &str = "BUNNY_HOLE_MANAGEMENT_LISTEN";
+pub const APPLICATION_LISTEN: &str = "BUNNY_HOLE_APPLICATION_LISTEN";
+pub const CONTROL_SOCKET: &str = "BUNNY_HOLE_CONTROL_SOCKET";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Invalid {
+    Empty,
+    NotAbsolutePath,
+    NotSocketAddress,
+    NotDomain,
+    SameListener,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConfigError {
+    Missing(&'static str),
+    Invalid(&'static str, Invalid),
+    Unknown(String),
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(key) => write!(f, "{key} is required"),
+            Self::Invalid(key, why) => write!(f, "{key} is invalid: {why:?}"),
+            Self::Unknown(key) => write!(f, "unknown setting {key}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// Host settings. One region, one host instance: there is no replica setting.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HostConfig {
+    /// Owner domain such as `example.com`; the apex stays free.
+    pub domain: String,
+    pub state_dir: PathBuf,
+    /// Dashboard, API and connector upgrade listener.
+    pub management_listen: SocketAddr,
+    /// Separate listener for exact application hostnames.
+    pub application_listen: SocketAddr,
+}
+
+impl HostConfig {
+    pub const KEYS: [&'static str; 4] = [DOMAIN, STATE_DIR, MANAGEMENT_LISTEN, APPLICATION_LISTEN];
+
+    pub fn management_host(&self) -> String {
+        format!("bunny-hole.{}", self.domain)
+    }
+
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let domain = required(&get, DOMAIN)?;
+        if !valid_domain(&domain) {
+            return Err(ConfigError::Invalid(DOMAIN, Invalid::NotDomain));
+        }
+        let state_dir = absolute(STATE_DIR, &required(&get, STATE_DIR)?)?;
+        let management_listen = socket(MANAGEMENT_LISTEN, &get)?;
+        let application_listen = socket(APPLICATION_LISTEN, &get)?;
+        if management_listen == application_listen {
+            return Err(ConfigError::Invalid(
+                APPLICATION_LISTEN,
+                Invalid::SameListener,
+            ));
+        }
+        Ok(Self {
+            domain,
+            state_dir,
+            management_listen,
+            application_listen,
+        })
+    }
+}
+
+/// Connector settings. Destinations are never configured here: the connector
+/// resolves only locally approved destinations.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorConfig {
+    pub state_dir: PathBuf,
+    /// User-restricted local control socket.
+    pub control_socket: PathBuf,
+}
+
+impl ConnectorConfig {
+    pub const KEYS: [&'static str; 2] = [STATE_DIR, CONTROL_SOCKET];
+
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let state_dir = absolute(STATE_DIR, &required(&get, STATE_DIR)?)?;
+        let control_socket = match get(CONTROL_SOCKET) {
+            Some(value) => absolute(CONTROL_SOCKET, &value)?,
+            None => state_dir.join("control.sock"),
+        };
+        Ok(Self {
+            state_dir,
+            control_socket,
+        })
+    }
+}
+
+/// Reject any `BUNNY_HOLE_*` name that neither config type defines, so a
+/// misspelled required setting cannot silently fall back to nothing.
+pub fn reject_unknown<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    known: &[&str],
+) -> Result<(), ConfigError> {
+    let known: BTreeSet<&str> = known.iter().copied().collect();
+    for name in names {
+        if name.starts_with("BUNNY_HOLE_") && !known.contains(name) {
+            return Err(ConfigError::Unknown(name.to_owned()));
+        }
+    }
+    Ok(())
+}
+
+fn required(
+    get: &impl Fn(&str) -> Option<String>,
+    key: &'static str,
+) -> Result<String, ConfigError> {
+    match get(key) {
+        None => Err(ConfigError::Missing(key)),
+        Some(v) if v.trim().is_empty() => Err(ConfigError::Missing(key)),
+        Some(v) => Ok(v),
+    }
+}
+
+fn absolute(key: &'static str, value: &str) -> Result<PathBuf, ConfigError> {
+    let path = PathBuf::from(value);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(ConfigError::Invalid(key, Invalid::NotAbsolutePath))
+    }
+}
+
+fn socket(
+    key: &'static str,
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<SocketAddr, ConfigError> {
+    required(get, key)?
+        .parse()
+        .map_err(|_| ConfigError::Invalid(key, Invalid::NotSocketAddress))
+}
+
+fn valid_domain(value: &str) -> bool {
+    if value.len() > 253 {
+        return false;
+    }
+    let labels: Vec<&str> = value.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|l| {
+            (1..=63).contains(&l.len())
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        // An all-numeric final label would make this an address, not a name.
+        && !labels[labels.len() - 1].bytes().all(|b| b.is_ascii_digit())
+}
