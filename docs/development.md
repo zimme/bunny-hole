@@ -197,25 +197,45 @@ the Deno runtime in Rust sources. Always pass `--locked`.
 enabled features, purpose, reviewer) with each direct dependency. Default features are
 disabled unless listed.
 
-| Crate                    | Version | License           | Features  | Purpose                                                        | Reviewer        |
-| ------------------------ | ------- | ----------------- | --------- | -------------------------------------------------------------- | --------------- |
-| `rusqlite`               | 0.44.0  | MIT               | `bundled` | SQLite policy store, bundled SQLite 3.55.0                     | A02, needs peer |
-| `ed25519-dalek`          | 3.0.0   | BSD-3-Clause      | `zeroize` | Host and device Ed25519 signatures                             | A02, needs peer |
-| `libc`                   | 0.2.191 | MIT OR Apache-2.0 | none      | `O_NOFOLLOW`, `O_NONBLOCK`, `ELOOP` constants only (no unsafe) | A02, needs peer |
-| `curve25519-dalek` (dev) | 5.1.0   | BSD-3-Clause      | none      | Test-only small-order-R signature vector                       | A02, needs peer |
-| `getrandom`              | 0.4.4   | MIT OR Apache-2.0 | none      | OS randomness for keys and enrollment IDs                      | A02, needs peer |
-| `sha2`                   | 0.11.3  | MIT OR Apache-2.0 | none      | Verification phrase digest                                     | A02, needs peer |
-| `zeroize`                | 1.9.2   | Apache-2.0 OR MIT | none      | Wipe key file buffers and seeds                                | A02, needs peer |
+| Crate                    | Version | License                  | Features                       | Purpose                                                                        | Reviewer        |
+| ------------------------ | ------- | ------------------------ | ------------------------------ | ------------------------------------------------------------------------------ | --------------- |
+| `rusqlite`               | 0.44.0  | MIT                      | `bundled`                      | SQLite policy store, bundled SQLite 3.55.0                                     | A02, needs peer |
+| `ed25519-dalek`          | 3.0.0   | BSD-3-Clause             | `zeroize`                      | Host and device Ed25519 signatures                                             | A02, needs peer |
+| `libc`                   | 0.2.191 | MIT OR Apache-2.0        | none                           | `O_NOFOLLOW`, `O_NONBLOCK`, `ELOOP` constants only (no unsafe)                 | A02, needs peer |
+| `curve25519-dalek` (dev) | 5.1.0   | BSD-3-Clause             | none                           | Test-only small-order-R signature vector                                       | A02, needs peer |
+| `getrandom`              | 0.4.4   | MIT OR Apache-2.0        | none                           | OS randomness for keys and enrollment IDs                                      | A02, needs peer |
+| `sha2`                   | 0.11.3  | MIT OR Apache-2.0        | none                           | Verification phrase digest                                                     | A02, needs peer |
+| `zeroize`                | 1.9.2   | Apache-2.0 OR MIT        | none                           | Wipe key file buffers and seeds                                                | A02, needs peer |
+| `quinn`                  | 0.11.12 | MIT OR Apache-2.0        | `runtime-tokio`, `rustls-ring` | QUIC listener/connector for R02 (`src/quic/`)                                  | R02, needs peer |
+| `rustls`                 | 0.23.49 | Apache-2.0 OR ISC OR MIT | `ring`, `std`                  | TLS 1.3 only, explicit trust root, ring provider (classical key exchange only) | R02, needs peer |
+| `tokio`                  | 1.54.2  | MIT                      | `rt`, `time`, `sync`, `net`    | Timers, tasks and channels under quinn; deadlines and cancellation             | R02, needs peer |
+| `tokio` (dev)            | 1.54.2  | MIT                      | adds `macros`, `io-util`       | `#[tokio::test]`, `select!` and stream I/O helpers in tests                    | R02, needs peer |
+| `rcgen` (dev)            | 0.14.12 | MIT OR Apache-2.0        | `ring`                         | Ephemeral self-signed test certificates; never shipped                         | R02, needs peer |
 
 Transitive crates (`Cargo.lock`): `curve25519-dalek` (also direct in tests), `subtle`
 (BSD-3-Clause); `libsqlite3-sys` (MIT, compiles the bundled SQLite C source with `cc`);
 `ed25519`, `signature`, `digest`, `block-buffer`, `crypto-common`, `hybrid-array`,
 `typenum`, `cpufeatures`, `cfg-if`, `bitflags`, `smallvec`, `fallible-iterator`,
 `fallible-streaming-iterator`, and the build-only `rustc_version`, `semver`, `cc`,
-`find-msvc-tools`, `shlex`, `pkg-config` and `vcpkg` (all MIT and/or Apache-2.0). No
-TLS, DNS or serialization framework is used yet: the descriptor and signed requests use
-the hand-written canonical encoding in `src/identity/`, and socket/TLS serving of the
-descriptor arrives with A07 together with its TLS dependency review.
+`find-msvc-tools`, `shlex`, `pkg-config` and `vcpkg` (all MIT and/or Apache-2.0). No DNS
+or serialization framework is used yet: the descriptor and signed requests use the
+hand-written canonical encoding in `src/identity/`. TLS is used only for the R02 QUIC
+transport (below); socket/TLS serving of the descriptor arrives with A07.
+
+R02 transitive crates, all inside the existing `deny.toml` allowlist with no change:
+`ring` 0.17.14 (`Apache-2.0 AND ISC`, both allowed; it compiles C and assembly with `cc`
+and is the only native code beyond bundled SQLite), `untrusted` and `rustls-webpki`
+(ISC), `rustls-pki-types`, `quinn-proto`, `quinn-udp`, `socket2`, `mio`, `bytes`,
+`tracing`, `thiserror`, `rand`, `rustc-hash`, `slab`, `lru-slab`, `tinyvec`,
+`pin-project-lite`, `once_cell` and a second `getrandom` 0.2 (MIT and/or Apache-2.0,
+Zlib or MIT for `tinyvec`/`lru-slab`). Test-only: `rcgen` with `yasna`, `time` and their
+small helper crates. `cargo deny` reports duplicate `getrandom` and `syn` versions as
+warnings only. **TLS and QUIC review notes:** TLS 1.3 only (rustls `tls12` is off), no
+system or webpki roots (a single configured trust root), no client certificates, no
+tickets or 0-RTT. ring has no post-quantum key exchange; rustls marks its ring provider
+deprecated for that reason, and `src/quic/tls.rs` allows the deprecation explicitly.
+Switching to `aws-lc-rs` (hybrid post-quantum groups, heavier build and different
+licenses) is an open decision for the operator before any public endpoint exists.
 
 ### Rust CI and supply-chain gates
 

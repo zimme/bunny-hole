@@ -27,7 +27,12 @@ getrandom = { version = "0.4.4", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
 zeroize = { version = "1.9.2", default-features = false }
 libc = { version = "0.2.191", default-features = false }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "time", "sync", "net"] }
 
 [dev-dependencies]
 # Builds the small-order-R signature vector that strict verification must reject.
 curve25519-dalek = { version = "5.1.0", default-features = false }
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
+tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt", "io-util", "time", "sync", "net"] }
