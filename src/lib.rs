@@ -5,6 +5,8 @@
 pub mod cli;
 pub mod config;
 pub mod discovery;
+pub mod identity;
+pub mod store;
 pub mod transport;
 
 use std::net::SocketAddr;

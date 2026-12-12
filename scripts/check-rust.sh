@@ -71,10 +71,36 @@ sed 's/if !self.negotiated.udp_available() {/if false {/' src/transport.rs > "$w
 require_failed_test udp_requires_negotiated_datagrams --test transport
 cp src/transport.rs "$work/src/transport.rs"
 
+# A02 identity, descriptor and enrollment witnesses. Start from pristine sources;
+# the enrollment tests read the committed descriptor fixtures.
+rm -rf "$work/src"
+cp -R src "$work/"
+cp -R tests/fixtures "$work/tests/"
+
+sed 's/if !descriptor.host_key.verify(payload, signature) {/if false {/' \
+  src/identity/descriptor.rs > "$work/src/identity/descriptor.rs"
+require_failed_test tampered_descriptor_fixture_is_rejected --test enrollment
+cp src/identity/descriptor.rs "$work/src/identity/descriptor.rs"
+
+sed '/"revoked" => Err(EnrollmentError::Revoked),/d' \
+  src/store/enrollment.rs > "$work/src/store/enrollment.rs"
+require_failed_test duplicate_request_cannot_update_key_or_reactivate_revoked_device --test enrollment
+cp src/store/enrollment.rs "$work/src/store/enrollment.rs"
+
+sed 's/if pending >= MAX_PENDING {/if false {/' \
+  src/store/enrollment.rs > "$work/src/store/enrollment.rs"
+require_failed_test admission_is_bounded_under_saturation --test enrollment
+cp src/store/enrollment.rs "$work/src/store/enrollment.rs"
+
+sed 's/if device != query.device {/if false {/' \
+  src/store/enrollment.rs > "$work/src/store/enrollment.rs"
+require_failed_test status_is_visible_only_to_the_requesting_key --test enrollment
+cp src/store/enrollment.rs "$work/src/store/enrollment.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 7 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 7), ran $rejected" >&2
+[ "$rejected" -ge 11 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 11), ran $rejected" >&2
   exit 1
 }
 
