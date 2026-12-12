@@ -3,11 +3,34 @@
 # in an agent-controlled terminal. Plan/apply/import each require human authorization.
 set -euo pipefail
 umask 077
+: "${BUNNYNET_API_KEY:?Missing the Bunny key for this operation}"
 mode="${1:?Expected plan or apply}"
 [[ "$mode" == plan || "$mode" == apply ]]
 [[ "${OPERATION:?Expected bootstrap or apply}" == bootstrap || "$OPERATION" == apply ]]
 if [[ "$mode" == apply ]]; then
   [[ "${REVIEWED_PLAN_SHA256:?Expected reviewed digest}" =~ ^[0-9a-f]{64}$ ]]
+fi
+# Verify the ID/domain pair before a full plan or apply. The provider's
+# domain-only data source would enumerate all DNS zones.
+if [[ "$OPERATION" == apply ]]; then
+  public_config=terraform/deployment.auto.tfvars.json
+  zone_id="$(jq -er '
+    if .dns_zone_id == null then "unset"
+    elif (.dns_zone_id | type) == "number" and .dns_zone_id > 0 and
+         (.dns_zone_id | floor) == .dns_zone_id then (.dns_zone_id | tostring)
+    else error("invalid dns_zone_id") end
+  ' "$public_config")"
+  if [[ "$zone_id" != unset ]]; then
+    [[ "$zone_id" =~ ^[1-9][0-9]*$ ]]
+    zone_domain="$(jq -er '.dns_zone_domain | select(type == "string" and length > 0)' "$public_config")"
+    printf 'AccessKey: %s\n' "$BUNNYNET_API_KEY" |
+      curl --silent --show-error --fail --header @- "https://api.bunny.net/dnszone/$zone_id" |
+      jq -e --arg id "$zone_id" --arg domain "$zone_domain" \
+        '(.Id | tostring) == $id and .Domain == $domain' >/dev/null || {
+        echo 'Unable to verify the configured DNS zone ID and domain.' >&2
+        exit 1
+      }
+  fi
 fi
 # Keep plans and normalized JSON private and ephemeral, never upload either.
 plan_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/bunny-hole-plan.XXXXXX")"

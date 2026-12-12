@@ -48,7 +48,7 @@ jobs:
       - name: Produce a reviewable plan
         shell: bash
         env:
-          BUNNYNET_API_KEY: ${{ secrets.BUNNYNET_API_KEY }}
+          BUNNYNET_API_KEY: ${{ secrets.BUNNYNET_PLAN_KEY }}
           TF_TOKEN_app_terraform_io: ${{ secrets.TF_TOKEN_APP_TERRAFORM_IO }}
           OPERATION: ${{ inputs.operation }}
         run: bash scripts/deployment.sh plan

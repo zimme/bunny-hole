@@ -173,3 +173,19 @@ run "adopted_external_dns_can_plan_hostname_tls" {
     error_message = "external DNS must not prevent the connector hostname resource from planning."
   }
 }
+run "explicit_registry_skips_discovery" {
+  command = plan
+
+  variables {
+    public_ghcr_registry_id = 47
+  }
+
+  plan_options {
+    target = [bunnynet_compute_container_app.host]
+  }
+
+  assert {
+    condition     = length(data.bunnynet_compute_container_imageregistry.ghcr_public) == 0 && bunnynet_compute_container_app.host.container[0].image_registry == 47
+    error_message = "An explicit registry ID must bypass registry discovery."
+  }
+}

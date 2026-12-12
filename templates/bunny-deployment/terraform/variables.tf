@@ -235,3 +235,24 @@ variable "enable_hostname_tls" {
   type        = bool
   default     = false
 }
+variable "public_ghcr_registry_id" {
+  description = "Verified numeric ID of the anonymous GitHub registry. Null enables discovery."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.public_ghcr_registry_id == null ? true : floor(var.public_ghcr_registry_id) == var.public_ghcr_registry_id
+    error_message = "The public GHCR registry ID must be an integer."
+  }
+}
+
+variable "dns_zone_id" {
+  description = "Verified ID of dns_zone_domain for direct DNS record access."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.dns_zone_id == null ? true : var.dns_zone_domain != null && var.dns_zone_id > 0 && floor(var.dns_zone_id) == var.dns_zone_id
+    error_message = "dns_zone_id must be a positive integer paired with dns_zone_domain."
+  }
+}

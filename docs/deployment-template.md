@@ -124,12 +124,11 @@ protected default branch and use a pre-created `production` GitHub Environment.
 Configure required reviewers, prevent self-review, restrict deployment branches, and
 disable bypass where the GitHub plan supports it before storing credentials there.
 
-The environment holds `BUNNYNET_API_KEY` and the example HCP Terraform token
-`TF_TOKEN_APP_TERRAFORM_IO`. Current Bunny documentation describes the account API key
-for API/action authentication and does not document a scoped OIDC or temporary Magic
-Containers deployment credential. HCP Terraform is the example encrypted, locked
-remote-state service; another secure backend is valid when its authentication and
-workflow mapping are deliberately adapted.
+The environment holds separate plan, bootstrap and apply keys plus the HCP token. Follow
+the
+[template credential guidance](../templates/bunny-deployment/README.md#4-protect-the-github-environment).
+HCP Terraform is the example encrypted, locked remote-state service; another secure
+backend is valid when its authentication and workflow mapping are deliberately adapted.
 
 No workflow uploads state or a saved plan, comments a plan on a pull request, or runs
 untrusted code with secrets. Plan and apply both use the protected default branch. Apply

@@ -156,9 +156,8 @@ credential.
 ## Residual risk and deliberate limitations
 
 A compromised Bunny account, CDN configuration, Magic Container host, or full-account
-Bunny API key defeats the relevant boundary. Current Bunny documentation exposes no OIDC
-or scoped temporary deployment credential, so dashboard deployment is safer when a
-long-lived broad key is unacceptable.
+Bunny API key defeats the relevant boundary. Use separate plan, bootstrap and apply
+keys. Limit the image-update credential to its application.
 
 SQLite protects durable policy from ordinary restarts but not from a compromised host.
 It cannot store or migrate kernel sockets, FRP flow-control state, or in-flight bytes.

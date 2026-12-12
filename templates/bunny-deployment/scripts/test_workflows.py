@@ -62,6 +62,7 @@ case "$1" in
 esac
 ''')
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
+                        BUNNYNET_API_KEY="mock",
                         OPERATION="apply", DEFAULT_BRANCH="main",
                         GITHUB_API_URL="https://offline.invalid", GITHUB_REPOSITORY="fixture/repo",
                         GITHUB_TOKEN="offline-fixture", REVIEWED_COMMIT=COMMIT, FAKE_TIP=COMMIT,
@@ -70,6 +71,27 @@ esac
         # jq -S pretty-prints the fake JSON after removing timestamp.
         canonical = json.dumps({"format_version": "1.2"}, indent=2) + "\n"
         self.env["REVIEWED_PLAN_SHA256"] = hashlib.sha256(canonical.encode()).hexdigest()
+
+    def test_missing_stage_key_stops_before_terraform(self):
+        self.env["BUNNYNET_API_KEY"] = ""
+        self.run_script("deployment", "plan", success=False)
+        self.assertEqual(self.calls(), "")
+
+    def test_explicit_dns_id_is_verified_without_discovery(self):
+        self.config.write_text('{"dns_zone_id":47,"dns_zone_domain":"hole.example"}')
+        self.fake("curl", """[[ "${@: -1}" == "https://api.bunny.net/dnszone/47" ]] || exit 1
+cat >/dev/null
+echo '{"Id":47,"Domain":"hole.example"}'""")
+        self.run_script("deployment", "plan")
+        self.assertIn(" plan ", self.calls())
+
+    def test_wrong_dns_identity_or_denied_lookup_blocks_plan(self):
+        self.config.write_text('{"dns_zone_id":47,"dns_zone_domain":"hole.example"}')
+        for response in ("""echo '{"Id":48,"Domain":"hole.example"}'""",
+                         """echo '{"Id":47,"Domain":"wrong.example"}'""", "exit 22"):
+            self.fake("curl", response)
+            self.run_script("deployment", "plan", success=False)
+            self.assertEqual(self.calls(), "")
 
     def fake(self, name, body):
         path = self.bin / name

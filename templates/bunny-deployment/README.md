@@ -133,13 +133,39 @@ Before adding secrets, create a GitHub Environment named `production`:
 - require an independent reviewer and prevent self-review;
 - allow deployments only from the protected default branch;
 - disable administrator bypass where your GitHub plan supports it; and
-- add `BUNNYNET_API_KEY` and `TF_TOKEN_APP_TERRAFORM_IO` as environment secrets.
+- add the workspace-limited HCP token `TF_TOKEN_APP_TERRAFORM_IO` and the separate stage
+  secrets below. Existing installations must configure the new names before use.
 
-Enter both values through the GitHub UI or private interactive commands such as
-`gh secret set --env production`; do not place their values in command arguments or an
-agent-controlled terminal. Bunny currently documents the account API key as broad and
-does not document a scoped/OIDC Magic Containers credential. HCP tokens should be scoped
-only to this workspace.
+Enter keys privately in the protected environment. The workflow maps only its selected
+secret to `BUNNYNET_API_KEY` for the provider. A missing key stops the operation.
+
+- `BUNNYNET_PLAN_KEY` needs `MagicContainers.Read` on the existing app and
+  `PullZone.Read` on the two adopted zones for refresh. The initial targeted plan has no
+  app to refresh. Set the selected IDs after bootstrap.
+- `BUNNYNET_BOOTSTRAP_KEY` needs product-wide `MagicContainers.Create` and
+  `MagicContainers.Read` for POST /mc/apps and the follow-up GET by new ID. The same
+  operation imports the two endpoint-generated zones by ID. They are unknown when
+  issuing the key, so allow `PullZone.Read` across zones for bootstrap and remove this
+  secret after adoption. Magic Containers creates the zones.
+- `BUNNYNET_APPLY_KEY` uses `MagicContainers.Update` on the existing app for GET/PUT and
+  `PullZone.Update` on both generated IDs for refresh, policy, hostnames and TLS. The
+  managed certificate GET /pullzone/loadFreeCertificate uses a hostname. Bunny lists the
+  update permission but does not document how selected zones are resolved for that
+  request. Verify during the separately approved TLS stage.
+- For an independent app status check, use `MagicContainers.Read` on that app. Public
+  health checks and the tunnel processes need no management key.
+
+Set `public_ghcr_registry_id` to the verified numeric ID of the anonymous GitHub
+registry in the public JSON. Null preserves GET /mc/registries discovery, requiring
+product-wide Magic Containers access. For Bunny DNS, set both `dns_zone_domain` and
+`dns_zone_id`. The workflow verifies the pair via GET /dnszone/{id} before a full plan
+or apply. Select that zone with `DnsZone.Read` for plan and `DnsZone.Update` for apply.
+Direct Terraform invocations bypass the workflow identity check. Domain alone preserves
+GET /dnszone discovery and requires product-wide DNS access for the corresponding
+action. External DNS needs no DNS grant.
+
+See [scoped keys](https://bunny.net/docs/account/scoped-api-keys) and the
+[pinned provider](https://github.com/BunnyWay/terraform-provider-bunnynet/tree/v0.18.2/internal/api).
 
 The public GHCR Bunny Hole image uses Bunny's existing anonymous GitHub registry
 connection. If the account lacks that connection, add the public GitHub registry in the
