@@ -33,3 +33,7 @@ enable_hostname_tls = false
 # and never changes nameserver delegation.
 # dns_zone_domain = "example.com"
 # dns_ttl = 300
+# Supply the verified anonymous GitHub registry ID to skip registry discovery.
+public_ghcr_registry_id = null
+# When linking Bunny DNS, pair the existing domain above with its verified ID.
+# dns_zone_id = 12345

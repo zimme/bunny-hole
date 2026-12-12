@@ -1,4 +1,5 @@
 data "bunnynet_compute_container_imageregistry" "ghcr_public" {
+  count    = var.public_ghcr_registry_id == null ? 1 : 0
   registry = "GitHub"
   # An empty username selects the public ghcr.io connection; no registry credential
   # is stored in Terraform state.
@@ -19,7 +20,7 @@ resource "bunnynet_compute_container_app" "host" {
 
   container {
     name            = "host"
-    image_registry  = data.bunnynet_compute_container_imageregistry.ghcr_public.id
+    image_registry  = var.public_ghcr_registry_id != null ? var.public_ghcr_registry_id : data.bunnynet_compute_container_imageregistry.ghcr_public[0].id
     image_namespace = var.image_namespace
     image_name      = var.image_name
     image_tag       = var.image_tag
@@ -358,14 +359,14 @@ resource "bunnynet_pullzone_hostname" "connector" {
 }
 
 data "bunnynet_dns_zone" "existing" {
-  count  = var.dns_zone_domain == null ? 0 : 1
+  count  = var.dns_zone_domain != null && var.dns_zone_id == null ? 1 : 0
   domain = var.dns_zone_domain
 }
 
 resource "bunnynet_dns_record" "pullzone" {
   for_each = local.dns_records
 
-  zone = data.bunnynet_dns_zone.existing[0].id
+  zone = var.dns_zone_id != null ? var.dns_zone_id : data.bunnynet_dns_zone.existing[0].id
   name = each.value.record_name
   type = "PullZone"
   # Bunny's PullZone DNS record value is the existing Pull Zone name; pullzone_id

@@ -74,7 +74,7 @@ jobs:
       - name: Apply reviewed deployment
         shell: bash
         env:
-          BUNNYNET_API_KEY: ${{ secrets.BUNNYNET_API_KEY }}
+          BUNNYNET_API_KEY: ${{ secrets[inputs.operation == 'bootstrap' && 'BUNNYNET_BOOTSTRAP_KEY' || 'BUNNYNET_APPLY_KEY'] }}
           TF_TOKEN_app_terraform_io: ${{ secrets.TF_TOKEN_APP_TERRAFORM_IO }}
           OPERATION: ${{ inputs.operation }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

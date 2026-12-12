@@ -34,6 +34,9 @@ jobs:
         run: sh .devcontainer/initialize.sh
       - name: Validate in the Dev Container
         uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3
+        env:
+          # Keep the generated Dockerfile inside the checkout for Bake.
+          TMPDIR: ${{ github.workspace }}/.devcontainer/.tmp
         with:
           configFile: .devcontainer/devcontainer.json
           cacheFrom: ghcr.io/${{ github.repository }}-devcontainer:cache

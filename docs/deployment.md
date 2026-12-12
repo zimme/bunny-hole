@@ -258,10 +258,9 @@ cleanup privately; never give the API key to an agent. Set `BUNNY_APP_ID` and
 gh secret set --env Bunny BUNNYNET_API_KEY
 ```
 
-Current Bunny documentation describes a full account API key and does not document OIDC
-or a scoped temporary deployment credential. Keep deployment manual if that broad,
-long-lived credential is unacceptable. The workflow never creates an app or deploys on
-an ordinary branch push.
+Grant the dedicated image-update key `MagicContainers.Update` on the configured app. The
+pinned action reads that app by ID and patches its named container. The workflow never
+creates an app or deploys on an ordinary branch push.
 
 ## Safe agent-assisted setup prompt
 

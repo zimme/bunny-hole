@@ -139,13 +139,8 @@ Operators should keep at least two passkeys and an offline recovery copy.
 - [Magic Container logs](https://bunny.net/docs/magic-containers/logs) and log
   forwarding should be configured when durable history is required. Bunny Hole emits
   secret-free JSON logs.
-- Bunny's
-  [GitHub deployment guide](https://bunny.net/docs/magic-containers/deploy-with-github-actions)
-  requires the account API key and says sub-user accounts are unsupported. The current
-  [API-key documentation](https://bunny.net/docs/account/api-keys) describes that key as
-  full-account access and documents no OIDC or scoped temporary deployment credential.
-  Automated deployment is therefore optional, manual, environment-protected, and uses an
-  immutable image plus a commit-pinned official action.
+- The pinned image-update action reads the app by ID and patches its container. Give it
+  a dedicated `MagicContainers.Update` key selecting that app.
 - Bunny's [Terraform guide](https://docs.bunny.net/terraform) points to the official
   [`BunnyWay/bunnynet` provider](https://github.com/BunnyWay/terraform-provider-bunnynet).
   The template-pinned provider exposes Magic Container endpoint Pull Zone IDs plus the
@@ -187,12 +182,12 @@ untested switches would widen the attack surface without completing those produc
 
 High availability is also future work for the stateful-routing reasons above. Automatic
 Bunny hostname creation is kept out of the always-on host because it would require a
-full-account, long-lived Bunny API key. Use the dashboard or the separately reviewed
-consumer Terraform template instead. The template-pinned provider can manage the Magic
-Container application and, after importing the endpoint-generated Pull Zones, their
-cache/WSS policy, exact hostnames, managed TLS, and optional records in an existing
-Bunny DNS zone. This is an operator control-plane concern and never gives the running
-tunnel host the Bunny account key.
+Bunny management credential. Use the dashboard or the separately reviewed consumer
+Terraform template instead. The template-pinned provider can manage the Magic Container
+application and, after importing the endpoint-generated Pull Zones, their cache/WSS
+policy, exact hostnames, managed TLS, and optional records in an existing Bunny DNS
+zone. This is an operator control-plane concern and never gives the running tunnel host
+the Bunny account key.
 
 ## Toolchain and supply chain
 

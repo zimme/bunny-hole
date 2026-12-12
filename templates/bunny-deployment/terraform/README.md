@@ -32,8 +32,8 @@ Use the Terraform version in `../.terraform-version` and the exact `BunnyWay/bun
 provider pinned in `versions.tf` and `.terraform.lock.hcl`. Verify that the selected
 Bunny region and a published, tested host image are available. Keep the Bunny API key
 out of files and agent conversations: the provider reads it only from `BUNNYNET_API_KEY`
-in a private shell or a protected CI environment. Bunny documents that this is a
-full-account key and does not document scoped/OIDC deployment keys.
+in a private shell or a protected CI environment. Use the
+[stage-specific key guidance](../README.md#4-protect-the-github-environment).
 
 The HCP Terraform backend is the checked-in example. Copy it and replace its
 organization placeholder before `terraform init`. Copy the public deployment
