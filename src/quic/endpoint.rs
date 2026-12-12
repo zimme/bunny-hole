@@ -113,15 +113,24 @@ async fn accept_loop(
         let budget = Arc::clone(&budget);
         tokio::spawn(async move {
             let started = Instant::now();
-            let _slot = slot;
             let Ok(connecting) = incoming.accept() else {
                 return;
             };
             let Ok(Ok(conn)) = timeout(limits.handshake_timeout(), connecting).await else {
                 return;
             };
-            let pending =
-                PendingConnection::new(conn, None, Role::Server, limits, options, budget, started);
+            // The slot moves into the pending connection and is held until it is bound
+            // or dropped, so unauthenticated connections stay capped after TLS.
+            let pending = PendingConnection::new(
+                conn,
+                None,
+                Role::Server,
+                limits,
+                options,
+                budget,
+                started,
+                Some(slot),
+            );
             // A full backlog or a closed listener drops it, which closes the connection.
             let _ = tx.try_send(pending);
         });
@@ -184,6 +193,7 @@ impl QuicConnector {
             self.options,
             Arc::clone(&self.budget),
             started,
+            None,
         ))
     }
 }

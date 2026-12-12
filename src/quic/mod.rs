@@ -9,7 +9,11 @@
 //!    webpki roots are compiled in. The server proves its certificate; the device is
 //!    authenticated later by A05, never by TLS.
 //! 2. The listener or connector returns a [`PendingConnection`] within
-//!    `Limits::handshake_timeout`. It carries a single control stream
+//!    `Limits::handshake_timeout`. Until it is bound the peer may open exactly one
+//!    bidirectional stream (the control stream), the connection receive window is one
+//!    stream window, and on the listener the connection holds one of the
+//!    `max_pending_handshakes` slots from the first packet until bind or drop (excess
+//!    connections are refused). It carries a single control stream
 //!    ([`PendingConnection::control`]) on which A05 runs its challenge and admission
 //!    transcript. The whole pending phase is bounded by the same handshake deadline: a
 //!    connection that is not bound in time is closed with `CloseReason::Timeout`.
@@ -21,9 +25,10 @@
 //!
 //! * `session`, `generation`: the new session's identity and its generation, already
 //!   incremented by the single session owner.
-//! * `current_generation`: the owner's shared [`CurrentGeneration`]. The session is
-//!   stale (and refused or closed with `Superseded`) as soon as it no longer holds
-//!   `generation`. Only the owner advances it.
+//! * `current_generation`: the owner's shared [`CurrentGeneration`]. A session that no
+//!   longer holds `generation` is closed with `Superseded` promptly by a watcher (all
+//!   its streams fail, no further bytes are delivered), and `open`/`accept` refuse
+//!   work in the interim. Only the owner advances it.
 //! * `negotiated`: [`Negotiated`] after `Capabilities::negotiate` and
 //!   `Negotiated::with_ack`, with `Transport::Quic`. Datagrams are refused unless the
 //!   endpoint was configured with `QuicOptions::datagrams`.
@@ -68,7 +73,7 @@ pub use tls::{ServerTls, TrustRoot};
 use crate::transport::{AdmitError, CloseReason, Generation, Negotiated, RouteLease, SessionId};
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 use tokio::sync::{Notify, watch};
 
@@ -218,23 +223,34 @@ impl fmt::Debug for ChannelBinding {
     }
 }
 
-/// The session owner's live generation counter, shared with workers read-only in effect:
-/// [`CurrentGeneration::advance`] belongs to A05's single owner.
+/// The session owner's live generation counter, observable so sessions close promptly
+/// when replaced. [`CurrentGeneration::advance`] belongs to A05's single owner.
 #[derive(Clone, Debug)]
-pub struct CurrentGeneration(Arc<AtomicU64>);
+pub struct CurrentGeneration(Arc<watch::Sender<u64>>);
 
 impl CurrentGeneration {
     pub fn new(generation: Generation) -> Self {
-        Self(Arc::new(AtomicU64::new(generation.get())))
+        Self(Arc::new(watch::channel(generation.get()).0))
     }
 
     /// Move forward only; a lower or equal value is ignored.
     pub fn advance(&self, generation: Generation) {
-        self.0.fetch_max(generation.get(), Ordering::AcqRel);
+        self.0.send_if_modified(|current| {
+            if generation.get() > *current {
+                *current = generation.get();
+                true
+            } else {
+                false
+            }
+        });
     }
 
     pub fn is_current(&self, generation: Generation) -> bool {
-        self.0.load(Ordering::Acquire) == generation.get()
+        *self.0.borrow() == generation.get()
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.0.subscribe()
     }
 }
 

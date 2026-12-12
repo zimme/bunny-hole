@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{Sleep, timeout};
 
 const EXPORTER_LABEL: &[u8] = b"EXPORTER-bunny-hole-quic-binding-v1";
@@ -30,10 +31,14 @@ pub(super) fn transport_config(
     let idle = limits.idle_timeout();
     t.max_idle_timeout(quinn::IdleTimeout::try_from(idle).ok());
     t.keep_alive_interval(Some(idle / 3));
-    t.max_concurrent_bidi_streams(VarInt::from_u32(limits.max_streams_per_session()));
+    // Before admission exactly one bidirectional stream (the control stream) is allowed
+    // and the connection window is no larger than one stream window, so an
+    // unauthenticated peer can neither open data streams nor park unread bytes.
+    // `PendingConnection::bind` raises both once the admission is verified.
+    t.max_concurrent_bidi_streams(VarInt::from_u32(1));
     t.max_concurrent_uni_streams(VarInt::from_u32(0));
     t.stream_receive_window(VarInt::from_u32(limits.max_stream_frame_bytes()));
-    t.receive_window(VarInt::from_u64(limits.max_queued_bytes()).unwrap_or(VarInt::MAX));
+    t.receive_window(VarInt::from_u32(limits.max_stream_frame_bytes()));
     t.send_window(limits.max_queued_bytes());
     if options.datagrams {
         let size = (limits.max_datagram_bytes() as usize).saturating_mul(64);
@@ -259,10 +264,13 @@ pub struct PendingConnection {
     options: QuicOptions,
     host_budget: Arc<StreamBudget>,
     bound: bool,
+    /// Holds one of the listener's `max_pending_handshakes` slots until bind or drop.
+    slot: Option<OwnedSemaphorePermit>,
     _watchdog: AbortOnDrop,
 }
 
 impl PendingConnection {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         conn: quinn::Connection,
         endpoint: Option<quinn::Endpoint>,
@@ -271,6 +279,7 @@ impl PendingConnection {
         options: QuicOptions,
         host_budget: Arc<StreamBudget>,
         started: tokio::time::Instant,
+        slot: Option<OwnedSemaphorePermit>,
     ) -> Self {
         let link = Link::new(conn, &limits);
         let deadline = started + limits.handshake_timeout();
@@ -288,6 +297,7 @@ impl PendingConnection {
             options,
             host_budget,
             bound: false,
+            slot,
             _watchdog: watchdog,
         }
     }
@@ -369,6 +379,17 @@ impl PendingConnection {
         };
 
         self.bound = true;
+        drop(self.slot.take());
+        // Admission verified: open the stream and data windows. The wire allows one
+        // extra stream for the control stream, which stays open; excess peer streams
+        // beyond the negotiated cap are refused locally and counted.
+        let conn = &self.link.conn;
+        conn.set_max_concurrent_bi_streams(VarInt::from_u32(
+            self.limits.max_streams_per_session().saturating_add(1),
+        ));
+        conn.set_receive_window(
+            VarInt::from_u64(self.limits.max_queued_bytes()).unwrap_or(VarInt::MAX),
+        );
         let cap = negotiated_streams.min(self.limits.max_streams_per_session());
         let shared = Arc::new(Shared {
             link: Arc::clone(&self.link),
@@ -379,11 +400,12 @@ impl PendingConnection {
             rejected: AtomicU64::new(0),
             context: Mutex::new(context),
         });
-        let watcher = tokio::spawn(watch_cancel(Arc::clone(&shared), admitted.cancel));
+        let cancel = tokio::spawn(watch_cancel(Arc::clone(&shared), admitted.cancel));
+        let supersede = tokio::spawn(watch_generation(Arc::clone(&shared)));
         Ok(QuicSession {
             shared,
             endpoint: self.endpoint.take(),
-            _watcher: AbortOnDrop(watcher),
+            _watchers: (AbortOnDrop(cancel), AbortOnDrop(supersede)),
         })
     }
 }
@@ -451,11 +473,26 @@ async fn watch_cancel(shared: Arc<Shared>, mut token: CancelToken) {
     shared.link.close_local(reason);
 }
 
+/// Closes the session as soon as the owner's generation moves past this session's, so
+/// no stream outlives its replacement.
+async fn watch_generation(shared: Arc<Shared>) {
+    let mut changes = shared.current.subscribe();
+    loop {
+        if !shared.current.is_current(shared.generation) {
+            shared.link.close_local(CloseReason::Superseded);
+            return;
+        }
+        if changes.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 /// An admitted QUIC session: the owner of its connection, stream registry and shutdown.
 pub struct QuicSession {
     shared: Arc<Shared>,
     endpoint: Option<quinn::Endpoint>,
-    _watcher: AbortOnDrop,
+    _watchers: (AbortOnDrop, AbortOnDrop),
 }
 
 impl QuicSession {
@@ -490,7 +527,7 @@ impl QuicSession {
                 .accept_bi()
                 .await
                 .map_err(|e| StreamError::SessionClosed(self.shared.link.reason_for(&e)))?;
-            self.shared.live()?;
+            self.shared.live()?; // accept-live
             match self.shared.acquire() {
                 Ok(permits) => {
                     return Ok(QuicStream::new(

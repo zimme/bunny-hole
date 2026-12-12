@@ -56,24 +56,45 @@ struct Env {
 impl Env {
     fn new(server_limits: Limits, client_limits: Limits) -> Self {
         let p = pki();
-        Self::with(&p, &p, server_limits, client_limits)
+        Self::build(&p, &p, server_limits, client_limits, QuicOptions::default())
+    }
+
+    fn with_options(limits: Limits, options: QuicOptions) -> Self {
+        let p = pki();
+        Self::build(&p, &p, limits, limits, options)
     }
 
     /// `server` identity served; `trusted` is the only root the client accepts.
     fn with(server: &Pki, trusted: &Pki, server_limits: Limits, client_limits: Limits) -> Self {
+        Self::build(
+            server,
+            trusted,
+            server_limits,
+            client_limits,
+            QuicOptions::default(),
+        )
+    }
+
+    fn build(
+        server: &Pki,
+        trusted: &Pki,
+        server_limits: Limits,
+        client_limits: Limits,
+        options: QuicOptions,
+    ) -> Self {
         let listener = QuicListener::bind_loopback(
             0,
             &tls(server),
             server_limits,
             StreamBudget::host(&server_limits),
-            QuicOptions::default(),
+            options,
         )
         .unwrap();
         let connector = QuicConnector::new(
             &TrustRoot::from_der(trusted.cert.clone()).unwrap(),
             client_limits,
             StreamBudget::host(&client_limits),
-            QuicOptions::default(),
+            options,
         )
         .unwrap();
         let addr = listener.local_addr().unwrap();
@@ -204,6 +225,11 @@ struct Relay {
 }
 
 async fn relay(server: SocketAddr) -> Relay {
+    relay_limited(server, usize::MAX).await
+}
+
+/// Forwards only the first `max_forward` client packets, then silently drops the rest.
+async fn relay_limited(server: SocketAddr, max_forward: usize) -> Relay {
     let front = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let back = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     back.connect(server).await.unwrap();
@@ -212,12 +238,16 @@ async fn relay(server: SocketAddr) -> Relay {
     let flag = Arc::clone(&blackhole);
     let task = tokio::spawn(async move {
         let mut client = None;
+        let mut sent = 0usize;
         let (mut a, mut b) = ([0u8; 2048], [0u8; 2048]);
         loop {
             tokio::select! {
                 r = front.recv_from(&mut a) => if let Ok((n, from)) = r {
                     client = Some(from);
-                    if !flag.load(Ordering::Acquire) { let _ = back.send(&a[..n]).await; }
+                    if !flag.load(Ordering::Acquire) && sent < max_forward {
+                        sent += 1;
+                        let _ = back.send(&a[..n]).await;
+                    }
                 },
                 r = back.recv(&mut b) => if let Ok(n) = r
                     && let (false, Some(c)) = (flag.load(Ordering::Acquire), client)
@@ -752,6 +782,10 @@ async fn open_waiting_for_peer_credit_fails_when_the_connection_is_lost() {
     a.write_all(b"x").await.unwrap();
     let mut b = pair.client.open().await.unwrap();
     b.write_all(b"x").await.unwrap();
+    // The wire grants the server's cap plus the control stream (3); a third stream is
+    // queued at the server, unaccepted, so no credit comes back.
+    let mut c = pair.client.open().await.unwrap();
+    c.write_all(b"x").await.unwrap();
     let _sa = pair.server.accept().await.unwrap();
     let _sb = pair.server.accept().await.unwrap();
 
@@ -876,4 +910,141 @@ async fn credentials_and_peer_details_are_absent_from_debug_and_errors() {
         assert!(!text.contains("localhost"), "leaked a host in {text}");
         assert!(!text.contains("127.0.0.1"), "leaked an address in {text}");
     }
+}
+
+// ---------------------------------------------------------------------------------
+// Pre-admission exposure, supersession and pending caps
+
+#[tokio::test]
+async fn pre_admission_peer_may_open_only_the_control_stream() {
+    let env = Env::new(Limits::default(), Limits::default());
+    let (cp, sp) = env.pending().await;
+    let mut control = cp.control().await.unwrap();
+    control.write_all(b"hello").await.unwrap();
+    let mut server_control = sp.control().await.unwrap();
+    let mut hello = [0u8; 5];
+    server_control.read_exact(&mut hello).await.unwrap();
+
+    // A second pre-admission stream cannot even be opened: the wire grants one.
+    assert!(
+        timeout(Duration::from_millis(300), cp.control())
+            .await
+            .is_err()
+    );
+
+    let pair = bind_pair(&env, cp, sp, 8, 8);
+    // Nothing from before admission surfaces as a data stream.
+    assert!(
+        timeout(Duration::from_millis(300), pair.server.accept())
+            .await
+            .is_err()
+    );
+    // After admission the windows open: data streams work in both directions.
+    let echo = spawn_echo(Arc::clone(&pair.server));
+    let mut s = pair.client.open().await.unwrap();
+    s.write_all(b"data").await.unwrap();
+    s.shutdown().await.unwrap();
+    let mut back = Vec::new();
+    s.read_to_end(&mut back).await.unwrap();
+    assert_eq!(back, b"data");
+    echo.abort();
+}
+
+#[tokio::test]
+async fn a_superseded_session_closes_promptly_and_delivers_nothing_more() {
+    let env = Env::new(Limits::default(), Limits::default());
+
+    // Idle session.
+    let idle = establish(&env).await;
+    idle.current.advance(generation(2));
+    for session in [&idle.client, &idle.server] {
+        assert_eq!(
+            timeout(2 * SECOND, session.closed()).await.unwrap(),
+            CloseReason::Superseded
+        );
+    }
+
+    // Session with an active stream.
+    let busy = establish(&env).await;
+    let mut tx = busy.client.open().await.unwrap();
+    tx.write_all(b"a").await.unwrap();
+    let mut rx = busy.server.accept().await.unwrap();
+    let mut one = [0u8; 1];
+    rx.read_exact(&mut one).await.unwrap();
+    busy.current.advance(generation(2));
+    assert_eq!(
+        timeout(2 * SECOND, busy.server.closed()).await.unwrap(),
+        CloseReason::Superseded
+    );
+    let _ = tx.write_all(b"late").await;
+    // Whatever the writer observed, the reader gets no more bytes.
+    let mut got = [0u8; 8];
+    let read = rx.read(&mut got).await;
+    assert_eq!(
+        stream_error(&read.unwrap_err()),
+        StreamError::SessionClosed(CloseReason::Superseded)
+    );
+}
+
+#[tokio::test]
+async fn accept_refuses_peer_streams_once_the_generation_is_stale() {
+    let env = Env::new(Limits::default(), Limits::default());
+    let pair = establish(&env).await;
+    let mut tx = pair.client.open().await.unwrap();
+    tx.write_all(b"x").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    // Only the peer opened a stream; no local open() runs. The watcher has not had a
+    // chance to run yet, so accept itself must refuse.
+    pair.current.advance(generation(2));
+    assert_eq!(
+        pair.server.accept().await.err(),
+        Some(StreamError::SessionClosed(CloseReason::Superseded))
+    );
+}
+
+#[tokio::test]
+async fn pending_connections_hold_a_slot_until_bound_or_dropped() {
+    let options = QuicOptions {
+        datagrams: false,
+        max_pending_handshakes: 2,
+    };
+    let env = Env::with_options(Limits::default(), options);
+    let (c1, s1) = env.pending().await;
+    let (_c2, s2) = env.pending().await;
+
+    // Two unbound connections fill the cap, even though their TLS is complete.
+    assert!(env.connector.connect(env.addr, "localhost").await.is_err());
+
+    // Binding frees a slot.
+    let _pair = bind_pair(&env, c1, s1, 8, 8);
+    let (_c3, s3) = env.pending().await;
+    assert!(env.connector.connect(env.addr, "localhost").await.is_err());
+
+    // So does dropping an unbound connection.
+    drop(s2);
+    let (_c4, _s4) = env.pending().await;
+    drop(s3);
+}
+
+#[tokio::test]
+async fn a_stalled_server_side_handshake_times_out_and_frees_its_slot() {
+    let short = limits(|c| c.handshake_timeout = Duration::from_millis(400));
+    let options = QuicOptions {
+        datagrams: false,
+        max_pending_handshakes: 1,
+    };
+    let env = Env::with_options(short, options);
+    // Only the client's first packet reaches the server: the handshake never completes.
+    let relay = relay_limited(env.addr, 1).await;
+    let stalled = env.connector.connect(relay.addr, "localhost");
+    let probe = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The stalled handshake holds the only slot, so a direct attempt is refused.
+        assert!(env.connector.connect(env.addr, "localhost").await.is_err());
+    };
+    // The client finishes its side of the handshake; only the server stalls.
+    let (_client_side, ()) = tokio::join!(stalled, probe);
+    // After the server's own deadline the slot is free again.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let _ = env.pending().await;
 }

@@ -128,7 +128,7 @@ require_failed_test per_session_stream_cap_refuses_excess_opens --test quic
 cp src/quic/mod.rs "$work/src/quic/mod.rs"
 
 # A session is stale as soon as it no longer holds the owner's current generation.
-sed 's/self.0.load(Ordering::Acquire) == generation.get()/true/' \
+sed 's/\*self.0.borrow() == generation.get()/true/' \
   src/quic/mod.rs > "$work/src/quic/mod.rs"
 require_failed_test stale_generation_is_rejected_at_bind_and_while_running --test quic
 cp src/quic/mod.rs "$work/src/quic/mod.rs"
@@ -145,10 +145,33 @@ sed 's/if Instant::now() >= admitted.expires_at {/if false {/' \
 require_failed_test expired_admission_is_rejected --test quic
 cp src/quic/conn.rs "$work/src/quic/conn.rs"
 
+# Before admission the peer may open only the control stream.
+sed 's/t.max_concurrent_bidi_streams(VarInt::from_u32(1));/t.max_concurrent_bidi_streams(VarInt::from_u32(limits.max_streams_per_session()));/' \
+  src/quic/conn.rs > "$work/src/quic/conn.rs"
+require_failed_test pre_admission_peer_may_open_only_the_control_stream --test quic
+cp src/quic/conn.rs "$work/src/quic/conn.rs"
+
+# A replaced session must be closed by its watcher, not left to stream.
+sed 's/if !shared.current.is_current(shared.generation) {/if false {/' \
+  src/quic/conn.rs > "$work/src/quic/conn.rs"
+require_failed_test a_superseded_session_closes_promptly_and_delivers_nothing_more --test quic
+cp src/quic/conn.rs "$work/src/quic/conn.rs"
+
+# accept itself must refuse a stale generation.
+sed 's|self.shared.live()?; // accept-live|();|' \
+  src/quic/conn.rs > "$work/src/quic/conn.rs"
+require_failed_test accept_refuses_peer_streams_once_the_generation_is_stale --test quic
+cp src/quic/conn.rs "$work/src/quic/conn.rs"
+
+# A pending connection holds its handshake slot until bound or dropped.
+sed 's/Some(slot),/None,/' src/quic/endpoint.rs > "$work/src/quic/endpoint.rs"
+require_failed_test pending_connections_hold_a_slot_until_bound_or_dropped --test quic
+cp src/quic/endpoint.rs "$work/src/quic/endpoint.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 19 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 19), ran $rejected" >&2
+[ "$rejected" -ge 23 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 23), ran $rejected" >&2
   exit 1
 }
 
