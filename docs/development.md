@@ -197,6 +197,37 @@ the Deno runtime in Rust sources. Always pass `--locked`.
 the project crate (MIT). Add an entry here (crate, version, license, purpose, reviewer)
 with each dependency; A02 adds cryptography and SQLite and owns that review.
 
+### Rust CI and supply-chain gates
+
+`.github/workflows/ci.yml` runs these jobs on every pull request and on `main`, in the
+digest-pinned Rust container. They use locked dependencies,
+`permissions: contents:
+read`, `persist-credentials: false`, and no secrets. Pull
+requests publish nothing.
+
+| Required check (job id)                 | Command                            | Fails on                                                                                                                                                 |
+| --------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rust`                                  | `sh scripts/check-rust.sh`         | format, clippy warnings, test failures, `Cargo.lock` drift after a locked build, a mutation that survives or a skipped witness, delivery-contract breaks |
+| `supply-chain`                          | `sh scripts/check-supply-chain.sh` | RustSec advisory or yanked crate, license outside the `deny.toml` allowlist, non-crates.io or git source, wildcard requirement, malformed lockfile       |
+| `workflow-policy`                       | `sh scripts/check-workflows.sh`    | an action not pinned to a full commit SHA, missing `permissions`, secrets, `pull_request_target` or write permissions in pull request workflows          |
+| `secret-scan`                           | `sh scripts/check-secrets.sh`      | private keys, Bunny API keys, GitHub tokens (same patterns as `scripts/secret_scan.ts`); prints file names only                                          |
+| `review` (workflow "Dependency review") | `actions/dependency-review-action` | newly introduced vulnerable dependencies of moderate or higher severity                                                                                  |
+
+O08 and G1 mark these five contexts required in branch protection. The legacy Deno
+`validate` and `windows-state` jobs stay until O08 retires them. `check-rust.sh` also
+runs the workflow and secret checks so one local command covers them.
+
+The checks fail closed and prove it: `scripts/fixtures/workflows/` holds one
+deliberately bad workflow per rule (each names its expected failure), the secret scan
+plants a token and requires detection, `scripts/fixtures/license-reject/` is a GPL
+dependency that `cargo deny` must reject, and the supply-chain script feeds `cargo deny`
+a malformed lockfile. `check-rust.sh` counts its mutation witnesses against the
+`require_failed_test` calls so a removed or skipped witness fails. cargo-deny is
+installed at the exact version pinned in `scripts/check-supply-chain.sh` with
+`--locked`. Policy lives in `deny.toml`; change it only with a reviewed entry in the
+dependency inventory above. Workflow rules that need repository settings (required
+checks, protected `Release` environment) cannot be verified from the checkout.
+
 ## Cache design
 
 The development Dockerfile copies `deno.json`, `deno.lock`, and the smaller

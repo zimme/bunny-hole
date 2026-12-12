@@ -1,0 +1,11 @@
+# expect: without @sha256 digest
+name: bad
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    container: rust:1.93.1
+    steps:
+      - run: echo hi

@@ -1,8 +1,19 @@
 #!/bin/sh
 set -eu
+
+# O02 static gates: workflow policy (with its failing fixtures) and secret scan.
+sh scripts/check-workflows.sh
+sh scripts/check-secrets.sh
+
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+
+# O02 artifact/lockfile drift: a locked build must not change Cargo.lock, and a
+# malformed lockfile must be rejected rather than silently regenerated.
+lock_before=$(cksum < Cargo.lock)
+cargo build --locked --bins
+[ "$lock_before" = "$(cksum < Cargo.lock)" ] || { echo "Cargo.lock changed during a locked build" >&2; exit 1; }
 
 # Mutate private copies. A compilation failure is not a successful witness.
 work=$(mktemp -d)
@@ -22,7 +33,9 @@ require_failed_test() {
     exit 1
   fi
   echo "Mutation rejected by $test_name"
+  rejected=$((rejected + 1))
 }
+rejected=0
 
 sed 's/if key != \&self.key {/if false {/' src/lib.rs > "$work/src/lib.rs"
 require_failed_test tests::confirmation_binds_device_protocol_ports_lifetime_and_target --lib
@@ -57,5 +70,12 @@ cp src/transport.rs "$work/src/transport.rs"
 sed 's/if !self.negotiated.udp_available() {/if false {/' src/transport.rs > "$work/src/transport.rs"
 require_failed_test udp_requires_negotiated_datagrams --test transport
 cp src/transport.rs "$work/src/transport.rs"
+
+# O02: a skipped or removed witness must not pass silently.
+declared=$(grep -c '^require_failed_test ' "$0")
+[ "$rejected" -ge 7 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 7), ran $rejected" >&2
+  exit 1
+}
 
 sh scripts/check-delivery.sh

@@ -1,0 +1,13 @@
+# Deliberately failing fixture: depends on a copyleft crate that deny.toml does
+# not allow. scripts/check-supply-chain.sh requires `cargo deny` to reject it.
+[package]
+name = "license-reject-fixture"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[dependencies]
+copyleft = { path = "copyleft" }

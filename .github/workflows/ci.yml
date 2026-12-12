@@ -20,14 +20,45 @@ env:
 jobs:
   rust:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     container: rust:1.93.1-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - run: rustup component add clippy rustfmt
+      # Format, lint, locked tests, lockfile drift, mutation witnesses, delivery
+      # contract, workflow policy and secret scan.
       - run: sh scripts/check-rust.sh
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: rust:1.93.1-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # cargo-deny is installed by exact version with --locked inside the script.
+      - run: sh scripts/check-supply-chain.sh
+
+  workflow-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: sh scripts/check-workflows.sh
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: sh scripts/check-secrets.sh
 
   validate:
     runs-on: ubuntu-latest
