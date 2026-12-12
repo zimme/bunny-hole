@@ -1,0 +1,2285 @@
+//! A03 behavior: owner key bootstrap, purpose-separated proofs, one-use challenges,
+//! WebAuthn ceremonies, owner sessions and verified owner commands. Synthetic
+//! authenticators, a fake clock, deterministic entropy and temporary directories.
+
+use std::fs;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use bunny_hole::identity::{
+    Entropy, EntropyUnavailable, PublicKey, VerifiedEnrollmentRequest, enrollment_request_message,
+};
+use bunny_hole::owner::{
+    AUDIT_RETENTION, Assertion, Attestation, Bootstrap, CHALLENGE_LIFETIME, CreationOptions,
+    MAX_UNBOUND_CHALLENGES, NewSession, ObjectDigest, OwnerAction, OwnerAuthority, OwnerError,
+    ProofRequest, Purpose, RelyingParty, RequestOptions, SESSION_ABSOLUTE, SESSION_IDLE,
+    SESSION_ROTATE, VerifiedOwnerCommand, WriteSession, check_origin, clear_session_cookie,
+    owner_proof_message, session_cookie, webauthn_challenge,
+};
+use bunny_hole::store::{EnrollmentError, EnrollmentStatus, HostState, Store, open_host_state};
+use ed25519_dalek::{Signer, SigningKey};
+use sha2::{Digest, Sha256};
+
+const NOW: u64 = 1_800_000_000;
+const BUSY: Duration = Duration::from_millis(100);
+const RP_ID: &str = "bunny-hole.example.com";
+const ORIGIN: &str = "https://bunny-hole.example.com";
+const UP: u8 = 0x01;
+const UV: u8 = 0x04;
+const AT: u8 = 0x40;
+const ED: u8 = 0x80;
+
+// ---- Fixtures ----
+
+/// Deterministic entropy: every fill starts with a big-endian counter.
+struct Seeded(u32);
+
+impl Entropy for Seeded {
+    fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+        buf.fill(0x5a);
+        let n = self.0.to_be_bytes();
+        let len = buf.len().min(4);
+        buf[..len].copy_from_slice(&n[..len]);
+        self.0 += 1;
+        Ok(())
+    }
+}
+
+struct Constant(u8);
+
+impl Entropy for Constant {
+    fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+        buf.fill(self.0);
+        Ok(())
+    }
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "bunny-hole-a03-{}-{}-{name}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn owner_key() -> SigningKey {
+    SigningKey::from_bytes(&[9; 32])
+}
+
+fn public(key: &SigningKey) -> PublicKey {
+    PublicKey::from_slice(key.verifying_key().as_bytes()).unwrap()
+}
+
+fn rp() -> RelyingParty {
+    RelyingParty::for_management_host(RP_ID).unwrap()
+}
+
+struct Host {
+    _dir: TempDir,
+    state_dir: PathBuf,
+    state: HostState,
+    owner: OwnerAuthority,
+    ids: Seeded,
+}
+
+impl Host {
+    fn new(name: &str) -> Self {
+        let dir = TempDir::new(name);
+        let state_dir = dir.path().join("state");
+        let mut state = open_host_state(&state_dir, &mut Constant(7), BUSY).unwrap();
+        let (owner, outcome) =
+            OwnerAuthority::bootstrap(&mut state.store, public(&owner_key()), rp(), NOW).unwrap();
+        assert_eq!(outcome, Bootstrap::Created);
+        Self {
+            _dir: dir,
+            state_dir,
+            state,
+            owner,
+            ids: Seeded(1),
+        }
+    }
+
+    fn host_key(&self) -> PublicKey {
+        self.state.identity.public_key()
+    }
+
+    fn sign(&self, request: &ProofRequest) -> [u8; 64] {
+        owner_key()
+            .sign(&request.message(&self.host_key()))
+            .to_bytes()
+    }
+
+    /// Owner key recovery: returns the options of the registration it opens.
+    fn recover(&mut self, now: u64) -> CreationOptions {
+        let request = self
+            .owner
+            .begin_recovery(&mut self.state.store, now, &mut self.ids)
+            .unwrap();
+        let signature = self.sign(&request);
+        self.owner
+            .finish_recovery(
+                &mut self.state.store,
+                &request.ceremony,
+                &signature,
+                now,
+                &mut self.ids,
+            )
+            .unwrap()
+    }
+
+    fn register(&mut self, options: &CreationOptions, device: &Authenticator, now: u64) {
+        let attestation = device.register(options);
+        self.owner
+            .finish_registration(&mut self.state.store, &options.ceremony, &attestation, now)
+            .unwrap();
+    }
+
+    fn sign_in(&mut self, device: &mut Authenticator, now: u64) -> Result<NewSession, OwnerError> {
+        let options = self
+            .owner
+            .begin_sign_in(&mut self.state.store, now, &mut self.ids)
+            .unwrap();
+        let assertion = device.assert(&options.challenge);
+        self.owner.finish_sign_in(
+            &mut self.state.store,
+            &options.ceremony,
+            &assertion,
+            now,
+            &mut self.ids,
+        )
+    }
+
+    fn write(&mut self, session: &NewSession, now: u64) -> Result<WriteSession, OwnerError> {
+        let cookie = session.token.expose();
+        let csrf = session.csrf.expose();
+        self.owner
+            .authenticate_write(
+                &mut self.state.store,
+                Some(&cookie),
+                Some(&csrf),
+                Some(ORIGIN),
+                now,
+                &mut self.ids,
+            )
+            .map(|check| check.session)
+    }
+
+    /// Passkey-verified command in a write session.
+    fn command(
+        &mut self,
+        session: &WriteSession,
+        device: &mut Authenticator,
+        action: OwnerAction,
+        subject: ObjectDigest,
+        revision: u64,
+        now: u64,
+    ) -> Result<VerifiedOwnerCommand, OwnerError> {
+        let options = self
+            .owner
+            .begin_command(
+                &mut self.state.store,
+                session,
+                action,
+                subject,
+                revision,
+                now,
+                &mut self.ids,
+            )
+            .unwrap();
+        let assertion = device.assert(&options.challenge);
+        self.owner.finish_command(
+            &mut self.state.store,
+            session,
+            &options.ceremony,
+            &assertion,
+            now,
+        )
+    }
+
+    /// Owner with one registered passkey and a signed-in session.
+    fn with_passkey(name: &str, device: &mut Authenticator) -> (Self, NewSession) {
+        let mut host = Self::new(name);
+        let options = host.recover(NOW);
+        host.register(&options, device, NOW);
+        let session = host.sign_in(device, NOW).unwrap();
+        (host, session)
+    }
+}
+
+// ---- Synthetic WebAuthn authenticator ----
+
+enum Key {
+    Es256(p256::ecdsa::SigningKey),
+    Ed25519(SigningKey),
+}
+
+struct Authenticator {
+    id: Vec<u8>,
+    key: Key,
+    /// `None` models an authenticator without a signature counter (always zero).
+    counter: Option<u32>,
+}
+
+/// Every field of a client response a test may distort.
+struct Shape {
+    kind: &'static str,
+    origin: String,
+    rp_id: &'static str,
+    flags: u8,
+    suffix: &'static str,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self {
+            kind: "webauthn.get",
+            origin: ORIGIN.into(),
+            rp_id: RP_ID,
+            flags: UP | UV,
+            suffix: r#","crossOrigin":false"#,
+        }
+    }
+}
+
+impl Authenticator {
+    fn es256(seed: u8) -> Self {
+        Self {
+            id: vec![seed; 32],
+            key: Key::Es256(p256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap()),
+            counter: Some(0),
+        }
+    }
+
+    fn eddsa(seed: u8) -> Self {
+        Self {
+            id: vec![seed; 20],
+            key: Key::Ed25519(SigningKey::from_bytes(&[seed; 32])),
+            counter: None,
+        }
+    }
+
+    fn cose_key(&self) -> Vec<u8> {
+        match &self.key {
+            Key::Es256(k) => {
+                let point = k.verifying_key().to_sec1_point(false);
+                let bytes = point.as_bytes();
+                cbor_map(&[
+                    (cbor_int(1), cbor_int(2)),
+                    (cbor_int(3), cbor_int(-7)),
+                    (cbor_int(-1), cbor_int(1)),
+                    (cbor_int(-2), cbor_bytes(&bytes[1..33])),
+                    (cbor_int(-3), cbor_bytes(&bytes[33..65])),
+                ])
+            }
+            Key::Ed25519(k) => cbor_map(&[
+                (cbor_int(1), cbor_int(1)),
+                (cbor_int(3), cbor_int(-8)),
+                (cbor_int(-1), cbor_int(6)),
+                (cbor_int(-2), cbor_bytes(k.verifying_key().as_bytes())),
+            ]),
+        }
+    }
+
+    fn sign(&self, message: &[u8]) -> Vec<u8> {
+        match &self.key {
+            Key::Es256(k) => {
+                let signature: p256::ecdsa::Signature =
+                    p256::ecdsa::signature::Signer::sign(k, message);
+                signature.to_der().as_bytes().to_vec()
+            }
+            Key::Ed25519(k) => k.sign(message).to_bytes().to_vec(),
+        }
+    }
+
+    fn register(&self, options: &CreationOptions) -> Attestation {
+        self.register_shaped(
+            &options.challenge,
+            Shape {
+                kind: "webauthn.create",
+                flags: UP | UV | AT,
+                ..Shape::default()
+            },
+        )
+    }
+
+    fn register_shaped(&self, challenge: &[u8; 32], shape: Shape) -> Attestation {
+        let mut auth_data = Sha256::digest(shape.rp_id).to_vec();
+        auth_data.push(shape.flags);
+        auth_data.extend_from_slice(&self.counter.unwrap_or(0).to_be_bytes());
+        auth_data.extend_from_slice(&[0; 16]);
+        auth_data.extend_from_slice(&(self.id.len() as u16).to_be_bytes());
+        auth_data.extend_from_slice(&self.id);
+        auth_data.extend_from_slice(&self.cose_key());
+        Attestation {
+            credential_id: self.id.clone(),
+            client_data_json: client_data(challenge, &shape),
+            attestation_object: cbor_map(&[
+                (cbor_text("fmt"), cbor_text("none")),
+                (cbor_text("attStmt"), cbor_map(&[])),
+                (cbor_text("authData"), cbor_bytes(&auth_data)),
+            ]),
+        }
+    }
+
+    fn assert(&mut self, challenge: &[u8; 32]) -> Assertion {
+        self.assert_shaped(challenge, Shape::default())
+    }
+
+    fn assert_shaped(&mut self, challenge: &[u8; 32], shape: Shape) -> Assertion {
+        if let Some(counter) = &mut self.counter {
+            *counter += 1;
+        }
+        let client_data_json = client_data(challenge, &shape);
+        let mut auth_data = Sha256::digest(shape.rp_id).to_vec();
+        auth_data.push(shape.flags);
+        auth_data.extend_from_slice(&self.counter.unwrap_or(0).to_be_bytes());
+        let mut signed = auth_data.clone();
+        signed.extend_from_slice(&Sha256::digest(&client_data_json));
+        Assertion {
+            credential_id: self.id.clone(),
+            signature: self.sign(&signed),
+            client_data_json,
+            authenticator_data: auth_data,
+            user_handle: None,
+        }
+    }
+}
+
+fn client_data(challenge: &[u8; 32], shape: &Shape) -> Vec<u8> {
+    format!(
+        r#"{{"type":"{}","challenge":"{}","origin":"{}"{}}}"#,
+        shape.kind,
+        b64url(challenge),
+        shape.origin,
+        shape.suffix
+    )
+    .into_bytes()
+}
+
+/// Independent base64url (no padding) for fixtures.
+fn b64url(bytes: &[u8]) -> String {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut bits = 0u32;
+    let mut width = 0;
+    let mut out = String::new();
+    for byte in bytes {
+        bits = (bits << 8) | u32::from(*byte);
+        width += 8;
+        while width >= 6 {
+            width -= 6;
+            out.push(alphabet[((bits >> width) & 63) as usize] as char);
+        }
+    }
+    if width > 0 {
+        out.push(alphabet[((bits << (6 - width)) & 63) as usize] as char);
+    }
+    out
+}
+
+fn cbor_head(major: u8, n: usize) -> Vec<u8> {
+    match n {
+        0..=23 => vec![(major << 5) | n as u8],
+        24..=255 => vec![(major << 5) | 24, n as u8],
+        _ => {
+            let mut v = vec![(major << 5) | 25];
+            v.extend_from_slice(&(n as u16).to_be_bytes());
+            v
+        }
+    }
+}
+
+fn cbor_int(i: i64) -> Vec<u8> {
+    if i >= 0 {
+        cbor_head(0, i as usize)
+    } else {
+        cbor_head(1, (-1 - i) as usize)
+    }
+}
+
+fn cbor_bytes(b: &[u8]) -> Vec<u8> {
+    let mut v = cbor_head(2, b.len());
+    v.extend_from_slice(b);
+    v
+}
+
+fn cbor_text(t: &str) -> Vec<u8> {
+    let mut v = cbor_head(3, t.len());
+    v.extend_from_slice(t.as_bytes());
+    v
+}
+
+fn cbor_map(entries: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+    let mut v = cbor_head(5, entries.len());
+    for (k, value) in entries {
+        v.extend_from_slice(k);
+        v.extend_from_slice(value);
+    }
+    v
+}
+
+type Distort<T> = Box<dyn Fn(&mut T)>;
+
+// ---- Bootstrap and proofs ----
+
+#[test]
+fn owner_key_bootstrap_is_bound_and_a_changed_key_revokes_all_owner_access() {
+    let mut device = Authenticator::es256(3);
+    let (mut host, session) = Host::with_passkey("bootstrap", &mut device);
+    let host_key = host.host_key();
+
+    // The host signing key can never act as the owner key.
+    assert_eq!(
+        OwnerAuthority::bootstrap(&mut host.state.store, host_key, rp(), NOW).unwrap_err(),
+        OwnerError::OwnerKeyIsHostKey
+    );
+    let (_, again) =
+        OwnerAuthority::bootstrap(&mut host.state.store, public(&owner_key()), rp(), NOW).unwrap();
+    assert_eq!(again, Bootstrap::Unchanged);
+
+    // A different configured key revokes every passkey and session.
+    let replacement = SigningKey::from_bytes(&[10; 32]);
+    let (rotated, outcome) =
+        OwnerAuthority::bootstrap(&mut host.state.store, public(&replacement), rp(), NOW + 1)
+            .unwrap();
+    assert_eq!(outcome, Bootstrap::Rotated);
+    host.owner = rotated;
+    assert_eq!(
+        host.write(&session, NOW + 2).unwrap_err(),
+        OwnerError::NoSession
+    );
+    assert_eq!(
+        host.sign_in(&mut device, NOW + 2).unwrap_err(),
+        OwnerError::RevokedCredential
+    );
+    // The old offline key no longer authorizes recovery; the new one does.
+    let request = host
+        .owner
+        .begin_recovery(&mut host.state.store, NOW + 3, &mut Seeded(900))
+        .unwrap();
+    let old = host.sign(&request);
+    assert_eq!(
+        host.owner
+            .finish_recovery(
+                &mut host.state.store,
+                &request.ceremony,
+                &old,
+                NOW + 3,
+                &mut Seeded(901)
+            )
+            .unwrap_err(),
+        OwnerError::BadProof
+    );
+    let request = host
+        .owner
+        .begin_recovery(&mut host.state.store, NOW + 3, &mut Seeded(902))
+        .unwrap();
+    let signature = replacement.sign(&request.message(&host_key)).to_bytes();
+    host.owner
+        .finish_recovery(
+            &mut host.state.store,
+            &request.ceremony,
+            &signature,
+            NOW + 3,
+            &mut Seeded(903),
+        )
+        .unwrap();
+}
+
+#[test]
+fn proof_messages_bind_every_field_and_are_length_delimited() {
+    let host = public(&SigningKey::from_bytes(&[1; 32]));
+    let scope = bunny_hole::owner::ProofScope {
+        purpose: Purpose::Command,
+        action: Some(OwnerAction::ApproveEnrollment),
+        subject: Some(ObjectDigest([4; 32])),
+        revision: 7,
+    };
+    let base = owner_proof_message(&host, &scope, &[5; 32], 99);
+    let other_host = public(&SigningKey::from_bytes(&[2; 32]));
+    let variants = [
+        owner_proof_message(&other_host, &scope, &[5; 32], 99),
+        owner_proof_message(
+            &host,
+            &bunny_hole::owner::ProofScope {
+                purpose: Purpose::Recovery,
+                ..scope
+            },
+            &[5; 32],
+            99,
+        ),
+        owner_proof_message(
+            &host,
+            &bunny_hole::owner::ProofScope {
+                action: Some(OwnerAction::RevokeEnrollment),
+                ..scope
+            },
+            &[5; 32],
+            99,
+        ),
+        owner_proof_message(
+            &host,
+            &bunny_hole::owner::ProofScope {
+                action: None,
+                ..scope
+            },
+            &[5; 32],
+            99,
+        ),
+        owner_proof_message(
+            &host,
+            &bunny_hole::owner::ProofScope {
+                subject: Some(ObjectDigest([6; 32])),
+                ..scope
+            },
+            &[5; 32],
+            99,
+        ),
+        owner_proof_message(
+            &host,
+            &bunny_hole::owner::ProofScope {
+                revision: 8,
+                ..scope
+            },
+            &[5; 32],
+            99,
+        ),
+        owner_proof_message(&host, &scope, &[6; 32], 99),
+        owner_proof_message(&host, &scope, &[5; 32], 100),
+    ];
+    for variant in &variants {
+        assert_ne!(variant, &base);
+        assert_ne!(webauthn_challenge(variant), webauthn_challenge(&base));
+    }
+    assert!(base.starts_with(b"\x00\x19bunny-hole/owner-proof/v1\x00\x07command"));
+}
+
+#[test]
+fn owner_key_proof_for_another_purpose_is_rejected() {
+    let mut host = Host::new("purpose");
+    let subject = ObjectDigest([1; 32]);
+    let request = host
+        .owner
+        .begin_key_command(
+            &mut host.state.store,
+            OwnerAction::ApproveEnrollment,
+            subject,
+            3,
+            NOW,
+            &mut Seeded(50),
+        )
+        .unwrap();
+    // Same host, action, subject, revision, nonce and expiry: only the purpose differs.
+    let mut wrong = request.scope;
+    wrong.purpose = Purpose::Recovery;
+    let message = owner_proof_message(&host.host_key(), &wrong, &request.nonce, request.expires_at);
+    let signature = owner_key().sign(&message).to_bytes();
+    assert_eq!(
+        host.owner
+            .finish_key_command(&mut host.state.store, &request.ceremony, &signature, NOW)
+            .unwrap_err(),
+        OwnerError::BadProof
+    );
+
+    // A recovery proof cannot be finished as a command and vice versa.
+    let recovery = host
+        .owner
+        .begin_recovery(&mut host.state.store, NOW, &mut Seeded(60))
+        .unwrap();
+    let signature = host.sign(&recovery);
+    assert_eq!(
+        host.owner
+            .finish_key_command(&mut host.state.store, &recovery.ceremony, &signature, NOW)
+            .unwrap_err(),
+        OwnerError::WrongPurpose
+    );
+    let command = host
+        .owner
+        .begin_key_command(
+            &mut host.state.store,
+            OwnerAction::RemovePasskey,
+            subject,
+            0,
+            NOW,
+            &mut Seeded(70),
+        )
+        .unwrap();
+    let signature = host.sign(&command);
+    assert_eq!(
+        host.owner
+            .finish_recovery(
+                &mut host.state.store,
+                &command.ceremony,
+                &signature,
+                NOW,
+                &mut Seeded(71)
+            )
+            .unwrap_err(),
+        OwnerError::WrongPurpose
+    );
+    // Recovery is never issued as a command.
+    assert_eq!(
+        host.owner
+            .begin_key_command(
+                &mut host.state.store,
+                OwnerAction::RecoverAccess,
+                subject,
+                0,
+                NOW,
+                &mut Seeded(72)
+            )
+            .unwrap_err(),
+        OwnerError::WrongPurpose
+    );
+}
+
+#[test]
+fn a_device_proof_is_never_accepted_as_an_owner_proof() {
+    let mut host = Host::new("device-proof");
+    let host_key = host.host_key();
+    let device = SigningKey::from_bytes(&[21; 32]);
+
+    // The owner key signing a device enrollment message (as if used as a device).
+    let request = host
+        .owner
+        .begin_key_command(
+            &mut host.state.store,
+            OwnerAction::ApproveEnrollment,
+            ObjectDigest([2; 32]),
+            0,
+            NOW,
+            &mut Seeded(80),
+        )
+        .unwrap();
+    let device_message =
+        enrollment_request_message(&host_key, &public(&owner_key()), "laptop", NOW);
+    let signature = owner_key().sign(&device_message).to_bytes();
+    assert_eq!(
+        host.owner
+            .finish_key_command(&mut host.state.store, &request.ceremony, &signature, NOW)
+            .unwrap_err(),
+        OwnerError::BadProof
+    );
+
+    // A device key signing the exact owner message.
+    let request = host
+        .owner
+        .begin_key_command(
+            &mut host.state.store,
+            OwnerAction::ApproveEnrollment,
+            ObjectDigest([2; 32]),
+            0,
+            NOW,
+            &mut Seeded(81),
+        )
+        .unwrap();
+    let signature = device.sign(&request.message(&host_key)).to_bytes();
+    assert_eq!(
+        host.owner
+            .finish_key_command(&mut host.state.store, &request.ceremony, &signature, NOW)
+            .unwrap_err(),
+        OwnerError::BadProof
+    );
+
+    // A sign-in assertion cannot complete a command ceremony.
+    let mut passkey = Authenticator::es256(4);
+    let (mut host, session) = Host::with_passkey("device-proof-passkey", &mut passkey);
+    let write = host.write(&session, NOW).unwrap();
+    let sign_in = host
+        .owner
+        .begin_sign_in(&mut host.state.store, NOW, &mut Seeded(82))
+        .unwrap();
+    let command = host
+        .owner
+        .begin_command(
+            &mut host.state.store,
+            &write,
+            OwnerAction::ApproveEnrollment,
+            ObjectDigest([2; 32]),
+            0,
+            NOW,
+            &mut Seeded(83),
+        )
+        .unwrap();
+    let assertion = passkey.assert(&sign_in.challenge);
+    assert_eq!(
+        host.owner
+            .finish_command(
+                &mut host.state.store,
+                &write,
+                &command.ceremony,
+                &assertion,
+                NOW
+            )
+            .unwrap_err(),
+        OwnerError::WrongChallenge
+    );
+}
+
+// ---- Challenges ----
+
+#[test]
+fn challenge_is_single_use_even_after_success() {
+    let mut host = Host::new("single-use");
+    let request = host
+        .owner
+        .begin_key_command(
+            &mut host.state.store,
+            OwnerAction::ApproveEnrollment,
+            ObjectDigest([3; 32]),
+            1,
+            NOW,
+            &mut Seeded(100),
+        )
+        .unwrap();
+    let signature = host.sign(&request);
+    let command = host
+        .owner
+        .finish_key_command(&mut host.state.store, &request.ceremony, &signature, NOW)
+        .unwrap();
+    assert_eq!(command.action(), OwnerAction::ApproveEnrollment);
+    assert_eq!(command.subject(), &ObjectDigest([3; 32]));
+    assert_eq!(command.expected_revision(), 1);
+    assert_eq!(
+        host.owner
+            .finish_key_command(&mut host.state.store, &request.ceremony, &signature, NOW)
+            .unwrap_err(),
+        OwnerError::UnknownCeremony
+    );
+
+    // The same for a passkey sign-in replay.
+    let mut device = Authenticator::eddsa(5);
+    let (mut host, _) = Host::with_passkey("single-use-passkey", &mut device);
+    let options = host
+        .owner
+        .begin_sign_in(&mut host.state.store, NOW, &mut Seeded(101))
+        .unwrap();
+    let assertion = device.assert(&options.challenge);
+    host.owner
+        .finish_sign_in(
+            &mut host.state.store,
+            &options.ceremony,
+            &assertion,
+            NOW,
+            &mut Seeded(102),
+        )
+        .unwrap();
+    assert_eq!(
+        host.owner
+            .finish_sign_in(
+                &mut host.state.store,
+                &options.ceremony,
+                &assertion,
+                NOW,
+                &mut Seeded(103)
+            )
+            .unwrap_err(),
+        OwnerError::UnknownCeremony
+    );
+}
+
+#[test]
+fn a_failed_ceremony_still_consumes_its_challenge() {
+    let mut host = Host::new("failed");
+    let request = host
+        .owner
+        .begin_recovery(&mut host.state.store, NOW, &mut Seeded(110))
+        .unwrap();
+    assert_eq!(
+        host.owner
+            .finish_recovery(
+                &mut host.state.store,
+                &request.ceremony,
+                &[0; 64],
+                NOW,
+                &mut Seeded(111)
+            )
+            .unwrap_err(),
+        OwnerError::BadProof
+    );
+    let signature = host.sign(&request);
+    assert_eq!(
+        host.owner
+            .finish_recovery(
+                &mut host.state.store,
+                &request.ceremony,
+                &signature,
+                NOW,
+                &mut Seeded(112)
+            )
+            .unwrap_err(),
+        OwnerError::UnknownCeremony
+    );
+
+    // Passkey: a wrong origin consumes the ceremony; the correct retry fails.
+    let mut device = Authenticator::es256(6);
+    let (mut host, _) = Host::with_passkey("failed-passkey", &mut device);
+    let options = host
+        .owner
+        .begin_sign_in(&mut host.state.store, NOW, &mut Seeded(113))
+        .unwrap();
+    let bad = device.assert_shaped(
+        &options.challenge,
+        Shape {
+            origin: "https://evil.example.com".into(),
+            ..Shape::default()
+        },
+    );
+    assert_eq!(
+        host.owner
+            .finish_sign_in(
+                &mut host.state.store,
+                &options.ceremony,
+                &bad,
+                NOW,
+                &mut Seeded(114)
+            )
+            .unwrap_err(),
+        OwnerError::WrongOrigin
+    );
+    let good = device.assert(&options.challenge);
+    assert_eq!(
+        host.owner
+            .finish_sign_in(
+                &mut host.state.store,
+                &options.ceremony,
+                &good,
+                NOW,
+                &mut Seeded(115)
+            )
+            .unwrap_err(),
+        OwnerError::UnknownCeremony
+    );
+
+    // Registration: a malformed attestation consumes the registration ceremony.
+    let options = host.recover(NOW + 1);
+    let mut broken = device.register(&options);
+    broken.attestation_object.push(0);
+    assert_eq!(
+        host.owner
+            .finish_registration(&mut host.state.store, &options.ceremony, &broken, NOW + 1)
+            .unwrap_err(),
+        OwnerError::Malformed
+    );
+    let mut fresh = Authenticator::es256(7);
+    let attestation = fresh.register(&options);
+    assert_eq!(
+        host.owner
+            .finish_registration(
+                &mut host.state.store,
+                &options.ceremony,
+                &attestation,
+                NOW + 1
+            )
+            .unwrap_err(),
+        OwnerError::UnknownCeremony
+    );
+    let _ = fresh.assert(&[0; 32]);
+}
+
+#[test]
+fn challenges_expire_and_unbound_ones_are_bounded() {
+    let mut host = Host::new("expiry");
+    let request = host
+        .owner
+        .begin_key_command(
+            &mut host.state.store,
+            OwnerAction::ApproveEnrollment,
+            ObjectDigest([1; 32]),
+            0,
+            NOW,
+            &mut Seeded(120),
+        )
+        .unwrap();
+    assert_eq!(request.expires_at, NOW + CHALLENGE_LIFETIME);
+    let signature = host.sign(&request);
+    assert_eq!(
+        host.owner
+            .finish_key_command(
+                &mut host.state.store,
+                &request.ceremony,
+                &signature,
+                request.expires_at
+            )
+            .unwrap_err(),
+        OwnerError::UnknownCeremony
+    );
+    let request = host
+        .owner
+        .begin_key_command(
+            &mut host.state.store,
+            OwnerAction::ApproveEnrollment,
+            ObjectDigest([1; 32]),
+            0,
+            NOW,
+            &mut Seeded(121),
+        )
+        .unwrap();
+    let signature = host.sign(&request);
+    host.owner
+        .finish_key_command(
+            &mut host.state.store,
+            &request.ceremony,
+            &signature,
+            request.expires_at - 1,
+        )
+        .unwrap();
+
+    // Unbound sign-in challenges are capped; the oldest is evicted first.
+    let mut entropy = Seeded(1000);
+    let first = host
+        .owner
+        .begin_sign_in(&mut host.state.store, NOW, &mut entropy)
+        .unwrap();
+    for _ in 0..MAX_UNBOUND_CHALLENGES {
+        host.owner
+            .begin_sign_in(&mut host.state.store, NOW, &mut entropy)
+            .unwrap();
+    }
+    let mut device = Authenticator::eddsa(8);
+    let assertion = device.assert(&first.challenge);
+    assert_eq!(
+        host.owner
+            .finish_sign_in(
+                &mut host.state.store,
+                &first.ceremony,
+                &assertion,
+                NOW,
+                &mut entropy
+            )
+            .unwrap_err(),
+        OwnerError::UnknownCeremony
+    );
+}
+
+#[test]
+fn simultaneous_approvals_have_exactly_one_winner() {
+    let mut host = Host::new("race");
+    let host_key = host.host_key();
+    let device = SigningKey::from_bytes(&[30; 32]);
+    let device_public = public(&device);
+    let message = enrollment_request_message(&host_key, &device_public, "laptop", NOW);
+    let request = VerifiedEnrollmentRequest::verify(
+        &host_key,
+        device_public.as_bytes(),
+        "laptop",
+        NOW,
+        &device.sign(&message).to_bytes(),
+        NOW,
+    )
+    .unwrap();
+    let view = host
+        .state
+        .store
+        .request_enrollment(&request, NOW, &mut Seeded(130))
+        .unwrap();
+    let subject = ObjectDigest::enrollment(&view);
+
+    // Two requests race to finish the same ceremony with the same valid proof.
+    let proof = host
+        .owner
+        .begin_key_command(
+            &mut host.state.store,
+            OwnerAction::ApproveEnrollment,
+            subject,
+            0,
+            NOW,
+            &mut Seeded(131),
+        )
+        .unwrap();
+    let signature = host.sign(&proof);
+    // Two independently verified commands race to approve the same enrollment.
+    let other = host
+        .owner
+        .begin_key_command(
+            &mut host.state.store,
+            OwnerAction::ApproveEnrollment,
+            subject,
+            0,
+            NOW,
+            &mut Seeded(132),
+        )
+        .unwrap();
+    let other_signature = host.sign(&other);
+    let other_command = host
+        .owner
+        .finish_key_command(
+            &mut host.state.store,
+            &other.ceremony,
+            &other_signature,
+            NOW,
+        )
+        .unwrap();
+
+    let owner = &host.owner;
+    let store = Mutex::new(&mut host.state.store);
+    let (store, proof, signature) = (&store, &proof, &signature);
+    let finished: Vec<Result<VerifiedOwnerCommand, OwnerError>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(move || {
+                    owner.finish_key_command(
+                        &mut store.lock().unwrap(),
+                        &proof.ceremony,
+                        signature,
+                        NOW,
+                    )
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(finished.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(
+        finished
+            .iter()
+            .any(|r| matches!(r, Err(OwnerError::UnknownCeremony)))
+    );
+    let winner = finished.into_iter().find_map(Result::ok).unwrap();
+
+    let id = view.id;
+    let approvals: Vec<_> = std::thread::scope(|s| {
+        let handles: Vec<_> = [&winner, &other_command]
+            .into_iter()
+            .map(|command| {
+                s.spawn(move || {
+                    assert_eq!(command.subject(), &subject);
+                    store
+                        .lock()
+                        .unwrap()
+                        .approve_enrollment(command.owner(), &id, NOW + 1)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(
+        approvals
+            .iter()
+            .filter(|r| matches!(r, Ok(v) if v.status == EnrollmentStatus::Active))
+            .count(),
+        1
+    );
+    assert!(approvals.contains(&Err(EnrollmentError::AlreadyActive)));
+}
+
+// ---- WebAuthn verification ----
+
+#[test]
+fn recovery_registers_passkeys_of_each_algorithm_and_sign_in_issues_a_session() {
+    for (name, mut device) in [
+        ("es256", Authenticator::es256(11)),
+        ("eddsa", Authenticator::eddsa(12)),
+    ] {
+        let mut host = Host::new(name);
+        let options = host.recover(NOW);
+        assert_eq!(options.rp_id, RP_ID);
+        assert_eq!(options.algorithms, [-7, -8]);
+        assert!(options.exclude_credentials.is_empty());
+        host.register(&options, &device, NOW);
+        let session = host.sign_in(&mut device, NOW + 1).unwrap();
+        assert_eq!(session.expires_at, NOW + 1 + SESSION_ABSOLUTE);
+        let check = host
+            .owner
+            .authenticate(
+                &mut host.state.store,
+                Some(&session.token.expose()),
+                NOW + 2,
+                &mut Seeded(140),
+            )
+            .unwrap();
+        assert!(check.rotated.is_none());
+        let credentials = host
+            .owner
+            .credentials(&host.state.store, &check.session)
+            .unwrap();
+        assert_eq!(credentials.len(), 1);
+        assert_eq!(credentials[0].credential_id, device.id);
+        assert!(credentials[0].active);
+        // Recovery revokes every passkey, so nothing is excluded afterwards.
+        let options = host.recover(NOW + 3);
+        assert!(
+            options.exclude_credentials.is_empty(),
+            "recovery revoked it"
+        );
+    }
+}
+
+#[test]
+fn ceremony_origin_rp_id_type_and_context_must_match_exactly() {
+    let mut device = Authenticator::es256(13);
+    let (mut host, _) = Host::with_passkey("ceremony-origin", &mut device);
+    let cases: [(Shape, OwnerError); 8] = [
+        (
+            Shape {
+                origin: "https://evil.example.com".into(),
+                ..Shape::default()
+            },
+            OwnerError::WrongOrigin,
+        ),
+        (
+            Shape {
+                origin: "https://bunny-hole.example.com:8443".into(),
+                ..Shape::default()
+            },
+            OwnerError::WrongOrigin,
+        ),
+        (
+            Shape {
+                origin: "http://bunny-hole.example.com".into(),
+                ..Shape::default()
+            },
+            OwnerError::WrongOrigin,
+        ),
+        (
+            Shape {
+                origin: "https://BUNNY-HOLE.example.com".into(),
+                ..Shape::default()
+            },
+            OwnerError::WrongOrigin,
+        ),
+        (
+            Shape {
+                rp_id: "example.com",
+                ..Shape::default()
+            },
+            OwnerError::WrongRpId,
+        ),
+        (
+            Shape {
+                kind: "webauthn.create",
+                ..Shape::default()
+            },
+            OwnerError::WrongChallenge,
+        ),
+        (
+            Shape {
+                suffix: r#","crossOrigin":true"#,
+                ..Shape::default()
+            },
+            OwnerError::CrossOrigin,
+        ),
+        (
+            Shape {
+                suffix: r#","crossOrigin":false,"topOrigin":"https://evil.example.com""#,
+                ..Shape::default()
+            },
+            OwnerError::CrossOrigin,
+        ),
+    ];
+    for (i, (shape, expected)) in cases.into_iter().enumerate() {
+        let options = host
+            .owner
+            .begin_sign_in(&mut host.state.store, NOW, &mut Seeded(200 + i as u32))
+            .unwrap();
+        let assertion = device.assert_shaped(&options.challenge, shape);
+        assert_eq!(
+            host.owner
+                .finish_sign_in(
+                    &mut host.state.store,
+                    &options.ceremony,
+                    &assertion,
+                    NOW,
+                    &mut Seeded(300)
+                )
+                .unwrap_err(),
+            expected,
+            "case {i}"
+        );
+    }
+    // Registration client data is held to the same origin.
+    let options = host.recover(NOW + 1);
+    let mut fresh = Authenticator::es256(14);
+    let attestation = fresh.register_shaped(
+        &options.challenge,
+        Shape {
+            kind: "webauthn.create",
+            origin: "https://evil.example.com".into(),
+            flags: UP | UV | AT,
+            ..Shape::default()
+        },
+    );
+    assert_eq!(
+        host.owner
+            .finish_registration(
+                &mut host.state.store,
+                &options.ceremony,
+                &attestation,
+                NOW + 1
+            )
+            .unwrap_err(),
+        OwnerError::WrongOrigin
+    );
+    let _ = fresh.assert(&[0; 32]);
+}
+
+#[test]
+fn user_verification_and_presence_are_required() {
+    let mut device = Authenticator::es256(15);
+    let (mut host, _) = Host::with_passkey("uv", &mut device);
+    for (i, (flags, expected)) in [
+        (UP, OwnerError::UserVerification),
+        (UV, OwnerError::UserPresence),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let options = host
+            .owner
+            .begin_sign_in(&mut host.state.store, NOW, &mut Seeded(400 + i as u32))
+            .unwrap();
+        let assertion = device.assert_shaped(
+            &options.challenge,
+            Shape {
+                flags,
+                ..Shape::default()
+            },
+        );
+        assert_eq!(
+            host.owner
+                .finish_sign_in(
+                    &mut host.state.store,
+                    &options.ceremony,
+                    &assertion,
+                    NOW,
+                    &mut Seeded(410)
+                )
+                .unwrap_err(),
+            expected
+        );
+    }
+    // Registration without user verification is rejected too.
+    let options = host.recover(NOW + 1);
+    let fresh = Authenticator::es256(16);
+    let attestation = fresh.register_shaped(
+        &options.challenge,
+        Shape {
+            kind: "webauthn.create",
+            flags: UP | AT,
+            ..Shape::default()
+        },
+    );
+    assert_eq!(
+        host.owner
+            .finish_registration(
+                &mut host.state.store,
+                &options.ceremony,
+                &attestation,
+                NOW + 1
+            )
+            .unwrap_err(),
+        OwnerError::UserVerification
+    );
+}
+
+#[test]
+fn signature_counter_must_advance_unless_the_authenticator_has_none() {
+    let mut device = Authenticator::es256(17);
+    let (mut host, session) = Host::with_passkey("counter", &mut device);
+    // Sign-in raised the counter to 1. A cloned authenticator replays lower or equal.
+    device.counter = Some(0);
+    assert_eq!(
+        host.sign_in(&mut device, NOW).unwrap_err(),
+        OwnerError::CounterRegression
+    );
+    device.counter = Some(41);
+    host.sign_in(&mut device, NOW).unwrap();
+    device.counter = Some(41);
+    assert_eq!(
+        host.sign_in(&mut device, NOW).unwrap_err(),
+        OwnerError::CounterRegression
+    );
+    let check = host
+        .owner
+        .authenticate(
+            &mut host.state.store,
+            Some(&session.token.expose()),
+            NOW,
+            &mut Seeded(500),
+        )
+        .unwrap();
+    let stored = host
+        .owner
+        .credentials(&host.state.store, &check.session)
+        .unwrap();
+    assert_eq!(stored[0].sign_count, 42);
+
+    // An authenticator that never counts stays at zero and keeps working.
+    let mut counterless = Authenticator::eddsa(18);
+    let (mut host, _) = Host::with_passkey("counterless", &mut counterless);
+    host.sign_in(&mut counterless, NOW + 1).unwrap();
+    host.sign_in(&mut counterless, NOW + 2).unwrap();
+}
+
+#[test]
+fn malformed_and_unsupported_responses_are_rejected() {
+    let mut host = Host::new("malformed");
+    let device = Authenticator::es256(19);
+    let cases: Vec<(Distort<Attestation>, OwnerError)> = vec![
+        (Box::new(|a| a.credential_id[0] ^= 1), OwnerError::Malformed),
+        (
+            Box::new(|a| a.attestation_object.push(0)),
+            OwnerError::Malformed,
+        ),
+        (
+            Box::new(|a| a.client_data_json = vec![b'{'; 5000]),
+            OwnerError::Malformed,
+        ),
+        (
+            Box::new(|a| {
+                // RS256 COSE key: unsupported algorithm.
+                let rsa = cbor_map(&[
+                    (cbor_int(1), cbor_int(3)),
+                    (cbor_int(3), cbor_int(-257)),
+                    (cbor_int(-1), cbor_bytes(&[1; 32])),
+                    (cbor_int(-2), cbor_bytes(&[1, 0, 1])),
+                ]);
+                let mut auth_data = Sha256::digest(RP_ID).to_vec();
+                auth_data.push(UP | UV | AT);
+                auth_data.extend_from_slice(&[0; 4 + 16]);
+                auth_data.extend_from_slice(&(a.credential_id.len() as u16).to_be_bytes());
+                auth_data.extend_from_slice(&a.credential_id.clone());
+                auth_data.extend_from_slice(&rsa);
+                a.attestation_object = cbor_map(&[
+                    (cbor_text("fmt"), cbor_text("none")),
+                    (cbor_text("attStmt"), cbor_map(&[])),
+                    (cbor_text("authData"), cbor_bytes(&auth_data)),
+                ]);
+            }),
+            OwnerError::UnsupportedAlgorithm,
+        ),
+        (
+            Box::new(|a| {
+                // Duplicate map key in the attestation object.
+                a.attestation_object = cbor_map(&[
+                    (cbor_text("fmt"), cbor_text("none")),
+                    (cbor_text("fmt"), cbor_text("none")),
+                    (cbor_text("attStmt"), cbor_map(&[])),
+                ]);
+            }),
+            OwnerError::Malformed,
+        ),
+    ];
+    for (i, (distort, expected)) in cases.into_iter().enumerate() {
+        let options = host.recover(NOW + i as u64);
+        let mut attestation = device.register(&options);
+        distort(&mut attestation);
+        assert_eq!(
+            host.owner
+                .finish_registration(
+                    &mut host.state.store,
+                    &options.ceremony,
+                    &attestation,
+                    NOW + i as u64
+                )
+                .unwrap_err(),
+            expected,
+            "case {i}"
+        );
+    }
+    // Assertion: oversized signature and a different user handle.
+    let options = host.recover(NOW + 10);
+    let mut device = Authenticator::es256(20);
+    host.register(&options, &device, NOW + 10);
+    for (i, (distort, expected)) in [
+        (
+            Box::new(|a: &mut Assertion| a.signature = vec![0; 200]) as Box<dyn Fn(&mut Assertion)>,
+            OwnerError::Malformed,
+        ),
+        (
+            Box::new(|a: &mut Assertion| a.user_handle = Some(vec![0; 16])),
+            OwnerError::WrongUser,
+        ),
+        (
+            Box::new(|a: &mut Assertion| a.signature[8] ^= 1),
+            OwnerError::BadSignature,
+        ),
+        (
+            Box::new(|a: &mut Assertion| a.credential_id = vec![1; 32]),
+            OwnerError::UnknownCredential,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let options = host
+            .owner
+            .begin_sign_in(&mut host.state.store, NOW + 11, &mut Seeded(600 + i as u32))
+            .unwrap();
+        let mut assertion = device.assert(&options.challenge);
+        distort(&mut assertion);
+        assert_eq!(
+            host.owner
+                .finish_sign_in(
+                    &mut host.state.store,
+                    &options.ceremony,
+                    &assertion,
+                    NOW + 11,
+                    &mut Seeded(610)
+                )
+                .unwrap_err(),
+            expected,
+            "assertion case {i}"
+        );
+    }
+    // The owner's own user handle is accepted.
+    let options = host
+        .owner
+        .begin_sign_in(&mut host.state.store, NOW + 12, &mut Seeded(620))
+        .unwrap();
+    let mut assertion = device.assert(&options.challenge);
+    assertion.user_handle = Some(host.owner.user_id().to_vec());
+    host.owner
+        .finish_sign_in(
+            &mut host.state.store,
+            &options.ceremony,
+            &assertion,
+            NOW + 12,
+            &mut Seeded(621),
+        )
+        .unwrap();
+}
+
+#[test]
+fn extension_data_is_accepted_only_as_a_trailing_map() {
+    let mut device = Authenticator::es256(22);
+    let (mut host, _) = Host::with_passkey("extensions", &mut device);
+    for (i, (tail, ok)) in [(cbor_map(&[]), true), (cbor_int(1), false), (vec![], false)]
+        .into_iter()
+        .enumerate()
+    {
+        let options = host
+            .owner
+            .begin_sign_in(&mut host.state.store, NOW, &mut Seeded(700 + i as u32))
+            .unwrap();
+        let mut assertion = device.assert_shaped(
+            &options.challenge,
+            Shape {
+                flags: UP | UV | ED,
+                ..Shape::default()
+            },
+        );
+        assertion.authenticator_data.extend_from_slice(&tail);
+        // Re-sign over the extended data, as a real authenticator would.
+        let mut signed = assertion.authenticator_data.clone();
+        signed.extend_from_slice(&Sha256::digest(&assertion.client_data_json));
+        assertion.signature = device.sign(&signed);
+        let result = host.owner.finish_sign_in(
+            &mut host.state.store,
+            &options.ceremony,
+            &assertion,
+            NOW,
+            &mut Seeded(710),
+        );
+        assert_eq!(result.is_ok(), ok, "case {i}: {result:?}");
+    }
+}
+
+// ---- Credentials, revocation and recovery ----
+
+#[test]
+fn revoked_credential_cannot_sign_in_and_its_sessions_end() {
+    let mut first = Authenticator::es256(23);
+    let (mut host, first_session) = Host::with_passkey("revoke", &mut first);
+
+    // Add a second passkey through a passkey-verified command.
+    let write = host.write(&first_session, NOW).unwrap();
+    let (set, revision) = host.owner.credential_set(&host.state.store).unwrap();
+    let command = host
+        .command(
+            &write,
+            &mut first,
+            OwnerAction::RegisterPasskey,
+            set,
+            revision,
+            NOW,
+        )
+        .unwrap();
+    let options = host
+        .owner
+        .begin_registration(&mut host.state.store, command, NOW, &mut Seeded(800))
+        .unwrap();
+    assert_eq!(options.exclude_credentials, vec![first.id.clone()]);
+    let mut second = Authenticator::eddsa(24);
+    host.register(&options, &second, NOW);
+    let second_session = host.sign_in(&mut second, NOW + 1).unwrap();
+
+    // Remove the first passkey from the second session.
+    let write = host.write(&second_session, NOW + 2).unwrap();
+    let check = host
+        .owner
+        .authenticate(
+            &mut host.state.store,
+            Some(&second_session.token.expose()),
+            NOW + 2,
+            &mut Seeded(801),
+        )
+        .unwrap();
+    let target = host
+        .owner
+        .credentials(&host.state.store, &check.session)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.credential_id == first.id)
+        .unwrap();
+    let (_, revision) = host.owner.credential_set(&host.state.store).unwrap();
+    let command = host
+        .command(
+            &write,
+            &mut second,
+            OwnerAction::RemovePasskey,
+            target.digest,
+            revision,
+            NOW + 2,
+        )
+        .unwrap();
+    host.owner
+        .remove_credential(&mut host.state.store, command, NOW + 2)
+        .unwrap();
+
+    assert_eq!(
+        host.write(&first_session, NOW + 3).unwrap_err(),
+        OwnerError::NoSession
+    );
+    assert_eq!(
+        host.owner
+            .authenticate(
+                &mut host.state.store,
+                Some(&first_session.token.expose()),
+                NOW + 3,
+                &mut Seeded(802)
+            )
+            .unwrap_err(),
+        OwnerError::NoSession
+    );
+    assert_eq!(
+        host.sign_in(&mut first, NOW + 3).unwrap_err(),
+        OwnerError::RevokedCredential
+    );
+    host.write(&second_session, NOW + 3).unwrap();
+
+    // A removed credential ID can never be registered again.
+    let write = host.write(&second_session, NOW + 4).unwrap();
+    let (set, revision) = host.owner.credential_set(&host.state.store).unwrap();
+    let command = host
+        .command(
+            &write,
+            &mut second,
+            OwnerAction::RegisterPasskey,
+            set,
+            revision,
+            NOW + 4,
+        )
+        .unwrap();
+    let options = host
+        .owner
+        .begin_registration(&mut host.state.store, command, NOW + 4, &mut Seeded(803))
+        .unwrap();
+    let attestation = first.register(&options);
+    assert_eq!(
+        host.owner
+            .finish_registration(
+                &mut host.state.store,
+                &options.ceremony,
+                &attestation,
+                NOW + 4
+            )
+            .unwrap_err(),
+        OwnerError::DuplicateCredential
+    );
+}
+
+#[test]
+fn stale_revisions_are_rejected() {
+    let mut first = Authenticator::es256(25);
+    let (mut host, session) = Host::with_passkey("stale", &mut first);
+    let write = host.write(&session, NOW).unwrap();
+    let (set, revision) = host.owner.credential_set(&host.state.store).unwrap();
+
+    // Two registration commands prepared against the same revision.
+    let one = host
+        .command(
+            &write,
+            &mut first,
+            OwnerAction::RegisterPasskey,
+            set,
+            revision,
+            NOW,
+        )
+        .unwrap();
+    let two = host
+        .command(
+            &write,
+            &mut first,
+            OwnerAction::RegisterPasskey,
+            set,
+            revision,
+            NOW,
+        )
+        .unwrap();
+    let options = host
+        .owner
+        .begin_registration(&mut host.state.store, one, NOW, &mut Seeded(900))
+        .unwrap();
+    host.register(&options, &Authenticator::eddsa(26), NOW);
+    assert_eq!(
+        host.owner
+            .begin_registration(&mut host.state.store, two, NOW, &mut Seeded(901))
+            .unwrap_err(),
+        OwnerError::StaleRevision
+    );
+
+    // A removal command for an old revision is stale even for an existing passkey.
+    let check = host
+        .owner
+        .authenticate(
+            &mut host.state.store,
+            Some(&session.token.expose()),
+            NOW,
+            &mut Seeded(902),
+        )
+        .unwrap();
+    let target = host
+        .owner
+        .credentials(&host.state.store, &check.session)
+        .unwrap()[1]
+        .clone();
+    let command = host
+        .command(
+            &write,
+            &mut first,
+            OwnerAction::RemovePasskey,
+            target.digest,
+            revision,
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(
+        host.owner
+            .remove_credential(&mut host.state.store, command, NOW)
+            .unwrap_err(),
+        OwnerError::StaleRevision
+    );
+
+    // A recovery proof taken before a change cannot be finished after it.
+    let recovery = host
+        .owner
+        .begin_recovery(&mut host.state.store, NOW, &mut Seeded(903))
+        .unwrap();
+    let signature = host.sign(&recovery);
+    let (_, current) = host.owner.credential_set(&host.state.store).unwrap();
+    let command = host
+        .command(
+            &write,
+            &mut first,
+            OwnerAction::RemovePasskey,
+            target.digest,
+            current,
+            NOW,
+        )
+        .unwrap();
+    host.owner
+        .remove_credential(&mut host.state.store, command, NOW)
+        .unwrap();
+    assert_eq!(
+        host.owner
+            .finish_recovery(
+                &mut host.state.store,
+                &recovery.ceremony,
+                &signature,
+                NOW,
+                &mut Seeded(904)
+            )
+            .unwrap_err(),
+        OwnerError::StaleRevision
+    );
+
+    // A command for the wrong action cannot open a registration or remove a key.
+    let (set, current) = host.owner.credential_set(&host.state.store).unwrap();
+    let wrong = host
+        .command(
+            &write,
+            &mut first,
+            OwnerAction::ApproveEnrollment,
+            set,
+            current,
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(
+        host.owner
+            .begin_registration(&mut host.state.store, wrong, NOW, &mut Seeded(905))
+            .unwrap_err(),
+        OwnerError::WrongPurpose
+    );
+}
+
+#[test]
+fn recovery_after_losing_every_passkey_uses_the_offline_owner_key() {
+    let mut first = Authenticator::es256(27);
+    let (mut host, first_session) = Host::with_passkey("recovery", &mut first);
+    let write = host.write(&first_session, NOW).unwrap();
+    let (set, revision) = host.owner.credential_set(&host.state.store).unwrap();
+    let command = host
+        .command(
+            &write,
+            &mut first,
+            OwnerAction::RegisterPasskey,
+            set,
+            revision,
+            NOW,
+        )
+        .unwrap();
+    let options = host
+        .owner
+        .begin_registration(&mut host.state.store, command, NOW, &mut Seeded(1000))
+        .unwrap();
+    let mut second = Authenticator::eddsa(28);
+    host.register(&options, &second, NOW);
+    let second_session = host.sign_in(&mut second, NOW).unwrap();
+
+    // Both passkeys are lost. Only the offline key can recover.
+    let options = host.recover(NOW + 10);
+    for session in [&first_session, &second_session] {
+        assert_eq!(
+            host.write(session, NOW + 11).unwrap_err(),
+            OwnerError::NoSession
+        );
+    }
+    assert_eq!(
+        host.sign_in(&mut first, NOW + 11).unwrap_err(),
+        OwnerError::RevokedCredential
+    );
+    assert_eq!(
+        host.sign_in(&mut second, NOW + 11).unwrap_err(),
+        OwnerError::RevokedCredential
+    );
+    assert!(options.exclude_credentials.is_empty());
+    let mut replacement = Authenticator::es256(29);
+    host.register(&options, &replacement, NOW + 12);
+    let session = host.sign_in(&mut replacement, NOW + 13).unwrap();
+    host.write(&session, NOW + 14).unwrap();
+}
+
+// ---- Sessions, CSRF and Origin ----
+
+#[test]
+fn session_cookie_is_host_only_secure_http_only_and_strict() {
+    let mut device = Authenticator::es256(31);
+    let (_, session) = Host::with_passkey("cookie", &mut device);
+    let cookie = session.cookie(NOW + 60);
+    assert_eq!(
+        cookie,
+        format!(
+            "__Host-bunny-hole-owner={}; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Strict",
+            session.token.expose(),
+            SESSION_ABSOLUTE - 60
+        )
+    );
+    assert!(!cookie.to_ascii_lowercase().contains("domain"));
+    assert_eq!(
+        cookie,
+        session_cookie(&session.token, SESSION_ABSOLUTE - 60)
+    );
+    assert_eq!(
+        clear_session_cookie(),
+        "__Host-bunny-hole-owner=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"
+    );
+}
+
+#[test]
+fn management_origin_must_match_exactly() {
+    let rp = rp();
+    assert_eq!(check_origin(Some(ORIGIN), &rp), Ok(()));
+    assert_eq!(check_origin(None, &rp), Err(OwnerError::MissingOrigin));
+    for origin in [
+        "null",
+        "",
+        "https://bunny-hole.example.com/",
+        "https://bunny-hole.example.com:443",
+        "http://bunny-hole.example.com",
+        "https://BUNNY-HOLE.example.com",
+        "https://api.example.com",
+        "https://example.com",
+        "https://bunny-hole.example.com.evil.test",
+    ] {
+        assert_eq!(
+            check_origin(Some(origin), &rp),
+            Err(OwnerError::WrongOrigin),
+            "{origin}"
+        );
+    }
+
+    let mut device = Authenticator::es256(32);
+    let (mut host, session) = Host::with_passkey("origin", &mut device);
+    let cookie = session.token.expose();
+    let csrf = session.csrf.expose();
+    for origin in [None, Some("https://api.example.com")] {
+        assert!(matches!(
+            host.owner.authenticate_write(
+                &mut host.state.store,
+                Some(&cookie),
+                Some(&csrf),
+                origin,
+                NOW,
+                &mut Seeded(1100)
+            ),
+            Err(OwnerError::MissingOrigin | OwnerError::WrongOrigin)
+        ));
+    }
+    host.write(&session, NOW).unwrap();
+}
+
+#[test]
+fn writes_require_the_sessions_own_csrf_token() {
+    let mut device = Authenticator::es256(33);
+    let (mut host, session) = Host::with_passkey("csrf", &mut device);
+    let other = host.sign_in(&mut device, NOW).unwrap();
+    let cookie = session.token.expose();
+    let other_csrf = other.csrf.expose();
+    let malformed = "x".repeat(64);
+    for csrf in [
+        None,
+        Some(other_csrf.as_str()),
+        Some(malformed.as_str()),
+        Some(""),
+    ] {
+        assert_eq!(
+            host.owner
+                .authenticate_write(
+                    &mut host.state.store,
+                    Some(&cookie),
+                    csrf,
+                    Some(ORIGIN),
+                    NOW,
+                    &mut Seeded(1200)
+                )
+                .unwrap_err(),
+            OwnerError::Csrf
+        );
+    }
+    host.write(&session, NOW).unwrap();
+    // Reads need no CSRF token, but a missing or unknown cookie is never a session.
+    for cookie in [None, Some("00".repeat(32)), Some("not-a-token".into())] {
+        assert_eq!(
+            host.owner
+                .authenticate(
+                    &mut host.state.store,
+                    cookie.as_deref(),
+                    NOW,
+                    &mut Seeded(1201)
+                )
+                .unwrap_err(),
+            OwnerError::NoSession
+        );
+    }
+}
+
+#[test]
+fn sessions_rotate_idle_out_and_end_absolutely() {
+    let mut device = Authenticator::es256(34);
+    let (mut host, session) = Host::with_passkey("rotation", &mut device);
+    let old = session.token.expose();
+    let check = host
+        .owner
+        .authenticate(
+            &mut host.state.store,
+            Some(&old),
+            NOW + SESSION_ROTATE - 1,
+            &mut Seeded(1300),
+        )
+        .unwrap();
+    assert!(check.rotated.is_none());
+    let check = host
+        .owner
+        .authenticate(
+            &mut host.state.store,
+            Some(&old),
+            NOW + SESSION_ROTATE,
+            &mut Seeded(1301),
+        )
+        .unwrap();
+    let rotated = check.rotated.unwrap().expose();
+    assert_ne!(rotated, old);
+    assert_eq!(
+        host.owner
+            .authenticate(
+                &mut host.state.store,
+                Some(&old),
+                NOW + SESSION_ROTATE,
+                &mut Seeded(1302)
+            )
+            .unwrap_err(),
+        OwnerError::NoSession
+    );
+    host.owner
+        .authenticate(
+            &mut host.state.store,
+            Some(&rotated),
+            NOW + SESSION_ROTATE + 1,
+            &mut Seeded(1303),
+        )
+        .unwrap();
+
+    // Idle expiry.
+    let idle_at = NOW + SESSION_ROTATE + 1 + SESSION_IDLE;
+    assert_eq!(
+        host.owner
+            .authenticate(
+                &mut host.state.store,
+                Some(&rotated),
+                idle_at,
+                &mut Seeded(1304)
+            )
+            .unwrap_err(),
+        OwnerError::NoSession
+    );
+
+    // Absolute expiry even with continuous use.
+    let session = host.sign_in(&mut device, NOW).unwrap();
+    let mut token = session.token.expose();
+    let mut now = NOW;
+    let mut entropy = Seeded(1400);
+    while now + SESSION_IDLE - 1 < NOW + SESSION_ABSOLUTE {
+        now += SESSION_IDLE - 1;
+        match host
+            .owner
+            .authenticate(&mut host.state.store, Some(&token), now, &mut entropy)
+        {
+            Ok(check) => {
+                if let Some(fresh) = check.rotated {
+                    token = fresh.expose();
+                }
+            }
+            Err(e) => {
+                assert_eq!(e, OwnerError::NoSession);
+                assert!(now >= NOW + SESSION_ABSOLUTE);
+                return;
+            }
+        }
+    }
+    assert_eq!(
+        host.owner
+            .authenticate(
+                &mut host.state.store,
+                Some(&token),
+                NOW + SESSION_ABSOLUTE,
+                &mut entropy
+            )
+            .unwrap_err(),
+        OwnerError::NoSession
+    );
+}
+
+#[test]
+fn a_command_ceremony_belongs_to_one_session_and_only_its_latest_challenge() {
+    let mut device = Authenticator::es256(35);
+    let (mut host, first) = Host::with_passkey("binding", &mut device);
+    let second = host.sign_in(&mut device, NOW).unwrap();
+    let first_write = host.write(&first, NOW).unwrap();
+    let second_write = host.write(&second, NOW).unwrap();
+    let subject = ObjectDigest([7; 32]);
+
+    let options = host
+        .owner
+        .begin_command(
+            &mut host.state.store,
+            &first_write,
+            OwnerAction::ChangeGrant,
+            subject,
+            1,
+            NOW,
+            &mut Seeded(1500),
+        )
+        .unwrap();
+    let assertion = device.assert(&options.challenge);
+    assert_eq!(
+        host.owner
+            .finish_command(
+                &mut host.state.store,
+                &second_write,
+                &options.ceremony,
+                &assertion,
+                NOW
+            )
+            .unwrap_err(),
+        OwnerError::UnknownCeremony
+    );
+
+    let older: RequestOptions = host
+        .owner
+        .begin_command(
+            &mut host.state.store,
+            &first_write,
+            OwnerAction::ChangeGrant,
+            subject,
+            1,
+            NOW,
+            &mut Seeded(1501),
+        )
+        .unwrap();
+    let latest = host
+        .owner
+        .begin_command(
+            &mut host.state.store,
+            &first_write,
+            OwnerAction::ChangeGrant,
+            subject,
+            1,
+            NOW,
+            &mut Seeded(1502),
+        )
+        .unwrap();
+    let assertion = device.assert(&older.challenge);
+    assert_eq!(
+        host.owner
+            .finish_command(
+                &mut host.state.store,
+                &first_write,
+                &older.ceremony,
+                &assertion,
+                NOW
+            )
+            .unwrap_err(),
+        OwnerError::UnknownCeremony
+    );
+    let assertion = device.assert(&latest.challenge);
+    let command = host
+        .owner
+        .finish_command(
+            &mut host.state.store,
+            &first_write,
+            &latest.ceremony,
+            &assertion,
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            command.action(),
+            *command.subject(),
+            command.expected_revision()
+        ),
+        (OwnerAction::ChangeGrant, subject, 1)
+    );
+
+    // Signing out ends the session and its pending command challenges.
+    let pending = host
+        .owner
+        .begin_command(
+            &mut host.state.store,
+            &first_write,
+            OwnerAction::ChangeGrant,
+            subject,
+            1,
+            NOW,
+            &mut Seeded(1503),
+        )
+        .unwrap();
+    let assertion = device.assert(&pending.challenge);
+    host.owner
+        .sign_out(&mut host.state.store, first_write, NOW)
+        .unwrap();
+    assert_eq!(host.write(&first, NOW).unwrap_err(), OwnerError::NoSession);
+    assert_eq!(
+        host.owner
+            .finish_command(
+                &mut host.state.store,
+                &second_write,
+                &pending.ceremony,
+                &assertion,
+                NOW
+            )
+            .unwrap_err(),
+        OwnerError::UnknownCeremony
+    );
+}
+
+// ---- Exposure ----
+
+#[test]
+fn audit_records_and_storage_never_hold_secrets() {
+    let mut device = Authenticator::es256(36);
+    let (mut host, session) = Host::with_passkey("redaction", &mut device);
+    let write = host.write(&session, NOW).unwrap();
+    let options = host
+        .owner
+        .begin_command(
+            &mut host.state.store,
+            &write,
+            OwnerAction::ApproveEnrollment,
+            ObjectDigest([8; 32]),
+            2,
+            NOW,
+            &mut Seeded(1600),
+        )
+        .unwrap();
+    let assertion = device.assert(&options.challenge);
+    host.owner
+        .finish_command(
+            &mut host.state.store,
+            &write,
+            &options.ceremony,
+            &assertion,
+            NOW,
+        )
+        .unwrap();
+    let failed = host
+        .owner
+        .begin_sign_in(&mut host.state.store, NOW, &mut Seeded(1601))
+        .unwrap();
+    let mut bad = device.assert(&failed.challenge);
+    bad.signature[10] ^= 1;
+    let _ = host.owner.finish_sign_in(
+        &mut host.state.store,
+        &failed.ceremony,
+        &bad,
+        NOW,
+        &mut Seeded(1602),
+    );
+
+    let check = host
+        .owner
+        .authenticate(
+            &mut host.state.store,
+            Some(&session.token.expose()),
+            NOW,
+            &mut Seeded(1603),
+        )
+        .unwrap();
+    let records = host
+        .owner
+        .audit_log(&host.state.store, &check.session, 100)
+        .unwrap();
+    let events: Vec<&str> = records.iter().map(|r| r.event.as_str()).collect();
+    for expected in [
+        "owner-key-bound",
+        "access-recovered",
+        "credential-registered",
+        "signed-in",
+        "command-verified",
+        "failed:bad-signature",
+    ] {
+        assert!(events.contains(&expected), "{expected} in {events:?}");
+    }
+    let secrets: Vec<Vec<u8>> = vec![
+        session.token.expose().into_bytes(),
+        session.csrf.expose().into_bytes(),
+        options.challenge.to_vec(),
+        assertion.signature.clone(),
+        bad.signature.clone(),
+        device.id.clone(),
+        b64url(&options.challenge).into_bytes(),
+    ];
+    let rendered = format!("{records:?}");
+    for record in &records {
+        let mut fields = record.event.as_bytes().to_vec();
+        fields.extend(record.action.iter().flat_map(|a| a.bytes()));
+        for secret in &secrets {
+            assert!(!contains(&fields, secret));
+            assert!(
+                !rendered.contains(&String::from_utf8_lossy(secret).to_string())
+                    || secret.is_empty()
+            );
+        }
+    }
+    // Debug output of secret-bearing values is redacted.
+    let debug = format!("{session:?} {options:?} {assertion:?} {failed:?}");
+    for secret in [
+        session.token.expose(),
+        session.csrf.expose(),
+        b64url(&options.challenge),
+    ] {
+        assert!(!debug.contains(&secret));
+    }
+
+    // The database file holds neither raw nor hex session and CSRF tokens.
+    drop(host.state);
+    let mut bytes = Vec::new();
+    for entry in fs::read_dir(&host.state_dir).unwrap() {
+        bytes.extend(fs::read(entry.unwrap().path()).unwrap());
+    }
+    for secret in [session.token.expose(), session.csrf.expose()] {
+        assert!(!contains(&bytes, secret.as_bytes()));
+        let raw: Vec<u8> = (0..32)
+            .map(|i| u8::from_str_radix(&secret[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        assert!(!contains(&bytes, &raw));
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn audit_records_expire_after_the_retention_period() {
+    let mut device = Authenticator::es256(37);
+    let (mut host, _) = Host::with_passkey("retention", &mut device);
+    let later = NOW + AUDIT_RETENTION + 1;
+    let session = host.sign_in(&mut device, later).unwrap();
+    let check = host
+        .owner
+        .authenticate(
+            &mut host.state.store,
+            Some(&session.token.expose()),
+            later,
+            &mut Seeded(1700),
+        )
+        .unwrap();
+    let records = host
+        .owner
+        .audit_log(&host.state.store, &check.session, 100)
+        .unwrap();
+    assert!(records.iter().all(|r| r.at >= later - AUDIT_RETENTION));
+    assert!(records.iter().any(|r| r.event == "signed-in"));
+}
+
+#[test]
+fn a_version_one_database_upgrades_in_place() {
+    let dir = TempDir::new("upgrade");
+    let path = dir.path().join("host.sqlite3");
+    let host = public(&SigningKey::from_bytes(&[40; 32]));
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("../src/store/v1.sql"))
+            .unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute(
+            "INSERT INTO host_identity (singleton, public_key) VALUES (1, ?1)",
+            [host.as_bytes().as_slice()],
+        )
+        .unwrap();
+    }
+    let mut store = Store::open(&path, &host, BUSY).unwrap();
+    assert_eq!(store.schema_version(), Ok(2));
+    let (_, outcome) =
+        OwnerAuthority::bootstrap(&mut store, public(&owner_key()), rp(), NOW).unwrap();
+    assert_eq!(outcome, Bootstrap::Created);
+}

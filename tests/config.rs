@@ -8,6 +8,11 @@ fn host_env() -> HashMap<&'static str, &'static str> {
         (STATE_DIR, "/var/lib/bunny-hole"),
         (MANAGEMENT_LISTEN, "127.0.0.1:8443"),
         (APPLICATION_LISTEN, "127.0.0.1:8444"),
+        // RFC 8032 test 1 public key: a synthetic, well-known value.
+        (
+            OWNER_PUBLIC_KEY,
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        ),
     ])
 }
 
@@ -69,6 +74,23 @@ fn invalid_host_values_are_rejected_without_echoing_them() {
             Invalid::NotSocketAddress
         ))
     ));
+    // Owner key: wrong length, upper case, non-hex, and a valid-length small-order point.
+    let small_order = "0100000000000000000000000000000000000000000000000000000000000000";
+    for bad in [
+        "d75a9801",
+        "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A",
+        "z75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        small_order,
+    ] {
+        let mut env = host_env();
+        env.insert(OWNER_PUBLIC_KEY, bad);
+        let error = host(&env).unwrap_err();
+        assert_eq!(
+            error,
+            ConfigError::Invalid(OWNER_PUBLIC_KEY, Invalid::NotPublicKey)
+        );
+        assert!(!error.to_string().contains(bad));
+    }
 }
 
 #[test]

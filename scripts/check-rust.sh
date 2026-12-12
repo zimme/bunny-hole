@@ -168,10 +168,62 @@ sed 's/Some(slot),/None,/' src/quic/endpoint.rs > "$work/src/quic/endpoint.rs"
 require_failed_test pending_connections_hold_a_slot_until_bound_or_dropped --test quic
 cp src/quic/endpoint.rs "$work/src/quic/endpoint.rs"
 
+# A03 owner access witnesses. Start from pristine sources.
+rm -rf "$work/src"
+cp -R src "$work/"
+
+# A consumed challenge is deleted before verification: neither a replayed proof nor
+# a retry after a failed ceremony can succeed.
+sed 's/"DELETE FROM owner_challenges WHERE id = ?1"/"DELETE FROM owner_challenges WHERE id = ?1 AND 0"/' \
+  src/owner/service.rs > "$work/src/owner/service.rs"
+require_failed_test challenge_is_single_use_even_after_success --test owner
+cp src/owner/service.rs "$work/src/owner/service.rs"
+
+# Owner proofs are purpose separated: a proof for another purpose never verifies.
+sed 's/push_bytes(&mut m, scope.purpose.tag());/push_bytes(\&mut m, b"");/' \
+  src/owner/proof.rs > "$work/src/owner/proof.rs"
+require_failed_test owner_key_proof_for_another_purpose_is_rejected --test owner
+cp src/owner/proof.rs "$work/src/owner/proof.rs"
+
+# The request Origin must equal the management origin exactly.
+sed 's/if presented != rp.origin() {/if false {/' \
+  src/owner/session.rs > "$work/src/owner/session.rs"
+require_failed_test management_origin_must_match_exactly --test owner
+cp src/owner/session.rs "$work/src/owner/session.rs"
+
+# The WebAuthn ceremony origin must equal the management origin exactly.
+sed 's/if origin != rp.origin {/if false {/' \
+  src/owner/webauthn.rs > "$work/src/owner/webauthn.rs"
+require_failed_test ceremony_origin_rp_id_type_and_context_must_match_exactly --test owner
+cp src/owner/webauthn.rs "$work/src/owner/webauthn.rs"
+
+# Passkeys require user verification.
+sed 's/if flags & FLAG_UV == 0 {/if false {/' \
+  src/owner/webauthn.rs > "$work/src/owner/webauthn.rs"
+require_failed_test user_verification_and_presence_are_required --test owner
+cp src/owner/webauthn.rs "$work/src/owner/webauthn.rs"
+
+# Writes require the session's own CSRF token.
+sed 's/if !csrf_ok {/if false {/' src/owner/service.rs > "$work/src/owner/service.rs"
+require_failed_test writes_require_the_sessions_own_csrf_token --test owner
+cp src/owner/service.rs "$work/src/owner/service.rs"
+
+# A signature counter that does not advance is rejected.
+sed 's/if !counter_advances(stored, count) {/if false {/' \
+  src/owner/service.rs > "$work/src/owner/service.rs"
+require_failed_test signature_counter_must_advance_unless_the_authenticator_has_none --test owner
+cp src/owner/service.rs "$work/src/owner/service.rs"
+
+# Revoking a passkey ends its sessions in the same transaction (schema trigger).
+sed 's/DELETE FROM owner_sessions WHERE credential = NEW.id;/SELECT 1;/' \
+  src/store/v2.sql > "$work/src/store/v2.sql"
+require_failed_test revoked_credential_cannot_sign_in_and_its_sessions_end --test owner
+cp src/store/v2.sql "$work/src/store/v2.sql"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 23 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 23), ran $rejected" >&2
+[ "$rejected" -ge 31 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 31), ran $rejected" >&2
   exit 1
 }
 

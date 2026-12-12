@@ -10,11 +10,16 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use crate::identity::PublicKey;
+
 pub const DOMAIN: &str = "BUNNY_HOLE_DOMAIN";
 pub const STATE_DIR: &str = "BUNNY_HOLE_STATE_DIR";
 pub const MANAGEMENT_LISTEN: &str = "BUNNY_HOLE_MANAGEMENT_LISTEN";
 pub const APPLICATION_LISTEN: &str = "BUNNY_HOLE_APPLICATION_LISTEN";
 pub const CONTROL_SOCKET: &str = "BUNNY_HOLE_CONTROL_SOCKET";
+/// Owner Ed25519 public key as 64 lowercase hex digits. The private key stays offline
+/// in a human-operated client (A03).
+pub const OWNER_PUBLIC_KEY: &str = "BUNNY_HOLE_OWNER_PUBLIC_KEY";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Invalid {
@@ -23,6 +28,7 @@ pub enum Invalid {
     NotSocketAddress,
     NotDomain,
     SameListener,
+    NotPublicKey,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,10 +60,18 @@ pub struct HostConfig {
     pub management_listen: SocketAddr,
     /// Separate listener for exact application hostnames.
     pub application_listen: SocketAddr,
+    /// Offline owner key that authorizes recovery and owner commands.
+    pub owner_public_key: PublicKey,
 }
 
 impl HostConfig {
-    pub const KEYS: [&'static str; 4] = [DOMAIN, STATE_DIR, MANAGEMENT_LISTEN, APPLICATION_LISTEN];
+    pub const KEYS: [&'static str; 5] = [
+        DOMAIN,
+        STATE_DIR,
+        MANAGEMENT_LISTEN,
+        APPLICATION_LISTEN,
+        OWNER_PUBLIC_KEY,
+    ];
 
     pub fn management_host(&self) -> String {
         format!("bunny-hole.{}", self.domain)
@@ -77,11 +91,13 @@ impl HostConfig {
                 Invalid::SameListener,
             ));
         }
+        let owner_public_key = public_key(OWNER_PUBLIC_KEY, &required(&get, OWNER_PUBLIC_KEY)?)?;
         Ok(Self {
             domain,
             state_dir,
             management_listen,
             application_listen,
+            owner_public_key,
         })
     }
 }
@@ -153,6 +169,22 @@ fn socket(
     required(get, key)?
         .parse()
         .map_err(|_| ConfigError::Invalid(key, Invalid::NotSocketAddress))
+}
+
+fn public_key(key: &'static str, value: &str) -> Result<PublicKey, ConfigError> {
+    let invalid = ConfigError::Invalid(key, Invalid::NotPublicKey);
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(invalid);
+    }
+    let mut bytes = [0; 32];
+    for (i, out) in bytes.iter_mut().enumerate() {
+        *out = u8::from_str_radix(&value[2 * i..2 * i + 2], 16).map_err(|_| invalid.clone())?;
+    }
+    PublicKey::from_slice(&bytes).map_err(|_| invalid)
 }
 
 fn valid_domain(value: &str) -> bool {

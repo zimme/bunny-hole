@@ -178,6 +178,7 @@ select behavior.
 | `BUNNY_HOLE_MANAGEMENT_LISTEN`  | host      | required socket address                                |
 | `BUNNY_HOLE_APPLICATION_LISTEN` | host      | required socket address, differs from management       |
 | `BUNNY_HOLE_CONTROL_SOCKET`     | connector | optional absolute path, default `<state>/control.sock` |
+| `BUNNY_HOLE_OWNER_PUBLIC_KEY`   | host      | required Ed25519 owner key, 64 lowercase hex digits    |
 
 **Local commands.** Without a local toolchain, run these in the pinned CI image.
 
@@ -211,6 +212,7 @@ disabled unless listed.
 | `tokio`                  | 1.54.2  | MIT                      | `rt`, `time`, `sync`, `net`    | Timers, tasks and channels under quinn; deadlines and cancellation             | R02, needs peer |
 | `tokio` (dev)            | 1.54.2  | MIT                      | adds `macros`, `io-util`       | `#[tokio::test]`, `select!` and stream I/O helpers in tests                    | R02, needs peer |
 | `rcgen` (dev)            | 0.14.12 | MIT OR Apache-2.0        | `ring`                         | Ephemeral self-signed test certificates; never shipped                         | R02, needs peer |
+| `p256`                   | 0.14.0  | Apache-2.0 OR MIT        | `ecdsa`                        | ES256 owner passkey assertion verification (A03, pure Rust)                    | A03, needs peer |
 
 Transitive crates (`Cargo.lock`): `curve25519-dalek` (also direct in tests), `subtle`
 (BSD-3-Clause); `libsqlite3-sys` (MIT, compiles the bundled SQLite C source with `cc`);
@@ -236,6 +238,26 @@ tickets or 0-RTT. ring has no post-quantum key exchange; rustls marks its ring p
 deprecated for that reason, and `src/quic/tls.rs` allows the deprecation explicitly.
 Switching to `aws-lc-rs` (hybrid post-quantum groups, heavier build and different
 licenses) is an open decision for the operator before any public endpoint exists.
+
+`p256` adds the RustCrypto `ecdsa`, `elliptic-curve`, `primefield`, `primeorder`,
+`crypto-bigint`, `ff`, `group`, `wnaf`, `sec1`, `der`, `const-oid`, `base16ct`,
+`rfc6979`, `hmac`, `rand_core`, `cmov`, `ctutils`, `cpubits`, `num-traits` and the
+build-only `autocfg` (all MIT and/or Apache-2.0). Its signing half is used only by the
+synthetic authenticator in `tests/owner.rs`.
+
+**WebAuthn library decision (A03, open).** A03 asks for an audited WebAuthn library. The
+audited candidate, `webauthn-rs`/`webauthn-rs-core` 0.6.3, is MPL-2.0 (outside the
+`deny.toml` allowlist) and links OpenSSL, which the pinned slim CI image does not
+provide. The pure-Rust `webauthn_rp` 0.3.0 is unaudited and requires `rsa` 0.9, which
+carries an unfixed RustSec advisory. Neither passes the supply-chain gate unchanged, and
+the gate must not be weakened without review. `src/owner/webauthn.rs` therefore holds a
+deliberately narrow relying-party verifier on reviewed primitives: ES256 (`p256`) and
+EdDSA (`ed25519-dalek`) only, attestation conveyance `none`, required user verification,
+exact RP ID hash, and WebAuthn Level 3 limited `clientDataJSON` verification with an
+exact origin. Its bounded CBOR decoder rejects indefinite lengths, tags, floats,
+duplicate keys and excess depth. This verifier is unaudited and needs an independent
+security review, or a human decision to admit an audited library and its license and
+system dependency, before the owner dashboard is exposed.
 
 ### Rust CI and supply-chain gates
 
