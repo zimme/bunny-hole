@@ -13,6 +13,7 @@ pub mod session;
 pub mod store;
 pub mod stream;
 pub mod transport;
+pub mod wss;
 
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
