@@ -3,6 +3,9 @@
 Research was refreshed on 2026-09-12 against official Bunny, Deno, GitHub, Dev
 Container, Docker, Kubernetes, and upstream FRP documentation.
 
+Before changing tunnel placement, read the
+[Bunny Hole routing decision](decisions/bunny-hole-edge-routing.md).
+
 ## Chosen architecture
 
 Bunny Hole combines a small Deno control/HTTP plane with unmodified FRP pinned in

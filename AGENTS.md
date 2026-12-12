@@ -18,6 +18,9 @@ relevant contract docs. Keep changes focused, add behavior tests when behavior c
 and update affected documentation in the same change. Do not weaken a failing check to
 make a change pass.
 
+Before changing tunnel placement, read the
+[Bunny Hole routing decision](docs/decisions/bunny-hole-edge-routing.md).
+
 ## Code map
 
 - `apps/host`: ingress, enrollment, authorization, durable state, and FRP server.
