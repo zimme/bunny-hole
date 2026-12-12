@@ -149,20 +149,22 @@ secret to `BUNNYNET_API_KEY` for the provider. A missing key stops the operation
   secret after adoption. Magic Containers creates the zones.
 - `BUNNYNET_APPLY_KEY` uses `MagicContainers.Update` on the existing app for GET/PUT and
   `PullZone.Update` on both generated IDs for refresh, policy, hostnames and TLS. The
-  managed certificate GET /pullzone/loadFreeCertificate uses a hostname. Bunny lists the
-  update permission but does not document how selected zones are resolved for that
-  request. Verify during the separately approved TLS stage.
+  managed certificate GET /pullzone/loadFreeCertificate uses a hostname; it succeeds
+  only for a hostname attached to a selected Pull Zone (verified live, 2026-12-12).
+  Bunny DNS records need `DnsZone.Update` on the selected zone (see below).
 - For an independent app status check, use `MagicContainers.Read` on that app. Public
   health checks and the tunnel processes need no management key.
 
 Set `public_ghcr_registry_id` to the verified numeric ID of the anonymous GitHub
-registry in the public JSON. Null preserves GET /mc/registries discovery, requiring
-product-wide Magic Containers access. For Bunny DNS, set both `dns_zone_domain` and
-`dns_zone_id`. The workflow verifies the pair via GET /dnszone/{id} before a full plan
-or apply. Select that zone with `DnsZone.Read` for plan and `DnsZone.Update` for apply.
-Direct Terraform invocations bypass the workflow identity check. Domain alone preserves
-GET /dnszone discovery and requires product-wide DNS access for the corresponding
-action. External DNS needs no DNS grant.
+registry in the public JSON. It is required with the scoped keys above: Bunny has no
+registry permission, and a plan with an app-scoped key failed registry discovery ("Could
+not find the Compute Image Registry"). The anonymous `GitHub Public` registry is a
+global entry listed by GET /mc/registries for every account. For Bunny DNS, set both
+`dns_zone_domain` and `dns_zone_id`. The workflow verifies the pair via GET
+/dnszone/{id} before a full plan or apply. Select that zone with `DnsZone.Read` for plan
+and `DnsZone.Update` for apply. Direct Terraform invocations bypass the workflow
+identity check. Domain alone preserves GET /dnszone discovery and requires product-wide
+DNS access for the corresponding action. External DNS needs no DNS grant.
 
 See [scoped keys](https://bunny.net/docs/account/scoped-api-keys) and the
 [pinned provider](https://github.com/BunnyWay/terraform-provider-bunnynet/tree/v0.18.2/internal/api).
@@ -281,7 +283,8 @@ or use a separately reviewed private restore procedure.
   enrollment. The Terraform stack never manages device or owner private keys.
 - To retire the deployment, revoke enrollments and back up state first. Review a
   targeted destruction plan in a private terminal; this template intentionally provides
-  no automated destroy workflow.
+  no automated destroy workflow. Deleting the app deletes its persistent volume but not
+  its generated Pull Zones; delete those (and their DNS records) explicitly.
 
 See the upstream
 [Bunny Hole deployment guide](https://github.com/zimme/bunny-hole/blob/main/docs/deployment.md)

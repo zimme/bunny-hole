@@ -316,7 +316,7 @@ variable "worker_dns_zone_id" {
 }
 
 variable "worker_key_scopes" {
-  description = "Declared scopes of the separately held provisioning-worker API key, for review and the permission inventory. Each entry must name selected resource IDs; Terraform never creates, reads or receives the key. UNVERIFIED against the live Bunny permission model."
+  description = "Declared scopes of the separately held provisioning-worker API key, for review and the permission inventory. Each entry must name selected resource IDs; Terraform never creates, reads or receives the key. Product/action names match Bunny's scoped-key permission list as observed on 2026-12-12 (see PROVISIONING.md)."
   type = list(object({
     product      = string
     action       = string

@@ -1,10 +1,13 @@
 # Provisioning boundary, ownership and permissions
 
-This is the O04 contract for the Bunny Hole deployment template. It is offline review
-material: no live Bunny permission model was exercised. Every claim that depends on
-Bunny's live behavior is marked **UNVERIFIED** and must be confirmed by the human
-operator in the dashboard before a key is created. Nothing here authorizes a live
-operation.
+This is the O04 contract for the Bunny Hole deployment template. Claims that depend on
+Bunny's live behavior carry a status. **VERIFIED (2026-12-12)** rows were exercised in
+an authorized live probe on a Bunny trial account: a throwaway Magic Containers app with
+the template's resource shape (one region, autoscaling 1/1, two CDN endpoints, one
+volume) running a public `nginx` image, a dedicated test DNS zone plus a second probe
+zone, and scoped keys created through the API and deleted afterwards. The Bunny Hole
+host itself was not exercised. Rows still marked **UNVERIFIED** were not exercised.
+Nothing here authorizes a live operation.
 
 ## Topology (enforced by Terraform validation and `scripts/check_contract.py`)
 
@@ -56,43 +59,78 @@ unknown. Results returned to the host contain status and non-secret IDs only.
 `terraform output ownership_inventory` emits the Terraform-known subset (secret-free).
 "Owner" is the only principal allowed to update or delete the resource.
 
-| Resource                                                  | Owner                               | Deletion guard                                                                | Status                                                               |
-| --------------------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Magic Containers app `application_name`, container `host` | Terraform                           | `prevent_destroy`                                                             | Verified by static test                                              |
-| Persistent volume `state` at `/var/lib/bunny-hole`        | Terraform (inside app)              | `prevent_destroy` on the app                                                  | Verified by static test; data survival on replacement **UNVERIFIED** |
-| Endpoints `connector` (7000) and `public` (8080)          | Terraform (inside app)              | `prevent_destroy` on the app                                                  | Verified by static test                                              |
-| Generated Pull Zones (public, connector)                  | Terraform (adopted by import)       | `prevent_destroy`, ID/name handoff preconditions                              | Verified by static test                                              |
-| Pull Zone hostnames and managed TLS (listed names)        | Terraform                           | `prevent_destroy`                                                             | Behavior against live Bunny **UNVERIFIED**                           |
-| DNS records in `dns_zone_domain` (optional)               | Terraform                           | `prevent_destroy`                                                             | Verified by static test                                              |
-| Management and connector hostnames/records                | Terraform (reserved)                | as above; excluded from worker zone by precondition                           | Verified by Terraform test                                           |
-| DNS records inside `worker_dns_zone_domain`               | Provisioning worker (ledger-backed) | Worker ledger ownership check; Terraform excludes the zone from `dns_records` | Worker side not implemented (O06)                                    |
-| Worker-created application hostnames/TLS                  | Provisioning worker                 | Ledger ownership check                                                        | Not implemented (O06); API permission **UNVERIFIED**                 |
-| Terraform state                                           | Operator-held backend               | Backend access control; never an artifact                                     | Human-configured                                                     |
-| Worker key, Terraform keys, owner private key             | Human operator                      | Secret stores only                                                            | Not in repo by scan                                                  |
+| Resource                                                  | Owner                               | Deletion guard                                                                | Status                                                                                            |
+| --------------------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Magic Containers app `application_name`, container `host` | Terraform                           | `prevent_destroy`                                                             | Verified by static test                                                                           |
+| Persistent volume `state` at `/var/lib/bunny-hole`        | Terraform (inside app)              | `prevent_destroy` on the app                                                  | Static test; **VERIFIED**: data survives image updates and restarts, attach is exclusive (below)  |
+| Endpoints `connector` (7000) and `public` (8080)          | Terraform (inside app)              | `prevent_destroy` on the app                                                  | Verified by static test                                                                           |
+| Generated Pull Zones (public, connector)                  | Terraform (adopted by import)       | `prevent_destroy`, ID/name handoff preconditions                              | Static test; **VERIFIED**: not deleted with the app, delete explicitly on retirement              |
+| Pull Zone hostnames and managed TLS (listed names)        | Terraform                           | `prevent_destroy`                                                             | **VERIFIED** via API: hostname add, managed TLS, force SSL; provider resource path **UNVERIFIED** |
+| DNS records in `dns_zone_domain` (optional)               | Terraform                           | `prevent_destroy`                                                             | Verified by static test                                                                           |
+| Management and connector hostnames/records                | Terraform (reserved)                | as above; excluded from worker zone by precondition                           | Verified by Terraform test                                                                        |
+| DNS records inside `worker_dns_zone_domain`               | Provisioning worker (ledger-backed) | Worker ledger ownership check; Terraform excludes the zone from `dns_records` | Worker side not implemented (O06)                                                                 |
+| Worker-created application hostnames/TLS                  | Provisioning worker                 | Ledger ownership check                                                        | Not implemented (O06); permission **VERIFIED** (see residual authority)                           |
+| Terraform state                                           | Operator-held backend               | Backend access control; never an artifact                                     | Human-configured                                                                                  |
+| Worker key, Terraform keys, owner private key             | Human operator                      | Secret stores only                                                            | Not in repo by scan                                                                               |
+
+## Live platform observations (VERIFIED 2026-12-12)
+
+- **Scoped keys are API-manageable.** `POST /apikey/scoped`, `GET /apikey/scoped`,
+  `GET /apikey/scoped/permissions` and `DELETE /apikey/scoped/{id}` work with the
+  account key; a scoped key without `GlobalAllow` gets 401 on them. Keys still cannot be
+  edited.
+- **Permission names** returned by `GET /apikey/scoped/permissions` (`*` =
+  wildcard-only): `DnsZone.{Read,Update,Delete,Statistics,Logs,Create*}`,
+  `PullZone.{Read,Update,Purge,Delete,Statistics,Logs,Create*}`,
+  `MagicContainers.{Read,Update,Delete,Statistics,Logs,Create*}`, plus Billing,
+  AuditLog, StorageZone, LoadBalancer, Shield, EdgeScript, VideoLibrary and Database.
+  There is **no separate DNS-record, hostname, certificate or container-registry
+  permission**: records fall under `DnsZone.Update`; hostnames, TLS, force-SSL and
+  settings under `PullZone.Update`.
+- **Resource selection works per product** (`Resources` keyed `dnszone`, `pullzone`,
+  `magiccontainers`; Magic Containers app IDs are accepted as strings). Unselected
+  zones, Pull Zones and apps return 403 `scopedApiKey.forbidden`; selected keys cannot
+  list (`GET /dnszone`, `GET /pullzone`, `GET /mc/apps` return 403).
+- **Create is wildcard-only in effect.** A key with `MagicContainers.Create` on a
+  selected app is accepted at creation but `POST /mc/apps` returns 403; with `"*"` the
+  request passes authorization (the trial account then hit its one-app limit, 409).
+- **IP allowlist** enforcement: a key restricted to another address got 403.
+- **Magic Containers permissions reach the app's generated Pull Zones.** A key holding
+  only `MagicContainers.Read`/`Update` on the app could `GET`, update settings of, and
+  add hostnames to both endpoint-generated Pull Zones. The image-update key therefore
+  also has edge authority over those zones.
+- **Generated Pull Zones** start with `EnableSmartCache=true` (the template's adoption
+  and convergence that disable caching are required), are absent from `GET /pullzone`
+  and are **not deleted when the app is deleted**; they stayed until deleted explicitly.
+- **Volume:** the `state` volume is attached to exactly one pod. A marker file survived
+  four image updates and a restart. On every update Bunny first scheduled the new pod;
+  its container creation failed ("Failed to create container config") until the old pod
+  received SIGQUIT 15-20 s later, then the retry attached the volume. No overlap of two
+  running containers on the volume was observed; expect a short outage per update.
+  Deleting the app removed its volume; data does not survive app deletion/recreation.
+- **Registry:** with a scoped plan key the provider's registry discovery
+  (`bunnynet_compute_container_imageregistry`) fails ("Could not find the Compute Image
+  Registry"); there is no registry permission. Set `public_ghcr_registry_id`. The public
+  `GitHub Public` registry is a global entry (account `global`). A credentialed GHCR
+  registry entry also pulled and started the released host image by digest.
+- **TLS:** after a `PullZone`-type DNS record and `addHostname`,
+  `GET /pullzone/loadFreeCertificate?hostname=` issued a Let's Encrypt certificate that
+  verified from a client about two minutes later; force-SSL returned 301 to HTTPS.
+- **Provider 0.18.2 quirks:** omitting `image_digest` after changing the image kept the
+  previous computed digest (wrong image); the template always sets the digest. Endpoint
+  IDs show as "known after apply" in update plans but stayed stable, and the
+  endpoint-generated Pull Zone IDs survived image and container-port changes.
 
 ## Permission inventory
 
-Source relied on: Bunny scoped API keys documentation,
-<https://bunny.net/docs/account/scoped-api-keys>, read offline-adjacent during O04
-preparation; the page carries no version or date. What it states: permissions are
-`<Product>.<Action>` (examples `PullZone.Purge`, `DnsZone.Read`); each product can be
-limited to "Selected" resources; an empty list means all resources of that product;
-create and list actions always apply to all resources; a key limited to selected Pull
-Zones cannot list Pull Zones; keys cannot be edited after creation; a "grant all" option
-bypasses checks; keys can expire and have an optional IP allowlist. The page does not
-list the full permission set and does not mention DNS records, hostnames, certificates
-or Magic Containers. The provider schema (BunnyWay/bunnynet 0.18.2) is pinned in the
-lock file, which holds hashes only, so no per-resource permission mapping could be read
-offline.
-
-| Principal / purpose                      | Permissions needed (names)                                                                                   | Resource selection                                                            | Status                                                                                                                         |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Terraform plan key (`BUNNYNET_PLAN_KEY`) | Read of app, Pull Zones, DNS zone                                                                            | Selected where possible                                                       | **UNVERIFIED**: product/action names and whether reads can be resource-scoped                                                  |
-| Terraform bootstrap key                  | Create app; import/adopt Pull Zones                                                                          | Create/list apply to all resources (doc)                                      | Create-is-account-wide stated by docs; rest **UNVERIFIED**                                                                     |
-| Terraform apply key                      | Update app, Pull Zones, hostnames, DNS records in `dns_zone_id`                                              | Selected app, both Pull Zones, one zone                                       | **UNVERIFIED**: hostname and certificate permission names and scoping                                                          |
-| Image-update key (optional workflow)     | `MagicContainers.Update` on the app (per `docs/deployment.md`)                                               | Selected app                                                                  | **UNVERIFIED** here (repo claim, not re-read)                                                                                  |
-| Provisioning worker key                  | DNS record changes in the dedicated zone; hostname add/remove and certificate issuance on Pull Zone `public` | `DnsZone` = exactly `worker_dns_zone_id`; Pull Zone = exactly the public zone | **UNVERIFIED**: whether record changes need zone-level write; whether hostname/cert operations can be limited to one Pull Zone |
-| Host, connector, PR CI, agents           | None                                                                                                         | None                                                                          | Enforced by repository checks                                                                                                  |
+| Principal / purpose                      | Permissions needed (names)                                                         | Resource selection                                            | Status                                                                                                                         |
+| ---------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Terraform plan key (`BUNNYNET_PLAN_KEY`) | `MagicContainers.Read`, `PullZone.Read`, `DnsZone.Read`                            | Selected app, both Pull Zones, one zone                       | **VERIFIED**: refresh-only plan succeeded once `public_ghcr_registry_id` was set; writes 403                                   |
+| Terraform bootstrap key                  | `MagicContainers.Create` and `MagicContainers.Read` on `*`                         | All apps (Create has no effect when selected)                 | **VERIFIED** for create authorization; Pull Zone import with this key **UNVERIFIED** (MC permissions did read generated zones) |
+| Terraform apply key                      | `MagicContainers.Read`/`Update`, `PullZone.Read`/`Update`, `DnsZone.Read`/`Update` | Selected app, both Pull Zones, one zone                       | **VERIFIED** via API (records, hostnames, certificates); full template apply **UNVERIFIED**                                    |
+| Image-update key (optional workflow)     | `MagicContainers.Read`/`Update`                                                    | Selected app                                                  | **VERIFIED**: provider image update succeeded; also grants writes to the app's generated Pull Zones                            |
+| Provisioning worker key                  | `DnsZone.Read`/`Update`, `PullZone.Read`/`Update`                                  | `dnszone` = exactly `worker_dns_zone_id`; `pullzone` = public | **VERIFIED**: other zone, other Pull Zone, Magic Containers, billing and keys 403; authority inside the selection is broad     |
+| Host, connector, PR CI, agents           | None                                                                               | None                                                          | Enforced by repository checks                                                                                                  |
 
 The worker key must never hold Magic Containers, account, billing, API-key or team
 permissions, `All`/`Admin` grants, or an empty (all-resources) selection;
@@ -100,25 +138,37 @@ permissions, `All`/`Admin` grants, or an empty (all-resources) selection;
 
 ## Residual authority
 
-- A zone-level write permission, if Bunny implements DNS permissions per zone rather
-  than per record, lets the worker alter any record in `worker_dns_zone_id`. That is why
-  the zone must be dedicated: nothing Terraform owns, and no apex or management record,
-  may live in it. Terraform's `worker_dns_zone_domain` validation refuses overlap with
-  `dns_zone_domain` and preconditions refuse management/connector names inside it.
-- If Bunny cannot limit hostname or certificate operations to one Pull Zone, the worker
-  key can attach hostnames to any Pull Zone it can fetch. If the operator cannot verify
-  isolation, do not create a worker key: use reviewed provisioning (add the hostname to
-  `application_hostnames` and run the protected plan/apply workflows) instead of
-  broadening a runtime credential.
-- Create and list actions are account-wide per the docs; the worker key therefore must
-  not be granted any create action beyond what the dedicated zone needs.
+- **DNS is zone-level (VERIFIED).** `DnsZone.Update` on the worker zone created, changed
+  and deleted any record in it, including records it did not create, changed zone
+  settings and enabled DNSSEC. `DnsZone.Delete` is needed only to delete the zone. The
+  zone must therefore be dedicated: nothing Terraform owns, and no apex or management
+  record, may live in it. Terraform's `worker_dns_zone_domain` validation refuses
+  overlap with `dns_zone_domain` and preconditions refuse management/connector names
+  inside it. The worker could also create a `PullZone`-type record pointing at a Pull
+  Zone it cannot access; that alone serves nothing because attaching the hostname to
+  that zone and issuing its certificate both returned 403.
+- **Pull Zone authority is whole-zone (VERIFIED).** `PullZone.Update` on the public zone
+  allowed `addHostname`, `DELETE removeHostname` (including a hostname it did not add),
+  `setForceSSL`, certificate issuance, `purgeCache` (without `PullZone.Purge`) and
+  arbitrary settings changes such as caching and WebSockets. Because the template puts
+  the management hostname on the same public Pull Zone, a worker key could detach the
+  management hostname or re-enable caching. Hostname and certificate operations are
+  confined to the selected Pull Zone. Until the worker's application hostnames use a
+  Pull Zone that serves no Terraform-owned hostname, or this risk is accepted
+  explicitly, prefer reviewed provisioning (add the hostname to `application_hostnames`
+  and run the protected plan/apply workflows) over a runtime worker key.
+- **Magic Containers keys reach edge configuration (VERIFIED).** Any key with
+  `MagicContainers.Update` on the app can modify both generated Pull Zones. Treat the
+  image-update key as an edge credential too.
+- Create and list actions are account-wide; the worker key must not be granted any
+  create action.
 - Key leakage is bounded only by expiry, IP allowlist and rotation; keys cannot be
   edited, so scope changes mean a new key and revocation of the old one.
 
 ## Human steps remaining (private; not agent-executable)
 
-1. In the Bunny dashboard, inspect the real permission list. Confirm names for DNS
-   records, hostnames, certificates and Magic Containers; update the UNVERIFIED rows.
+1. Re-check `GET /apikey/scoped/permissions` (or the dashboard) for changes since the
+   2026-12-12 observations; update any row whose names or scoping differ.
 2. Create the dedicated DNS zone; record its ID as `worker_dns_zone_id`.
 3. Create the three Terraform keys and the separate worker key privately, with expiry
    and (where possible) IP allowlist; store them only in their secret stores. Declare

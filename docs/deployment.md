@@ -224,13 +224,19 @@ DNS zone. Its key lives in a credential domain isolated from the host, connector
 pull-request CI and agent commands, and is never a Terraform or workflow input. The host
 holds no Bunny credential.
 
-Bunny's scoped-key documentation describes per-product selected resources, but this
-repository has not verified the live permission names or whether hostname, certificate
-and DNS-record operations can be confined to one zone or Pull Zone. The inventories in
-`PROVISIONING.md` mark each such row **UNVERIFIED**. If the dedicated zone or Pull Zone
-cannot be isolated, do not create the worker key; add the name through the reviewed,
-protected Terraform workflows instead of broadening runtime access. The worker
-implementation and live checks belong to a later, separately authorized work order.
+A live probe on 2026-12-12 (throwaway app with the template's shape, scoped keys created
+through `POST /apikey/scoped`, everything deleted afterwards) verified the permission
+model recorded in `PROVISIONING.md`. Scoped keys select resources per product: an
+unselected DNS zone, Pull Zone or app returns 403. There are no separate record,
+hostname or certificate permissions. `DnsZone.Update` covers every record and setting in
+the selected zone, and `PullZone.Update` covers every hostname, certificate and setting
+of the selected Pull Zone. Hostname attachment and certificate issuance are confined to
+the selected Pull Zone, but a worker key on the public Pull Zone can also detach the
+management hostname there. Rows not exercised stay **UNVERIFIED**. Until the worker's
+hostnames use a Pull Zone without Terraform-owned hostnames, or that residual authority
+is accepted explicitly, use the reviewed, protected Terraform workflows instead of a
+runtime worker key. The worker implementation and Bunny Hole host acceptance belong to
+later, separately authorized work orders.
 
 ## Operations and cost
 
@@ -246,8 +252,10 @@ implementation and live checks belong to a later, separately authorized work ord
   cut over during a maintenance window, then revoke the old enrollment. Passkeys are
   management credentials, separate from connector device keys.
 - **Update:** choose a newer immutable ComVer image digest. Expect active requests and
-  connectors to drop when the single instance is replaced. Verify `/readyz` and
-  reconnect.
+  connectors to drop when the single instance is replaced: Bunny schedules the new pod
+  first, but its container started with the persistent volume only after the old pod
+  stopped (observed 15-20 s gap). The volume and its data survive updates and restarts.
+  Verify `/readyz` and reconnect.
 - **Rollback:** select the recorded prior digest. The persistent state schema is treated
   as part of the host's ComVer compatibility promise.
 - **Cost:** estimate continuously allocated Magic Container CPU and memory, CDN traffic
@@ -279,9 +287,11 @@ cleanup privately; never give the API key to an agent. Set `BUNNY_APP_ID` and
 gh secret set --env Bunny BUNNYNET_API_KEY
 ```
 
-Grant the dedicated image-update key `MagicContainers.Update` on the configured app. The
-pinned action reads that app by ID and patches its named container. The workflow never
-creates an app or deploys on an ordinary branch push.
+Grant the dedicated image-update key `MagicContainers.Read` and `MagicContainers.Update`
+on the configured app. The pinned action reads that app by ID and patches its named
+container. These permissions also allow changing the app's generated Pull Zones, so
+store this key as carefully as the Terraform apply key. The workflow never creates an
+app or deploys on an ordinary branch push.
 
 ## Safe agent-assisted setup prompt
 
