@@ -6,6 +6,7 @@ pub mod cli;
 pub mod config;
 pub mod discovery;
 pub mod identity;
+pub mod owner;
 pub mod store;
 pub mod transport;
 

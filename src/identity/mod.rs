@@ -129,17 +129,16 @@ impl fmt::Debug for HostIdentity {
     }
 }
 
-/// Proof that the A03 owner module authenticated the dashboard owner for this
-/// request. Only crate code can create it; it carries no bearer authority.
-#[derive(Debug)]
-pub struct VerifiedOwner(());
+const FINGERPRINT_TAG: &[u8] = b"bunny-hole/host-fingerprint/v1";
 
-impl VerifiedOwner {
-    /// Called only by the owner-authentication module after verifying a fresh proof.
-    #[allow(dead_code)]
-    pub(crate) fn after_owner_verification() -> Self {
-        Self(())
-    }
+/// Full-length host key fingerprint for first-use trust confirmation (C02 shows it
+/// with the management origin): `sha256:` followed by 64 lowercase hex digits of
+/// SHA-256 over a purpose tag and the key.
+pub fn host_fingerprint(host: &PublicKey) -> String {
+    let mut message = Vec::with_capacity(FINGERPRINT_TAG.len() + 34);
+    push_bytes(&mut message, FINGERPRINT_TAG);
+    message.extend_from_slice(host.as_bytes());
+    format!("sha256:{}", hex(&Sha256::digest(&message)))
 }
 
 /// A 64-bit verification phrase, `xxxx-xxxx-xxxx-xxxx` in lowercase hex.

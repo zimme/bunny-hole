@@ -15,7 +15,7 @@ pub use enrollment::{
 use std::fmt;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::Duration;
 
@@ -40,6 +40,8 @@ pub enum StoreError {
     /// The database schema is newer than this build.
     UnsupportedSchema,
     ForeignKeysUnavailable,
+    /// The database file is readable or writable by other users.
+    InsecurePermissions,
     /// A schema constraint rejected a write.
     Constraint,
     /// Any other SQLite failure. Messages are dropped: they may quote values.
@@ -54,6 +56,7 @@ impl fmt::Display for StoreError {
             Self::IdentityMismatch => f.write_str("database belongs to another host identity"),
             Self::UnsupportedSchema => f.write_str("database schema is newer than this build"),
             Self::ForeignKeysUnavailable => f.write_str("foreign key enforcement unavailable"),
+            Self::InsecurePermissions => f.write_str("database must not be accessible to others"),
             Self::Constraint => f.write_str("database constraint violated"),
             Self::Database => f.write_str("database operation failed"),
             Self::Io(kind) => write!(f, "database I/O failed: {kind}"),
@@ -85,7 +88,7 @@ pub struct Store {
 pub struct Tx<'a>(rusqlite::Transaction<'a>);
 
 impl Tx<'_> {
-    pub fn connection(&self) -> &Connection {
+    pub(crate) fn connection(&self) -> &Connection {
         &self.0
     }
 }
@@ -94,20 +97,30 @@ impl Store {
     /// Open or create the database bound to `host`.
     pub fn open(path: &Path, host: &PublicKey, busy: Duration) -> Result<Self, StoreError> {
         // Pre-create privately; SQLite gives journal files the database's mode.
-        OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(path)
             .map_err(|e| StoreError::Io(e.kind()))?;
+        let mode = file
+            .metadata()
+            .map_err(|e| StoreError::Io(e.kind()))?
+            .mode();
+        if mode & 0o007 != 0 {
+            return Err(StoreError::InsecurePermissions);
+        }
+        drop(file);
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(busy.min(MAX_BUSY_TIMEOUT))?;
         conn.execute_batch(
-            "PRAGMA foreign_keys = ON; PRAGMA locking_mode = EXCLUSIVE; PRAGMA synchronous = FULL;",
+            "PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON;
+             PRAGMA locking_mode = EXCLUSIVE; PRAGMA synchronous = FULL;",
         )?;
         let enforced: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
         if enforced != 1 {
@@ -180,6 +193,8 @@ pub enum BootstrapError {
     Identity(IdentityError),
     /// A database exists but its signing identity does not. Never regenerated.
     MissingIdentityBesideDatabase,
+    /// The state directory is a symlink, not a directory, or writable by others.
+    InsecureStateDir,
     Store(StoreError),
     Io(ErrorKind),
 }
@@ -190,6 +205,9 @@ impl fmt::Display for BootstrapError {
             Self::Identity(e) => e.fmt(f),
             Self::MissingIdentityBesideDatabase => {
                 f.write_str("host identity is missing beside an existing database")
+            }
+            Self::InsecureStateDir => {
+                f.write_str("state directory must be a directory not writable by others")
             }
             Self::Store(e) => e.fmt(f),
             Self::Io(kind) => write!(f, "state directory I/O failed: {kind}"),
@@ -218,6 +236,10 @@ pub fn open_host_state(
         .mode(0o700)
         .create(state_dir)
         .map_err(|e| BootstrapError::Io(e.kind()))?;
+    let dir = std::fs::symlink_metadata(state_dir).map_err(|e| BootstrapError::Io(e.kind()))?;
+    if !dir.file_type().is_dir() || dir.mode() & 0o022 != 0 {
+        return Err(BootstrapError::InsecureStateDir);
+    }
     let database = state_dir.join(DATABASE_FILE);
     let database_exists = match std::fs::symlink_metadata(&database) {
         Ok(_) => true,

@@ -3,6 +3,10 @@
 //! synced to a private temporary file, then hard-linked into place, which fails if
 //! any key already exists. A reader therefore never sees a partial key, and two
 //! concurrent first starts agree on one key. An existing key is never replaced.
+//! Once a key is loaded, temporary files abandoned by an interrupted creation are
+//! removed. The key is opened without following symlinks and checked through the
+//! opened descriptor: a regular file, mode 0600 or stricter, owned by this process's
+//! effective user.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -28,6 +32,8 @@ pub enum IdentityError {
     Permissions,
     /// The key path is a symlink, directory or other non-regular file.
     NotRegularFile,
+    /// The key file is owned by another user, or the effective user is unknown.
+    WrongOwner,
     EntropyUnavailable,
     Io(ErrorKind),
 }
@@ -39,6 +45,7 @@ impl fmt::Display for IdentityError {
             Self::Corrupt => f.write_str("host identity is corrupt"),
             Self::Permissions => f.write_str("host identity must have mode 0600"),
             Self::NotRegularFile => f.write_str("host identity is not a regular file"),
+            Self::WrongOwner => f.write_str("host identity is owned by another user"),
             Self::EntropyUnavailable => f.write_str("no randomness for host identity"),
             Self::Io(kind) => write!(f, "host identity I/O failed: {kind}"),
         }
@@ -64,6 +71,10 @@ pub fn load_or_create(
     match load(&path) {
         Err(IdentityError::Io(ErrorKind::NotFound)) if may_create => {}
         Err(IdentityError::Io(ErrorKind::NotFound)) => return Err(IdentityError::Missing),
+        Ok(identity) => {
+            remove_abandoned(dir)?;
+            return Ok(identity);
+        }
         other => return other,
     }
     let mut seed = Zeroizing::new([0u8; 32]);
@@ -74,18 +85,57 @@ pub fn load_or_create(
     entropy
         .fill(&mut suffix)
         .map_err(|_| IdentityError::EntropyUnavailable)?;
-    let temporary = dir.join(format!(".{KEY_FILE}.{}.tmp", hex(&suffix)));
+    let temporary = dir.join(format!(
+        "{TEMPORARY_PREFIX}{}{TEMPORARY_SUFFIX}",
+        hex(&suffix)
+    ));
     let written = write_private(&temporary, &seed);
     let linked = written.and_then(|()| match fs::hard_link(&temporary, &path) {
         // Another starter won the race; its complete key is loaded below.
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        // A winner already linked its key and removed our abandoned-looking file.
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         other => other,
     });
-    let removed = fs::remove_file(&temporary);
+    let removed = match fs::remove_file(&temporary) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
     linked?;
     removed?;
     File::open(dir)?.sync_all()?;
-    load(&path)
+    let identity = load(&path)?;
+    remove_abandoned(dir)?;
+    Ok(identity)
+}
+
+const TEMPORARY_PREFIX: &str = ".host.key.";
+const TEMPORARY_SUFFIX: &str = ".tmp";
+
+/// Remove temporary key files. Called only after a key exists, so a concurrent
+/// creator whose file disappears finds the linked key instead.
+fn remove_abandoned(dir: &Path) -> Result<(), IdentityError> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with(TEMPORARY_PREFIX)
+            && name.ends_with(TEMPORARY_SUFFIX)
+            && entry.file_type()?.is_file()
+        {
+            match fs::remove_file(entry.path()) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Effective user ID, read without unsafe code: Linux gives `/proc/self` the
+/// process's effective owner.
+pub(crate) fn effective_uid() -> Option<u32> {
+    fs::metadata("/proc/self").ok().map(|m| m.uid())
 }
 
 fn write_private(path: &Path, seed: &[u8; 32]) -> std::io::Result<()> {
@@ -102,16 +152,29 @@ fn write_private(path: &Path, seed: &[u8; 32]) -> std::io::Result<()> {
 }
 
 fn load(path: &Path) -> Result<HostIdentity, IdentityError> {
-    let meta = fs::symlink_metadata(path)?;
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(IdentityError::NotRegularFile);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let meta = file.metadata()?;
     if !meta.file_type().is_file() {
         return Err(IdentityError::NotRegularFile);
     }
     if meta.mode() & 0o077 != 0 {
         return Err(IdentityError::Permissions);
     }
+    if effective_uid() != Some(meta.uid()) {
+        return Err(IdentityError::WrongOwner);
+    }
     // One spare byte detects an over-long file without reading it whole.
     let mut contents = Zeroizing::new([0u8; LEN + 1]);
-    let mut file = File::open(path)?;
     let mut filled = 0;
     while filled < contents.len() {
         match file.read(&mut contents[filled..])? {

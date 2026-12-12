@@ -197,18 +197,20 @@ the Deno runtime in Rust sources. Always pass `--locked`.
 enabled features, purpose, reviewer) with each direct dependency. Default features are
 disabled unless listed.
 
-| Crate           | Version | License           | Features  | Purpose                                    | Reviewer        |
-| --------------- | ------- | ----------------- | --------- | ------------------------------------------ | --------------- |
-| `rusqlite`      | 0.44.0  | MIT               | `bundled` | SQLite policy store, bundled SQLite 3.55.0 | A02, needs peer |
-| `ed25519-dalek` | 3.0.0   | BSD-3-Clause      | `zeroize` | Host and device Ed25519 signatures         | A02, needs peer |
-| `getrandom`     | 0.4.4   | MIT OR Apache-2.0 | none      | OS randomness for keys and enrollment IDs  | A02, needs peer |
-| `sha2`          | 0.11.3  | MIT OR Apache-2.0 | none      | Verification phrase digest                 | A02, needs peer |
-| `zeroize`       | 1.9.2   | Apache-2.0 OR MIT | none      | Wipe key file buffers and seeds            | A02, needs peer |
+| Crate                    | Version | License           | Features  | Purpose                                                        | Reviewer        |
+| ------------------------ | ------- | ----------------- | --------- | -------------------------------------------------------------- | --------------- |
+| `rusqlite`               | 0.44.0  | MIT               | `bundled` | SQLite policy store, bundled SQLite 3.55.0                     | A02, needs peer |
+| `ed25519-dalek`          | 3.0.0   | BSD-3-Clause      | `zeroize` | Host and device Ed25519 signatures                             | A02, needs peer |
+| `libc`                   | 0.2.191 | MIT OR Apache-2.0 | none      | `O_NOFOLLOW`, `O_NONBLOCK`, `ELOOP` constants only (no unsafe) | A02, needs peer |
+| `curve25519-dalek` (dev) | 5.1.0   | BSD-3-Clause      | none      | Test-only small-order-R signature vector                       | A02, needs peer |
+| `getrandom`              | 0.4.4   | MIT OR Apache-2.0 | none      | OS randomness for keys and enrollment IDs                      | A02, needs peer |
+| `sha2`                   | 0.11.3  | MIT OR Apache-2.0 | none      | Verification phrase digest                                     | A02, needs peer |
+| `zeroize`                | 1.9.2   | Apache-2.0 OR MIT | none      | Wipe key file buffers and seeds                                | A02, needs peer |
 
-Transitive crates (`Cargo.lock`): `curve25519-dalek`, `subtle` (BSD-3-Clause);
-`libsqlite3-sys` (MIT, compiles the bundled SQLite C source with `cc`); `ed25519`,
-`signature`, `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`,
-`cpufeatures`, `libc`, `cfg-if`, `bitflags`, `smallvec`, `fallible-iterator`,
+Transitive crates (`Cargo.lock`): `curve25519-dalek` (also direct in tests), `subtle`
+(BSD-3-Clause); `libsqlite3-sys` (MIT, compiles the bundled SQLite C source with `cc`);
+`ed25519`, `signature`, `digest`, `block-buffer`, `crypto-common`, `hybrid-array`,
+`typenum`, `cpufeatures`, `cfg-if`, `bitflags`, `smallvec`, `fallible-iterator`,
 `fallible-streaming-iterator`, and the build-only `rustc_version`, `semver`, `cc`,
 `find-msvc-tools`, `shlex`, `pkg-config` and `vcpkg` (all MIT and/or Apache-2.0). No
 TLS, DNS or serialization framework is used yet: the descriptor and signed requests use

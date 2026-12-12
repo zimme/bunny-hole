@@ -2,7 +2,7 @@
 //! Synthetic keys, a fake clock, deterministic entropy and temporary directories only.
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -13,13 +13,16 @@ use bunny_hole::identity::descriptor::{
 use bunny_hole::identity::{
     EnrollmentId, Entropy, EntropyUnavailable, IdentityError, KEY_FILE, KeyError, PublicKey,
     REQUEST_LIFETIME, RequestError, VerifiedEnrollmentRequest, VerifiedStatusQuery,
-    enrollment_request_message, load_or_create, status_request_message, verification_phrase,
+    enrollment_request_message, host_fingerprint, load_or_create, status_request_message,
+    verification_phrase,
 };
 use bunny_hole::store::{
     BootstrapError, DATABASE_FILE, EnrollmentError, EnrollmentStatus, HostState, MAX_PENDING,
     PENDING_LIFETIME, Store, StoreError, open_host_state,
 };
+use curve25519_dalek::scalar::Scalar;
 use ed25519_dalek::{Signer, SigningKey};
+use sha2::{Digest, Sha512};
 
 const NOW: u64 = 1_800_000_000;
 const BUSY: Duration = Duration::from_millis(100);
@@ -120,17 +123,6 @@ fn status_query(
         &key.sign(&message).to_bytes(),
         now,
     )
-}
-
-fn set_status(store: &mut Store, id: &EnrollmentId, status: &str) -> Result<usize, StoreError> {
-    store.transaction(|tx| {
-        tx.connection()
-            .execute(
-                "UPDATE enrollments SET status = ?1, expires_at = NULL WHERE id = ?2",
-                rusqlite::params![status, id.as_bytes().as_slice()],
-            )
-            .map_err(StoreError::from)
-    })
 }
 
 fn mode(path: &Path) -> u32 {
@@ -245,6 +237,89 @@ fn interrupted_or_exposed_identity_is_never_regenerated() {
     assert!(load_or_create(abandoned.path(), &mut Seeded(7), true).is_ok());
 }
 
+fn temporary_files(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect()
+}
+
+#[test]
+fn abandoned_temporary_key_files_are_removed_on_startup() {
+    // Interrupted before linking: the next start creates a key and cleans up.
+    let dir = TempDir::new("cleanup-create");
+    fs::write(
+        dir.path().join(".host.key.00000000000000aa.tmp"),
+        b"BHK1partial",
+    )
+    .unwrap();
+    load_or_create(dir.path(), &mut Seeded(1), true).unwrap();
+    assert!(temporary_files(dir.path()).is_empty());
+    // Left beside an existing key: loading cleans up and keeps the key.
+    let key = fs::read(dir.path().join(KEY_FILE)).unwrap();
+    fs::write(
+        dir.path().join(".host.key.00000000000000bb.tmp"),
+        b"BHK1partial",
+    )
+    .unwrap();
+    fs::write(dir.path().join("unrelated.tmp"), b"keep").unwrap();
+    load_or_create(dir.path(), &mut Seeded(2), false).unwrap();
+    assert_eq!(temporary_files(dir.path()), ["unrelated.tmp"]);
+    assert_eq!(fs::read(dir.path().join(KEY_FILE)).unwrap(), key);
+}
+
+#[test]
+fn key_file_owned_by_another_user_is_rejected() {
+    let dir = TempDir::new("owner");
+    load_or_create(dir.path(), &mut Seeded(1), true).unwrap();
+    let key = dir.path().join(KEY_FILE);
+    let me = fs::metadata("/proc/self").unwrap().uid();
+    // Only a privileged test run can give a file away; CI runs as root.
+    if std::os::unix::fs::chown(&key, Some(me.wrapping_add(1)), None).is_err() {
+        eprintln!("skipped: cannot change file ownership without privilege");
+        return;
+    }
+    assert_eq!(
+        load_or_create(dir.path(), &mut Seeded(2), false).unwrap_err(),
+        IdentityError::WrongOwner
+    );
+}
+
+#[test]
+fn insecure_state_directory_or_database_stops_startup() {
+    let dir = TempDir::new("insecure-dir");
+    let state_dir = dir.path().join("state");
+    fs::create_dir(&state_dir).unwrap();
+    for mode in [0o770, 0o702, 0o777] {
+        fs::set_permissions(&state_dir, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            open_host_state(&state_dir, &mut Seeded(1), BUSY).unwrap_err(),
+            BootstrapError::InsecureStateDir
+        );
+    }
+    assert!(!state_dir.join(KEY_FILE).exists());
+    fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let linked = dir.path().join("linked");
+    symlink(&state_dir, &linked).unwrap();
+    assert_eq!(
+        open_host_state(&linked, &mut Seeded(1), BUSY).unwrap_err(),
+        BootstrapError::InsecureStateDir
+    );
+
+    drop(start(&state_dir, 1));
+    let database = state_dir.join(DATABASE_FILE);
+    for mode in [0o604, 0o644, 0o606] {
+        fs::set_permissions(&database, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            open_host_state(&state_dir, &mut Seeded(2), BUSY).unwrap_err(),
+            BootstrapError::Store(StoreError::InsecurePermissions)
+        );
+    }
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    drop(start(&state_dir, 3));
+}
+
 #[test]
 fn concurrent_initial_creation_agrees_on_one_identity() {
     let dir = TempDir::new("concurrent-key");
@@ -309,116 +384,6 @@ fn second_writer_waits_a_bounded_time_then_fails() {
         StoreError::Busy
     );
     assert!(began.elapsed() < Duration::from_secs(5));
-}
-
-#[test]
-fn schema_enforces_foreign_keys_and_refuses_newer_versions() {
-    let dir = TempDir::new("schema");
-    let mut state = start(dir.path(), 1);
-    let enforced: i64 = state
-        .store
-        .transaction(|tx| {
-            tx.connection()
-                .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
-                .map_err(StoreError::from)
-        })
-        .unwrap();
-    assert_eq!(enforced, 1);
-    state
-        .store
-        .transaction(|tx| {
-            tx.connection()
-                .pragma_update(None, "user_version", 99)
-                .map_err(StoreError::from)
-        })
-        .unwrap();
-    drop(state);
-    assert_eq!(
-        open_host_state(dir.path(), &mut Seeded(2), BUSY).unwrap_err(),
-        BootstrapError::Store(StoreError::UnsupportedSchema)
-    );
-}
-
-#[test]
-fn interrupted_transactions_leave_no_partial_write() {
-    let dir = TempDir::new("rollback");
-    let mut state = start(dir.path(), 1);
-    let host = state.identity.public_key();
-    let request = enroll_request(&host, 1, "laptop", NOW, NOW).unwrap();
-    let count = |store: &mut Store| -> i64 {
-        store
-            .transaction(|tx| {
-                tx.connection()
-                    .query_row("SELECT count(*) FROM enrollments", [], |r| r.get(0))
-                    .map_err(StoreError::from)
-            })
-            .unwrap()
-    };
-
-    let failed: Result<(), StoreError> = state.store.transaction(|tx| {
-        tx.connection()
-            .execute(
-                "INSERT INTO enrollments VALUES (zeroblob(16), zeroblob(32), 'x', 'pending', 1, 2)",
-                [],
-            )
-            .map_err(StoreError::from)?;
-        Err(StoreError::Database)
-    });
-    assert_eq!(failed, Err(StoreError::Database));
-    assert_eq!(count(&mut state.store), 0);
-
-    let store = &mut state.store;
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _: Result<(), StoreError> = store.transaction(|tx| {
-            tx.connection()
-                .execute(
-                    "INSERT INTO enrollments VALUES (zeroblob(16), zeroblob(32), 'x', 'pending', 1, 2)",
-                    [],
-                )
-                .unwrap();
-            panic!("interrupted");
-        });
-    }));
-    assert!(panicked.is_err());
-    assert_eq!(count(&mut state.store), 0);
-
-    // Committed work survives a restart.
-    state
-        .store
-        .request_enrollment(&request, NOW, &mut Seeded(1))
-        .unwrap();
-    drop(state);
-    let mut state = start(dir.path(), 2);
-    assert_eq!(count(&mut state.store), 1);
-}
-
-#[test]
-fn schema_rejects_invalid_direct_transitions() {
-    let dir = TempDir::new("transitions");
-    let mut state = start(dir.path(), 1);
-    let host = state.identity.public_key();
-    let request = enroll_request(&host, 1, "laptop", NOW, NOW).unwrap();
-    let view = state
-        .store
-        .request_enrollment(&request, NOW, &mut Seeded(1))
-        .unwrap();
-    let other = device(2).1;
-    let change_key: Result<usize, StoreError> = state.store.transaction(|tx| {
-        tx.connection()
-            .execute(
-                "UPDATE enrollments SET public_key = ?1",
-                [other.as_bytes().as_slice()],
-            )
-            .map_err(StoreError::from)
-    });
-    assert_eq!(change_key, Err(StoreError::Constraint));
-    assert_eq!(set_status(&mut state.store, &view.id, "revoked"), Ok(1));
-    for status in ["active", "pending"] {
-        assert_eq!(
-            set_status(&mut state.store, &view.id, status),
-            Err(StoreError::Constraint)
-        );
-    }
 }
 
 // ---------------------------------------------------------------- descriptor
@@ -772,42 +737,6 @@ fn replayed_request_is_idempotent_and_bounded_in_time() {
 }
 
 #[test]
-fn duplicate_request_cannot_update_key_or_reactivate_revoked_device() {
-    let dir = TempDir::new("duplicate");
-    let mut state = start(dir.path(), 1);
-    let host = state.identity.public_key();
-    let request = enroll_request(&host, 1, "laptop", NOW, NOW).unwrap();
-    let view = state
-        .store
-        .request_enrollment(&request, NOW, &mut Seeded(1))
-        .unwrap();
-
-    // Owner approval is A03's; simulate its durable effect.
-    assert_eq!(set_status(&mut state.store, &view.id, "active"), Ok(1));
-    assert_eq!(
-        state
-            .store
-            .request_enrollment(&request, NOW + 1, &mut Seeded(2)),
-        Err(EnrollmentError::AlreadyActive)
-    );
-    assert_eq!(set_status(&mut state.store, &view.id, "revoked"), Ok(1));
-    for (label, at) in [("laptop", NOW + 2), ("laptop", NOW + PENDING_LIFETIME * 4)] {
-        let again = enroll_request(&host, 1, label, at, at).unwrap();
-        assert_eq!(
-            state.store.request_enrollment(&again, at, &mut Seeded(3)),
-            Err(EnrollmentError::Revoked)
-        );
-    }
-    let query = status_query(&host, 1, view.id, NOW + 3).unwrap();
-    let after = state
-        .store
-        .device_enrollment_status(&query, NOW + 3)
-        .unwrap();
-    assert_eq!(after.status, EnrollmentStatus::Revoked);
-    assert_eq!(after.device, device(1).1);
-}
-
-#[test]
 fn malformed_keys_and_requests_are_rejected() {
     let dir = TempDir::new("malformed");
     let state = start(dir.path(), 1);
@@ -936,15 +865,11 @@ fn admission_is_bounded_under_saturation() {
         state.store.request_enrollment(&replay, NOW + 1, &mut ids),
         Ok(first.unwrap())
     );
-    let pending: i64 = state
-        .store
-        .transaction(|tx| {
-            tx.connection()
-                .query_row("SELECT count(*) FROM enrollments", [], |r| r.get(0))
-                .map_err(StoreError::from)
-        })
-        .unwrap();
-    assert_eq!(pending, i64::from(MAX_PENDING));
+    let again = enroll_request(&host, 201, "device", NOW, NOW).unwrap();
+    assert_eq!(
+        state.store.request_enrollment(&again, NOW + 2, &mut ids),
+        Err(EnrollmentError::Saturated)
+    );
     // Admission resumes once the pending set expires.
     let later = NOW + PENDING_LIFETIME;
     let overflow = enroll_request(&host, 200, "device", later, later).unwrap();
@@ -1053,4 +978,129 @@ fn debug_and_errors_never_reveal_key_material() {
     for text in errors {
         assert!(!text.contains(&seed_hex) && !text.is_empty());
     }
+}
+
+// ---------------------------------------------------------------- signatures
+
+/// RFC 8032 secret scalar for a seed (clamped low half of SHA-512).
+fn secret_scalar(seed: &[u8; 32]) -> Scalar {
+    let digest = Sha512::digest(seed);
+    let mut a = [0u8; 32];
+    a.copy_from_slice(&digest[..32]);
+    a[0] &= 248;
+    a[31] &= 127;
+    a[31] |= 64;
+    Scalar::from_bytes_mod_order(a)
+}
+
+/// A signature whose R is the identity point (small order). Cofactorless
+/// non-strict verification accepts it; strict verification must not.
+fn small_order_r_signature(seed: &[u8; 32], public: &PublicKey, message: &[u8]) -> [u8; 64] {
+    let mut r = [0u8; 32];
+    r[0] = 1;
+    let mut hasher = Sha512::new();
+    hasher.update(r);
+    hasher.update(public.as_bytes());
+    hasher.update(message);
+    let mut wide = [0u8; 64];
+    wide.copy_from_slice(&hasher.finalize());
+    let s = Scalar::from_bytes_mod_order_wide(&wide) * secret_scalar(seed);
+    let mut signature = [0u8; 64];
+    signature[..32].copy_from_slice(&r);
+    signature[32..].copy_from_slice(&s.to_bytes());
+    signature
+}
+
+#[test]
+fn small_order_r_signature_is_rejected() {
+    let dir = TempDir::new("small-order");
+    let state = start(dir.path(), 1);
+    let host = state.identity.public_key();
+    let seed = [4u8; 32];
+    let public =
+        PublicKey::from_slice(SigningKey::from_bytes(&seed).verifying_key().as_bytes()).unwrap();
+    let message = enrollment_request_message(&host, &public, "laptop", NOW);
+    let forged = small_order_r_signature(&seed, &public, &message);
+    // The vector is a valid cofactorless signature, so only strictness rejects it.
+    let lenient = ed25519_dalek::VerifyingKey::from_bytes(public.as_bytes()).unwrap();
+    assert!(
+        ed25519_dalek::Verifier::verify(
+            &lenient,
+            &message,
+            &ed25519_dalek::Signature::from_bytes(&forged)
+        )
+        .is_ok()
+    );
+    assert!(!public.verify(&message, &forged));
+    assert_eq!(
+        VerifiedEnrollmentRequest::verify(&host, public.as_bytes(), "laptop", NOW, &forged, NOW),
+        Err(RequestError::BadSignature)
+    );
+}
+
+#[test]
+fn malleated_signature_with_non_canonical_s_is_rejected() {
+    let dir = TempDir::new("malleable");
+    let state = start(dir.path(), 1);
+    let host = state.identity.public_key();
+    let (key, public) = device(5);
+    let message = enrollment_request_message(&host, &public, "laptop", NOW);
+    let signature = key.sign(&message).to_bytes();
+    assert!(public.verify(&message, &signature));
+    // S + L verifies the same equation but is not the canonical encoding.
+    const L: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+    ];
+    let mut malleated = signature;
+    let mut carry = 0u16;
+    for i in 0..32 {
+        let sum = u16::from(malleated[32 + i]) + u16::from(L[i]) + carry;
+        malleated[32 + i] = sum as u8;
+        carry = sum >> 8;
+    }
+    assert_eq!(carry, 0);
+    assert_ne!(malleated, signature);
+    assert!(!public.verify(&message, &malleated));
+    assert_eq!(
+        VerifiedEnrollmentRequest::verify(&host, public.as_bytes(), "laptop", NOW, &malleated, NOW),
+        Err(RequestError::BadSignature)
+    );
+}
+
+#[test]
+fn status_query_verified_for_another_host_is_rejected() {
+    let dir = TempDir::new("cross-host");
+    let mut state = start(dir.path(), 1);
+    let host = state.identity.public_key();
+    let request = enroll_request(&host, 1, "laptop", NOW, NOW).unwrap();
+    let view = state
+        .store
+        .request_enrollment(&request, NOW, &mut Seeded(1))
+        .unwrap();
+    // Same device, same enrollment ID, but proven to another host.
+    let (other_host, _) = fixture_descriptor(8, ORIGIN);
+    let foreign = status_query(&other_host, 1, view.id, NOW).unwrap();
+    assert_eq!(
+        state.store.device_enrollment_status(&foreign, NOW),
+        Err(EnrollmentError::WrongHost)
+    );
+    let own = status_query(&host, 1, view.id, NOW).unwrap();
+    assert_eq!(state.store.device_enrollment_status(&own, NOW), Ok(view));
+}
+
+#[test]
+fn host_fingerprint_is_full_length_and_key_specific() {
+    let (seven, _) = fixture_descriptor(7, ORIGIN);
+    let (eight, _) = fixture_descriptor(8, ORIGIN);
+    let fingerprint = host_fingerprint(&seven);
+    let digits = fingerprint.strip_prefix("sha256:").unwrap();
+    assert_eq!(digits.len(), 64);
+    assert!(
+        digits
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    assert_eq!(host_fingerprint(&seven), fingerprint);
+    assert_ne!(host_fingerprint(&eight), fingerprint);
 }

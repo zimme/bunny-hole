@@ -21,6 +21,12 @@
 //! produced by [`crate::discovery`]. The decoder rejects trailing bytes, unknown
 //! versions or transports, duplicate endpoints and non-canonical text, so each value
 //! has exactly one encoding.
+//!
+//! Freshness: a descriptor carries no issue time, serial or expiry. A captured
+//! descriptor stays valid for its host key indefinitely, so an attacker who can
+//! serve the origin may replay an older endpoint list. C02 pins the key and origin
+//! at first use; before endpoints change in production, A07 and C02 must add an
+//! issued-at time or monotonic serial and decide how clients reject rollback.
 
 use crate::discovery::Discovery;
 

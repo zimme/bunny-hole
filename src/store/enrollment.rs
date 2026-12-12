@@ -1,15 +1,28 @@
 //! Pending device enrollment. Admission is bounded, a key has at most one
 //! enrollment, and no route authority is ever issued here: an enrollment carries no
 //! grants until an authenticated owner approves it (A03/A04).
+//!
+//! Transitions: pending → active (owner approval before the deadline), pending or
+//! active → revoked (owner). Revocation is terminal and durable: the key is also
+//! written to the append-only `revoked_keys` table, which the schema checks on every
+//! insert. SQL cannot read a trusted clock, so the deadline check for approval lives
+//! in [`Store::approve_enrollment`]; the schema keeps `expires_at` immutable and only
+//! lets pending rows be deleted.
+//!
+//! Residual risk for A04/A07: the pending cap ([`MAX_PENDING`]) is global. Anyone
+//! holding fresh keys can fill it with signed requests and deny new enrollments for
+//! up to [`PENDING_LIFETIME`]. Add a per-source admission rate limit at the listener
+//! and an owner action that clears the pending queue.
 
 use std::fmt;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::identity::{
-    EnrollmentId, Entropy, PublicKey, VerificationPhrase, VerifiedEnrollmentRequest, VerifiedOwner,
+    EnrollmentId, Entropy, PublicKey, VerificationPhrase, VerifiedEnrollmentRequest,
     VerifiedStatusQuery, verification_phrase,
 };
+use crate::owner::VerifiedOwner;
 
 use super::{Store, StoreError};
 
@@ -52,6 +65,8 @@ pub enum EnrollmentError {
     NotFound,
     /// The request was verified for a different host.
     WrongHost,
+    /// The pending deadline passed; the device must request enrollment again.
+    Expired,
     IdCollision,
     EntropyUnavailable,
     Store(StoreError),
@@ -190,6 +205,57 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Owner approval: pending → active, only before the deadline. Grants are
+    /// separate (A04); an approved device starts with none.
+    pub fn approve_enrollment(
+        &mut self,
+        _owner: &VerifiedOwner,
+        id: &EnrollmentId,
+        now: u64,
+    ) -> Result<EnrollmentView, EnrollmentError> {
+        let host = self.host;
+        self.transaction(|tx| {
+            let conn = tx.connection();
+            let (device, row) = find(conn, id)?;
+            match (row.status.as_str(), row.expires_at) {
+                ("pending", Some(at)) if now < u64::try_from(at).unwrap_or(0) => {}
+                ("pending", _) => return Err(EnrollmentError::Expired),
+                ("active", _) => return Err(EnrollmentError::AlreadyActive),
+                _ => return Err(EnrollmentError::Revoked),
+            }
+            conn.execute(
+                "UPDATE enrollments SET status = 'active', expires_at = NULL
+                 WHERE id = ?1 AND status = 'pending'",
+                [id.as_bytes().as_slice()],
+            )?;
+            let (_, row) = find(conn, id)?;
+            view(&host, device, row, now)
+        })
+    }
+
+    /// Owner revocation: terminal. Revoking a revoked enrollment is a no-op.
+    pub fn revoke_enrollment(
+        &mut self,
+        _owner: &VerifiedOwner,
+        id: &EnrollmentId,
+        now: u64,
+    ) -> Result<EnrollmentView, EnrollmentError> {
+        let host = self.host;
+        self.transaction(|tx| {
+            let conn = tx.connection();
+            find(conn, id)?;
+            conn.execute(
+                "UPDATE enrollments SET status = 'revoked', expires_at = NULL
+                 WHERE id = ?1 AND status <> 'revoked'",
+                [id.as_bytes().as_slice()],
+            )?;
+            let (device, row) = find(conn, id)?;
+            view(&host, device, row, now)
+        })
+    }
+}
+
 fn find(conn: &Connection, id: &EnrollmentId) -> Result<(PublicKey, Row), EnrollmentError> {
     let found = conn
         .query_row(
@@ -252,73 +318,4 @@ fn sql_time(now: u64) -> Result<i64, EnrollmentError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::identity::{Clock, HostIdentity, enrollment_request_message};
-    use ed25519_dalek::{Signer, SigningKey};
-    use zeroize::Zeroizing;
-
-    struct Counter(u8);
-    impl Entropy for Counter {
-        fn fill(&mut self, buf: &mut [u8]) -> Result<(), crate::identity::EntropyUnavailable> {
-            self.0 += 1;
-            buf.fill(self.0);
-            Ok(())
-        }
-    }
-    struct At(u64);
-    impl Clock for At {
-        fn now(&self) -> u64 {
-            self.0
-        }
-    }
-
-    #[test]
-    fn owner_sees_any_enrollment_without_a_device_proof() {
-        let dir = std::env::temp_dir().join(format!("bh-owner-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let host = HostIdentity::from_seed(&Zeroizing::new([9; 32])).unwrap();
-        let mut store = Store::open(
-            &dir.join("db"),
-            &host.public_key(),
-            std::time::Duration::from_millis(50),
-        )
-        .unwrap();
-        let device = SigningKey::from_bytes(&[3; 32]);
-        let device_key = PublicKey::from_slice(device.verifying_key().as_bytes()).unwrap();
-        let clock = At(1_000);
-        let message =
-            enrollment_request_message(&host.public_key(), &device_key, "laptop", clock.now());
-        let request = VerifiedEnrollmentRequest::verify(
-            &host.public_key(),
-            device_key.as_bytes(),
-            "laptop",
-            clock.now(),
-            &device.sign(&message).to_bytes(),
-            clock.now(),
-        )
-        .unwrap();
-        let created = store
-            .request_enrollment(&request, clock.now(), &mut Counter(0))
-            .unwrap();
-        let owner = VerifiedOwner::after_owner_verification();
-        assert_eq!(
-            store.owner_enrollment_status(&owner, &created.id, clock.now()),
-            Ok(created.clone())
-        );
-        assert_eq!(
-            store
-                .owner_enrollment_status(&owner, &created.id, clock.now() + PENDING_LIFETIME)
-                .unwrap()
-                .status,
-            EnrollmentStatus::Expired
-        );
-        assert_eq!(
-            store.owner_enrollment_status(&owner, &EnrollmentId([0; 16]), clock.now()),
-            Err(EnrollmentError::NotFound)
-        );
-        drop(store);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-}
+mod tests;

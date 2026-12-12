@@ -84,7 +84,7 @@ cp src/identity/descriptor.rs "$work/src/identity/descriptor.rs"
 
 sed '/"revoked" => Err(EnrollmentError::Revoked),/d' \
   src/store/enrollment.rs > "$work/src/store/enrollment.rs"
-require_failed_test duplicate_request_cannot_update_key_or_reactivate_revoked_device --test enrollment
+require_failed_test store::enrollment::tests::duplicate_request_cannot_update_key_or_reactivate_revoked_device --lib
 cp src/store/enrollment.rs "$work/src/store/enrollment.rs"
 
 sed 's/if pending >= MAX_PENDING {/if false {/' \
@@ -97,10 +97,33 @@ sed 's/if device != query.device {/if false {/' \
 require_failed_test status_is_visible_only_to_the_requesting_key --test enrollment
 cp src/store/enrollment.rs "$work/src/store/enrollment.rs"
 
+# Strict Ed25519 verification rejects small-order R that cofactorless verify accepts.
+sed 's/key.verify_strict(message, &Signature::from_bytes(signature))/ed25519_dalek::Verifier::verify(\&key, message, \&Signature::from_bytes(signature))/' \
+  src/identity/mod.rs > "$work/src/identity/mod.rs"
+require_failed_test small_order_r_signature_is_rejected --test enrollment
+cp src/identity/mod.rs "$work/src/identity/mod.rs"
+
+# Signed requests are accepted only inside their issue window.
+sed 's/return Err(RequestError::Stale);/return Ok(());/' \
+  src/identity/mod.rs > "$work/src/identity/mod.rs"
+require_failed_test replayed_request_is_idempotent_and_bounded_in_time --test enrollment
+cp src/identity/mod.rs "$work/src/identity/mod.rs"
+
+# A status proof for another host must not read this host's enrollment.
+sed 's/if query.host != self.host {/if false {/' \
+  src/store/enrollment.rs > "$work/src/store/enrollment.rs"
+require_failed_test status_query_verified_for_another_host_is_rejected --test enrollment
+cp src/store/enrollment.rs "$work/src/store/enrollment.rs"
+
+# An existing database forbids creating a new identity.
+sed 's/!database_exists)/true)/' src/store/mod.rs > "$work/src/store/mod.rs"
+require_failed_test missing_identity_beside_existing_database_stops_startup --test enrollment
+cp src/store/mod.rs "$work/src/store/mod.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 11 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 11), ran $rejected" >&2
+[ "$rejected" -ge 15 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 15), ran $rejected" >&2
   exit 1
 }
 
