@@ -29,9 +29,13 @@ zeroize = { version = "1.9.2", default-features = false }
 libc = { version = "0.2.191", default-features = false }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
-tokio = { version = "1.54.2", default-features = false, features = ["rt", "time", "sync", "net"] }
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "time", "sync", "net", "macros"] }
 # A03: ES256 passkey assertion verification (pure Rust, no OpenSSL).
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+yamux = { version = "0.14.1", default-features = false }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink", "io"] }
 
 [dev-dependencies]
 # Builds the small-order-R signature vector that strict verification must reject.
