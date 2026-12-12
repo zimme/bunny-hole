@@ -7,7 +7,9 @@ pub mod config;
 pub mod discovery;
 pub mod identity;
 pub mod owner;
+pub mod quic;
 pub mod store;
+pub mod stream;
 pub mod transport;
 
 use std::net::SocketAddr;
