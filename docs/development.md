@@ -193,9 +193,27 @@ target directory, requires `--locked` to reject a missing `Cargo.lock`, rejects 
 path, patch and wildcard dependencies and build scripts, and rejects any reference to
 the Deno runtime in Rust sources. Always pass `--locked`.
 
-**Dependency and license inventory.** Direct dependencies: none. `Cargo.lock` holds only
-the project crate (MIT). Add an entry here (crate, version, license, purpose, reviewer)
-with each dependency; A02 adds cryptography and SQLite and owns that review.
+**Dependency and license inventory.** Add an entry here (crate, version, license,
+enabled features, purpose, reviewer) with each direct dependency. Default features are
+disabled unless listed.
+
+| Crate           | Version | License           | Features  | Purpose                                    | Reviewer        |
+| --------------- | ------- | ----------------- | --------- | ------------------------------------------ | --------------- |
+| `rusqlite`      | 0.44.0  | MIT               | `bundled` | SQLite policy store, bundled SQLite 3.55.0 | A02, needs peer |
+| `ed25519-dalek` | 3.0.0   | BSD-3-Clause      | `zeroize` | Host and device Ed25519 signatures         | A02, needs peer |
+| `getrandom`     | 0.4.4   | MIT OR Apache-2.0 | none      | OS randomness for keys and enrollment IDs  | A02, needs peer |
+| `sha2`          | 0.11.3  | MIT OR Apache-2.0 | none      | Verification phrase digest                 | A02, needs peer |
+| `zeroize`       | 1.9.2   | Apache-2.0 OR MIT | none      | Wipe key file buffers and seeds            | A02, needs peer |
+
+Transitive crates (`Cargo.lock`): `curve25519-dalek`, `subtle` (BSD-3-Clause);
+`libsqlite3-sys` (MIT, compiles the bundled SQLite C source with `cc`); `ed25519`,
+`signature`, `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`,
+`cpufeatures`, `libc`, `cfg-if`, `bitflags`, `smallvec`, `fallible-iterator`,
+`fallible-streaming-iterator`, and the build-only `rustc_version`, `semver`, `cc`,
+`find-msvc-tools`, `shlex`, `pkg-config` and `vcpkg` (all MIT and/or Apache-2.0). No
+TLS, DNS or serialization framework is used yet: the descriptor and signed requests use
+the hand-written canonical encoding in `src/identity/`, and socket/TLS serving of the
+descriptor arrives with A07 together with its TLS dependency review.
 
 ### Rust CI and supply-chain gates
 

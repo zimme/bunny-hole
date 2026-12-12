@@ -21,3 +21,8 @@ path = "src/bin/bunny-hole-host.rs"
 # inventory in docs/development.md. Git, path and wildcard requirements are
 # rejected by scripts/check-delivery.sh.
 [dependencies]
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
+getrandom = { version = "0.4.4", default-features = false }
+sha2 = { version = "0.11.3", default-features = false }
+zeroize = { version = "1.9.2", default-features = false }
