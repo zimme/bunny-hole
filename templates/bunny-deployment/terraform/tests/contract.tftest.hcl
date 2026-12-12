@@ -98,7 +98,11 @@ run "zero_volume_is_rejected" {
 }
 
 run "worker_zone_may_not_overlap_terraform_zone" {
-  command         = plan
+  command = plan
+  plan_options {
+    target = [bunnynet_compute_container_app.host]
+  }
+
   expect_failures = [var.worker_dns_zone_domain]
   variables {
     dns_zone_domain        = "hole.example"
@@ -107,32 +111,40 @@ run "worker_zone_may_not_overlap_terraform_zone" {
 }
 
 run "worker_scope_with_all_resources_is_rejected" {
-  command         = plan
-  expect_failures = [var.worker_key_scopes]
+  command = plan
+  # Not targeted: an untargeted plan evaluates every variable validation. The
+  # sentinel adoption gate necessarily fails too, so both failures are expected.
+  expect_failures = [var.worker_key_scopes, terraform_data.pullzone_adoption]
   variables {
     worker_key_scopes = [{ product = "PullZone", action = "Read", resource_ids = [] }]
   }
 }
 
 run "worker_scope_with_wildcard_is_rejected" {
-  command         = plan
-  expect_failures = [var.worker_key_scopes]
+  command = plan
+  # Not targeted: an untargeted plan evaluates every variable validation. The
+  # sentinel adoption gate necessarily fails too, so both failures are expected.
+  expect_failures = [var.worker_key_scopes, terraform_data.pullzone_adoption]
   variables {
     worker_key_scopes = [{ product = "*", action = "Read", resource_ids = ["1"] }]
   }
 }
 
 run "worker_scope_may_not_include_magic_containers" {
-  command         = plan
-  expect_failures = [var.worker_key_scopes]
+  command = plan
+  # Not targeted: an untargeted plan evaluates every variable validation. The
+  # sentinel adoption gate necessarily fails too, so both failures are expected.
+  expect_failures = [var.worker_key_scopes, terraform_data.pullzone_adoption]
   variables {
     worker_key_scopes = [{ product = "MagicContainers", action = "Update", resource_ids = ["1"] }]
   }
 }
 
 run "worker_dns_scope_must_name_the_dedicated_zone" {
-  command         = plan
-  expect_failures = [var.worker_key_scopes]
+  command = plan
+  # Not targeted: an untargeted plan evaluates every variable validation. The
+  # sentinel adoption gate necessarily fails too, so both failures are expected.
+  expect_failures = [var.worker_key_scopes, terraform_data.pullzone_adoption]
   variables {
     worker_dns_zone_domain = "apps.example.net"
     worker_dns_zone_id     = 47
@@ -141,7 +153,11 @@ run "worker_dns_scope_must_name_the_dedicated_zone" {
 }
 
 run "management_hostname_may_not_be_an_application_hostname" {
-  command         = plan
+  command = plan
+  plan_options {
+    target = [bunnynet_compute_container_app.host]
+  }
+
   expect_failures = [var.application_hostnames]
   variables {
     application_hostnames = ["manage.hole.example"]
