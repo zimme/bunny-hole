@@ -805,10 +805,15 @@ sed 's/Purpose::FailedDeviceAuthentication, peer, now_ms, false/Purpose::FailedD
 require_failed_test api::tests::authentication_precheck_is_free_but_rejects_exhausted_peers --lib
 cp src/api/mod.rs "$work/src/api/mod.rs"
 
+# Discovery must not answer for another hostname.
+sed 's/if hosts.next().map(|h| h.as_bytes()) != Some(site.host.as_bytes())/if { let _ = hosts.next(); false }/' src/api/server.rs > "$work/src/api/server.rs"
+require_failed_test discovery_is_signed_persistent_and_management_only --test control
+cp src/api/server.rs "$work/src/api/server.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 130 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 130), ran $rejected" >&2
+[ "$rejected" -ge 131 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 131), ran $rejected" >&2
   exit 1
 }
 

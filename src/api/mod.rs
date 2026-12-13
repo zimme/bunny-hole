@@ -5,6 +5,7 @@
 //! cannot consume another purpose's capacity. Full tables deny new identities;
 //! entries are reused only after their fixed window ends.
 
+pub mod server;
 use std::collections::HashMap;
 use std::net::IpAddr;
 

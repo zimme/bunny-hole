@@ -198,26 +198,31 @@ the Deno runtime in Rust sources. Always pass `--locked`.
 enabled features, purpose, reviewer) with each direct dependency. Default features are
 disabled unless listed.
 
-| Crate                    | Version | License                  | Features                       | Purpose                                                                              | Reviewer        |
-| ------------------------ | ------- | ------------------------ | ------------------------------ | ------------------------------------------------------------------------------------ | --------------- |
-| `rusqlite`               | 0.44.0  | MIT                      | `bundled`                      | SQLite policy store, bundled SQLite 3.55.0                                           | A02, needs peer |
-| `ed25519-dalek`          | 3.0.0   | BSD-3-Clause             | `zeroize`                      | Host and device Ed25519 signatures                                                   | A02, needs peer |
-| `libc`                   | 0.2.191 | MIT OR Apache-2.0        | none                           | `O_NOFOLLOW`, `O_NONBLOCK`, `ELOOP` constants only (no unsafe)                       | A02, needs peer |
-| `curve25519-dalek` (dev) | 5.1.0   | BSD-3-Clause             | none                           | Test-only small-order-R signature vector                                             | A02, needs peer |
-| `getrandom`              | 0.4.4   | MIT OR Apache-2.0        | none                           | OS randomness for keys and enrollment IDs                                            | A02, needs peer |
-| `sha2`                   | 0.11.3  | MIT OR Apache-2.0        | none                           | Verification phrase digest                                                           | A02, needs peer |
-| `zeroize`                | 1.9.2   | Apache-2.0 OR MIT        | none                           | Wipe key file buffers and seeds                                                      | A02, needs peer |
-| `quinn`                  | 0.11.12 | MIT OR Apache-2.0        | `runtime-tokio`, `rustls-ring` | QUIC listener/connector for R02 (`src/quic/`)                                        | R02, needs peer |
-| `rustls`                 | 0.23.49 | Apache-2.0 OR ISC OR MIT | `ring`, `std`                  | TLS 1.3 only, explicit trust root, ring provider (classical key exchange only)       | R02, needs peer |
-| `tokio`                  | 1.54.2  | MIT                      | `rt`, `time`, `sync`, `net`    | Timers, tasks and channels under quinn; deadlines and cancellation                   | R02, needs peer |
-| `tokio` (dev)            | 1.54.2  | MIT                      | adds `macros`, `io-util`       | `#[tokio::test]`, `select!` and stream I/O helpers in tests                          | R02, needs peer |
-| `rcgen` (dev)            | 0.14.12 | MIT OR Apache-2.0        | `ring`                         | Ephemeral self-signed test certificates; never shipped                               | R02, needs peer |
-| `p256`                   | 0.14.0  | Apache-2.0 OR MIT        | `ecdsa`                        | ES256 owner passkey assertion verification (A03, pure Rust)                          | A03, needs peer |
-| `tokio` (added)          | 1.54.2  | MIT                      | adds `macros`, `io-util`       | WSS selection and TCP stream I/O                                                     | R03, needs peer |
-| `yamux`                  | 0.14.1  | MIT OR Apache-2.0        | none                           | Stream multiplexing over one WebSocket (`src/wss/`); enforces window and stream caps | R03, needs peer |
-| `tokio-tungstenite`      | 0.30.0  | MIT                      | `handshake`                    | WebSocket upgrade and binary framing; message/frame size limits                      | R03, needs peer |
-| `tokio-rustls`           | 0.26.6  | MIT OR Apache-2.0        | `ring`                         | TLS 1.3 under the WebSocket; exporter for channel binding                            | R03, needs peer |
-| `futures-util`           | 0.3.34  | MIT OR Apache-2.0        | `std`, `sink`, `io`            | Sink/stream and futures-io adapters for yamux                                        | R03, needs peer |
+| Crate                    | Version | License                  | Features                       | Purpose                                                                              | Reviewer             |
+| ------------------------ | ------- | ------------------------ | ------------------------------ | ------------------------------------------------------------------------------------ | -------------------- |
+| `rusqlite`               | 0.44.0  | MIT                      | `bundled`                      | SQLite policy store, bundled SQLite 3.55.0                                           | A02, needs peer      |
+| `ed25519-dalek`          | 3.0.0   | BSD-3-Clause             | `zeroize`                      | Host and device Ed25519 signatures                                                   | A02, needs peer      |
+| `libc`                   | 0.2.191 | MIT OR Apache-2.0        | none                           | `O_NOFOLLOW`, `O_NONBLOCK`, `ELOOP` constants only (no unsafe)                       | A02, needs peer      |
+| `curve25519-dalek` (dev) | 5.1.0   | BSD-3-Clause             | none                           | Test-only small-order-R signature vector                                             | A02, needs peer      |
+| `getrandom`              | 0.4.4   | MIT OR Apache-2.0        | none                           | OS randomness for keys and enrollment IDs                                            | A02, needs peer      |
+| `sha2`                   | 0.11.3  | MIT OR Apache-2.0        | none                           | Verification phrase digest                                                           | A02, needs peer      |
+| `zeroize`                | 1.9.2   | Apache-2.0 OR MIT        | none                           | Wipe key file buffers and seeds                                                      | A02, needs peer      |
+| `hyper`                  | 1.13.1  | MIT                      | `client`, `http1`, `server`    | HTTP/1 parsing and streaming on both sides                                           | A07, R05, needs peer |
+| `hyper-util`             | 0.1.22  | MIT                      | `tokio`                        | Tokio socket adapter for Hyper                                                       | A07, R05, needs peer |
+| `http-body-util`         | 0.1.5   | MIT                      | none                           | Bounded discovery replies and stream adapters                                        | A07, R05, needs peer |
+| `http`                   | 1.6.0   | MIT OR Apache-2.0        | none                           | Typed HTTP messages and headers                                                      | A07, R05, needs peer |
+| `bytes`                  | 1.12.2  | MIT                      | none                           | Shared immutable response bodies                                                     | A07, R05, needs peer |
+| `quinn`                  | 0.11.12 | MIT OR Apache-2.0        | `runtime-tokio`, `rustls-ring` | QUIC listener/connector for R02 (`src/quic/`)                                        | R02, needs peer      |
+| `rustls`                 | 0.23.49 | Apache-2.0 OR ISC OR MIT | `ring`, `std`                  | TLS 1.3 only, explicit trust root, ring provider (classical key exchange only)       | R02, needs peer      |
+| `tokio`                  | 1.54.2  | MIT                      | `rt`, `time`, `sync`, `net`    | Timers, tasks and channels under quinn; deadlines and cancellation                   | R02, needs peer      |
+| `tokio` (dev)            | 1.54.2  | MIT                      | adds `macros`, `io-util`       | `#[tokio::test]`, `select!` and stream I/O helpers in tests                          | R02, needs peer      |
+| `rcgen` (dev)            | 0.14.12 | MIT OR Apache-2.0        | `ring`                         | Ephemeral self-signed test certificates; never shipped                               | R02, needs peer      |
+| `p256`                   | 0.14.0  | Apache-2.0 OR MIT        | `ecdsa`                        | ES256 owner passkey assertion verification (A03, pure Rust)                          | A03, needs peer      |
+| `tokio` (added)          | 1.54.2  | MIT                      | adds `macros`, `io-util`       | WSS selection and TCP stream I/O                                                     | R03, needs peer      |
+| `yamux`                  | 0.14.1  | MIT OR Apache-2.0        | none                           | Stream multiplexing over one WebSocket (`src/wss/`); enforces window and stream caps | R03, needs peer      |
+| `tokio-tungstenite`      | 0.30.0  | MIT                      | `handshake`                    | WebSocket upgrade and binary framing; message/frame size limits                      | R03, needs peer      |
+| `tokio-rustls`           | 0.26.6  | MIT OR Apache-2.0        | `ring`                         | TLS 1.3 under the WebSocket; exporter for channel binding                            | R03, needs peer      |
+| `futures-util`           | 0.3.34  | MIT OR Apache-2.0        | `std`, `sink`, `io`            | Sink/stream and futures-io adapters for yamux                                        | R03, needs peer      |
 
 Transitive crates (`Cargo.lock`): `curve25519-dalek` (also direct in tests), `subtle`
 (BSD-3-Clause); `libsqlite3-sys` (MIT, compiles the bundled SQLite C source with `cc`);

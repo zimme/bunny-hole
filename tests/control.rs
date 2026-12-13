@@ -1,0 +1,100 @@
+use bunny_hole::identity::descriptor::Descriptor;
+use std::{
+    io::{Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    process::{Child, Command},
+    time::{Duration, Instant},
+};
+
+struct Host(Child);
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        self.0.wait().unwrap();
+    }
+}
+
+fn request(addr: SocketAddr, host: &str, path: &str) -> Vec<u8> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut socket = loop {
+        if let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(1)) {
+            break stream;
+        }
+        assert!(Instant::now() < deadline, "host did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    write!(socket, "GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    let mut bytes = Vec::new();
+    socket.read_to_end(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn discovery_is_signed_persistent_and_management_only() {
+    let dir = std::env::temp_dir().join(format!("bh-control-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut pin = None;
+    for _ in 0..2 {
+        let sockets = [0, 1].map(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+        let [management, application] = sockets.each_ref().map(|s| s.local_addr().unwrap());
+        drop(sockets);
+        let _host = Host(
+            Command::new(env!("CARGO_BIN_EXE_bunny-hole-host"))
+                .env_clear()
+                .env("BUNNY_HOLE_DOMAIN", "example.com")
+                .env("BUNNY_HOLE_STATE_DIR", &dir)
+                .env("BUNNY_HOLE_MANAGEMENT_LISTEN", management.to_string())
+                .env("BUNNY_HOLE_APPLICATION_LISTEN", application.to_string())
+                .env(
+                    "BUNNY_HOLE_OWNER_PUBLIC_KEY",
+                    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+                )
+                .spawn()
+                .unwrap(),
+        );
+        let name = "bunny-hole.example.com";
+        let path = "/.well-known/bunny-hole";
+        let reply = request(management, name, path);
+        assert!(reply.starts_with(b"HTTP/1.1 200 "));
+        let split = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let headers = std::str::from_utf8(&reply[..split]).unwrap();
+        assert!(headers.contains("cache-control: no-store"));
+        assert!(headers.contains("application/vnd.bunny-hole.descriptor"));
+        let descriptor = Descriptor::verify(
+            &reply[split + 4..],
+            "https://bunny-hole.example.com",
+            pin.as_ref(),
+        )
+        .unwrap();
+        pin = Some(descriptor.host_key);
+        for (addr, host, url) in [
+            (application, name, path),
+            (application, name, "/healthz"),
+            (management, "example.com", path),
+            (
+                management,
+                "example.com\r\nX-Forwarded-Host: bunny-hole.example.com",
+                path,
+            ),
+            (
+                management,
+                "bunny-hole.example.com\r\nHost: other.example.com",
+                path,
+            ),
+            (management, name, "/.well-known/bunny-hole?bad"),
+            (
+                management,
+                name,
+                "https://other.example.com/.well-known/bunny-hole",
+            ),
+        ] {
+            let denied = request(addr, host, url);
+            assert!(denied.starts_with(b"HTTP/1.1 4"));
+        }
+        assert!(request(management, name, "/healthz").ends_with(b"ok\n"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
