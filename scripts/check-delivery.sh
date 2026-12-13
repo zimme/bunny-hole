@@ -33,7 +33,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/src"
 cp Cargo.toml rust-toolchain.toml "$work/"
-cp -R src "$work/"
+cp -R src dashboard "$work/"
 cp Cargo.lock "$work/"
 # Clean-checkout build of only tracked inputs, with a fresh target directory.
 (cd "$work" && CARGO_TARGET_DIR="$work/target" cargo build --locked --release --bins) \

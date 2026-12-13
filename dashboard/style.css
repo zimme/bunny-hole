@@ -1,0 +1,271 @@
+:root {
+  font: 15px system-ui;
+  color: #17281f;
+  background: #f4f7f3;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+header {
+  height: 70px;
+  padding: 0 max(calc((100vw - 1060px)/2),24px);
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  border-bottom: 1px solid #e3ebe4;
+  background: #fff;
+}
+header span,
+main > p,
+#sign-in > p:first-child {
+  font-size: 10px;
+  letter-spacing: .14em;
+  color: #728078;
+  font-weight: 700;
+}
+.brand {
+  font-weight: 750;
+  color: #183a29;
+  text-decoration: none;
+}
+header button {
+  margin-left: auto;
+}
+main {
+  max-width: 1060px;
+  margin: 64px auto;
+  padding: 0 24px;
+}
+h1 {
+  font-size: clamp(34px,5vw,48px);
+  letter-spacing: -.045em;
+  margin: 8px 0;
+}
+h2 {
+  font-size: 20px;
+}
+.card {
+  background: white;
+  border: 1px solid #e2e9e3;
+  border-radius: 16px;
+  padding: 24px;
+  margin: 20px 0;
+  box-shadow: 0 10px 35px #183a2509;
+}
+.welcome {
+  max-width: 570px;
+  margin: 9vh auto;
+  padding: 48px;
+}
+.welcome p:not(:first-child) {
+  color: #68776e;
+  line-height: 1.6;
+}
+details#registration {
+  border-top: 1px solid #e7ece8;
+  margin-top: 26px;
+  padding-top: 18px;
+}
+details summary {
+  color: #355443;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 650;
+}
+.registration-body {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+.registration-body p {
+  color: #68776e;
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 0 0 4px;
+}
+.registration-body label {
+  color: #405448;
+  font-size: 12px;
+  font-weight: 650;
+  margin-top: 6px;
+}
+.registration-body textarea,
+.registration-body input {
+  width: 100%;
+  border: 1px solid #d6e0d8;
+  border-radius: 8px;
+  padding: 10px;
+  color: #263a2e;
+  background: #fbfcfb;
+  font: 12px ui-monospace, monospace;
+}
+.registration-body textarea {
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+.registration-body form {
+  display: grid;
+  gap: 10px;
+}
+.registration-body form button {
+  justify-self: start;
+}
+button {
+  border: 0;
+  border-radius: 9px;
+  padding: 10px 15px;
+  background: #eef3ef;
+  color: #30463a;
+  font-weight: 650;
+  cursor: pointer;
+}
+button:focus-visible {
+  outline: 3px solid #72b996;
+  outline-offset: 3px;
+}
+.primary {
+  background: #16724e;
+  color: white;
+}
+small {
+  display: block;
+  color: #78857c;
+  font-size: 12px;
+  margin: 20px 0;
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(3,1fr);
+  gap: 14px;
+}
+.stats article {
+  padding: 18px;
+  background: white;
+  border: 1px solid #e2e9e3;
+  border-radius: 12px;
+  color: #718077;
+  font-size: 12px;
+}
+.stats strong {
+  display: block;
+  color: #17281f;
+  font-size: 27px;
+  margin-top: 8px;
+}
+.card h2 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.muted {
+  background: #fafbfa;
+  box-shadow: none;
+  color: #718077;
+}
+.muted p {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.muted span {
+  font-size: 9px;
+  letter-spacing: .1em;
+  background: #f0f3f0;
+  padding: 7px;
+  border-radius: 20px;
+}
+.device {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 2px;
+  border-top: 1px solid #e7ece8;
+}
+.device-main {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.meta {
+  font-size: 12px;
+  color: #718077;
+  margin-top: 5px;
+}
+.tag {
+  font-size: 10px;
+  padding: 6px 9px;
+  border-radius: 20px;
+  background: #f2f4f2;
+}
+.pending {
+  background: #fff4df;
+  color: #8b6116;
+}
+.active {
+  background: #e5f4e9;
+  color: #28784b;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+}
+.danger {
+  background: #fff0ee;
+  color: #a23a2d;
+}
+.empty {
+  text-align: center;
+  padding: 24px;
+  color: #718077;
+}
+.notice {
+  padding: 12px;
+  background: #eef6ef;
+  border-radius: 9px;
+  margin: 16px 0;
+}
+.notice.error {
+  background: #fff0ee;
+  color: #96392e;
+}
+[hidden] {
+  display: none!important;
+}
+@media (max-width:650px) {
+  header {
+    padding: 0 16px;
+    gap: 12px;
+  }
+  main {
+    width: 100%;
+  }
+  main {
+    margin: 32px auto;
+    padding: 0 16px;
+  }
+  .welcome {
+    padding: 30px 20px;
+    margin: 8vh auto;
+  }
+  .stats {
+    gap: 7px;
+  }
+  .stats article {
+    padding: 13px 10px;
+    font-size: 11px;
+  }
+  .stats strong {
+    font-size: 21px;
+  }
+  .device {
+    flex-wrap: wrap;
+  }
+  .device-main {
+    min-width: calc(100% - 70px);
+  }
+  .actions {
+    width: 100%;
+    padding-left: 54px;
+  }
+}

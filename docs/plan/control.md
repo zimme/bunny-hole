@@ -247,18 +247,21 @@ wired to public listeners yet.
 The [OpenAPI proposal](../rfcs/control.openapi.yaml) covers browser owner actions and
 device enrollment. The [contract tests](../../tests/rust_control_contract_test.ts)
 resolve references, check browser authentication requirements, verify a synthetic signed
-request and derive the phrase independently. The offline owner-key path stays outside
-this proposed browser surface. The device command transport, passkey recovery, snapshot
-cursors and rotation behavior still need review before client integration. The
-[host process](../../src/api/server.rs) now serves signed discovery and `/healthz` on
-the management socket for the exact management hostname. Both sockets speak HTTP/1
-behind TLS termination. Each limits concurrency to 128 connections and allows five
-seconds for one request. The application socket rejects all requests until route
-dispatch lands. The descriptor identifies the planned WSS authority. No upgrade handler
-or owner API is available yet. Health means the host initialized its identity and store,
-without checking tunnel readiness. The [process test](../../tests/control.rs) checks
-listener isolation, spoofed headers, descriptor verification and identity continuity
-across restart.
+request and derive the phrase independently. The
+[offline setup protocol](../rfcs/0002-owner-bootstrap.md) is documented separately. The
+device command transport, passkey recovery, snapshot cursors and rotation behavior still
+need review before client integration. The [host process](../../src/api/server.rs) now
+serves signed discovery and `/healthz` on the management socket for the exact management
+hostname. Both sockets speak HTTP/1 behind TLS termination. Each limits concurrency to
+128 connections and allows five seconds for one request. The application socket rejects
+all requests until route dispatch lands. The descriptor identifies the planned WSS
+authority. The [owner adapter](../../src/api/server/owner.rs) supports first
+registration, passkey sign-in and logout. The
+[device adapter](../../src/api/server/devices.rs) authenticates owner reads, approval
+and revocation. No connector upgrade handler is available yet. Health means the host
+initialized its identity and store, without checking tunnel readiness. The
+[process test](../../tests/control.rs) checks listener isolation, spoofed headers,
+descriptor verification and identity continuity across restart.
 
 The [enrollment handler](../../src/api/server/enrollment.rs) accepts signed JSON at
 `POST /api/v1/enrollments` with a fixed content length and a 2048-byte ceiling. The

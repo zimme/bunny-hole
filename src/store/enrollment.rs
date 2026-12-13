@@ -209,6 +209,39 @@ impl Store {
         view(&self.host, device, row, now)
     }
 
+    pub(crate) fn dashboard_enrollment(
+        &self,
+        session: &crate::owner::ReadSession,
+        id: &EnrollmentId,
+        now: u64,
+    ) -> Result<EnrollmentView, EnrollmentError> {
+        if now >= session.expires_at() {
+            return Err(EnrollmentError::NotFound);
+        }
+        let (device, row) = find(self.reader(), id)?;
+        view(&self.host, device, row, now)
+    }
+
+    pub(crate) fn dashboard_enrollments(
+        &self,
+        session: &crate::owner::ReadSession,
+        now: u64,
+        limit: usize,
+    ) -> Result<Vec<EnrollmentView>, EnrollmentError> {
+        if now >= session.expires_at() {
+            return Err(EnrollmentError::NotFound);
+        }
+        let mut statement=self.reader().prepare("SELECT id,label,status,created_at,expires_at,revision,public_key FROM enrollments ORDER BY created_at DESC,id LIMIT ?1")?;
+        let mut rows = statement.query([limit as i64])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let device = PublicKey::from_slice(&row.get::<_, Vec<u8>>(6)?)
+                .map_err(|_| StoreError::Database)?;
+            result.push(view(&self.host, device, read_row(row)?, now)?);
+        }
+        Ok(result)
+    }
+
     /// Status for an authenticated owner.
     pub fn owner_enrollment_status(
         &self,

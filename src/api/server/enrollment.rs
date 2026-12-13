@@ -32,22 +32,9 @@ struct Input {
     signature: String,
 }
 
-fn decode<const N: usize>(text: &str) -> Option<[u8; N]> {
-    if text.len() != N * 2
-        || !text
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-    {
-        return None;
-    }
-    let mut bytes = [0; N];
-    for (i, b) in bytes.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(bytes)
-}
+pub(super) use crate::identity::decode_hex as decode;
 
-fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {
+pub(super) fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
@@ -57,7 +44,7 @@ fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {
         .unwrap()
 }
 
-fn error(status: u16, code: &str) -> Response<Full<Bytes>> {
+pub(super) fn error(status: u16, code: &str) -> Response<Full<Bytes>> {
     let mut id = [0; 16];
     let request_id = if getrandom::fill(&mut id).is_ok() {
         hex(&id)
@@ -175,22 +162,20 @@ pub(super) async fn handle(
                 Err(_) => return internal(),
             }
         };
-        let (status, expires_at) = match view.status {
-            EnrollmentStatus::Pending { expires_at } => ("pending", Some(expires_at)),
-            EnrollmentStatus::Active => ("active", None),
-            EnrollmentStatus::Revoked => ("revoked", None),
-            EnrollmentStatus::Expired => ("expired", None),
-        };
-        reply(
-            if created { 201 } else { 200 },
-            json!({
-                "id":format!("enr_{}",hex(view.id.as_bytes())),
-                "devicePublicKey":input.device_public_key,"label":view.label,
-                "verificationPhrase":view.phrase.as_str(),"status":status,
-                "createdAt":view.created_at,"expiresAt":expires_at,"revision":view.revision
-            }),
-        )
+        reply(if created { 201 } else { 200 }, render(&view))
     })
     .await
     .unwrap_or_else(|_| internal())
+}
+
+pub(super) fn render(view: &crate::store::EnrollmentView) -> Value {
+    let (status, expires_at) = match view.status {
+        EnrollmentStatus::Pending { expires_at } => ("pending", Some(expires_at)),
+        EnrollmentStatus::Active => ("active", None),
+        EnrollmentStatus::Revoked => ("revoked", None),
+        EnrollmentStatus::Expired => ("expired", None),
+    };
+    json!({"id":view.id.to_string(),"devicePublicKey":hex(view.device.as_bytes()),"label":view.label,
+    "verificationPhrase":view.phrase.as_str(),"status":status,"createdAt":view.created_at,
+    "expiresAt":expires_at,"revision":view.revision})
 }

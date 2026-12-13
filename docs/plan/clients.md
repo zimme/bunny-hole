@@ -123,7 +123,15 @@ secret-bearing debug output.
 duplicate request, host unavailable, uncertain response, and output redaction. Assert
 user-visible endpoints match server-authorized values.
 
-## C05 — Server-rendered owner dashboard shell
+## C05 — Owner dashboard shell
+
+**Current implementation.** The host embeds an [HTML shell](../../dashboard/index.html)
+with same-origin JavaScript and CSS. The
+[owner setup RFC](../rfcs/0002-owner-bootstrap.md) describes the implemented flows.
+Device review, persistent reservations and recent owner activity have authenticated
+reads. Active forwarding, grants, route confirmation, and a hosted browser walkthrough
+remain open. The earlier file layout below is a target for any future server-side
+rendering work.
 
 **Dependencies:** A03, A05, A07. **Files:** `src/dashboard/routes.rs`,
 `src/dashboard/render.rs`, `src/dashboard/templates/`, static CSS and minimal

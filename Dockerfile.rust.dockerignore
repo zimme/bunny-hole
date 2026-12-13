@@ -3,3 +3,7 @@
 !Cargo.toml
 !src/
 !src/**/*.rs
+!dashboard/
+!dashboard/*.js
+!dashboard/*.css
+!dashboard/*.html

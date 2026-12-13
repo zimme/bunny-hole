@@ -207,6 +207,7 @@ disabled unless listed.
 | `getrandom`              | 0.4.4   | MIT OR Apache-2.0        | none                           | OS randomness for keys and enrollment IDs                                            | A02, needs peer      |
 | `sha2`                   | 0.11.3  | MIT OR Apache-2.0        | none                           | Verification phrase digest                                                           | A02, needs peer      |
 | `zeroize`                | 1.9.2   | Apache-2.0 OR MIT        | none                           | Wipe key file buffers and seeds                                                      | A02, needs peer      |
+| `base64`                 | 0.22.1  | MIT OR Apache-2.0        | `std`                          | Canonical WebAuthn binary field encoding                                             | A07, needs peer      |
 | `webpki-roots`           | 1.0.12  | CDLA-Permissive-2.0      | none                           | Public HTTPS trust anchors for CLI discovery and enrollment                          | C02, needs peer      |
 | `serde`                  | 1.0.230 | MIT OR Apache-2.0        | `std`, `derive`                | Strict device request schemas                                                        | A07, needs peer      |
 | `serde_json`             | 1.0.157 | MIT OR Apache-2.0        | `std`                          | Bounded JSON request and response encoding                                           | A07, needs peer      |
@@ -449,5 +450,4 @@ ports and removes the test container. The example owner key is a public test vec
 Never use these settings or temporary storage in a live deployment.
 
 This covers the host image only. The existing default Dockerfile and release workflow
-still package the reference implementation. A hosted test needs persistent storage,
-separate ingress rules and an authenticated connector forwarding a real request.
+still package the reference implementation. A hosted t

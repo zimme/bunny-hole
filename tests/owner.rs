@@ -2940,3 +2940,271 @@ fn schema_keeps_counters_monotonic_and_revocation_terminal() {
         .unwrap();
     assert_eq!(status, "revoked");
 }
+
+mod dashboard {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use serde_json::{Value, json};
+    use std::{
+        net::SocketAddr,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        time::timeout,
+    };
+
+    struct Browser {
+        addr: SocketAddr,
+        cookie: String,
+        csrf: String,
+    }
+
+    impl Browser {
+        async fn send(
+            &self,
+            method: &str,
+            path: &str,
+            payload: Option<&Value>,
+        ) -> (u16, String, Value) {
+            timeout(Duration::from_secs(5),async {
+                let mut stream=loop {
+                    if let Ok(stream)=TcpStream::connect(self.addr).await{break stream}
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                };
+                let body=payload.map(Value::to_string).unwrap_or_default();
+                let mut req=format!("{method} /api/v1/owner/{path} HTTP/1.1\r\nHost: {RP_ID}\r\nOrigin: {ORIGIN}\r\n");
+                if !self.cookie.is_empty(){req.push_str(&format!("Cookie: {}\r\nX-Bunny-Hole-CSRF: {}\r\n",self.cookie,self.csrf));}
+                if method!="GET"{req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n",body.len()));}
+                stream.write_all(format!("{req}\r\n{body}").as_bytes()).await.unwrap();
+                let mut raw=String::new();
+                stream.read_to_string(&mut raw).await.unwrap();
+                let (headers,body)=raw.split_once("\r\n\r\n").unwrap();
+                (headers[9..12].parse().unwrap(),headers.to_owned(),if body.is_empty(){Value::Null}else{serde_json::from_str(body).unwrap()})
+            }).await.unwrap()
+        }
+    }
+
+    fn sign(auth: &mut Authenticator, options: &Value) -> Value {
+        let challenge = URL_SAFE_NO_PAD
+            .decode(options["challenge"].as_str().unwrap())
+            .unwrap();
+        let a = auth.assert(&challenge.try_into().unwrap());
+        json!({"ceremony":options["ceremony"],"assertion":{
+            "credentialId":b64url(&a.credential_id),"clientDataJSON":b64url(&a.client_data_json),
+            "authenticatorData":b64url(&a.authenticator_data),"signature":b64url(&a.signature),
+            "userHandle":a.user_handle.as_ref().map(|b|b64url(b))
+        }})
+    }
+
+    #[tokio::test]
+    async fn first_passkey_requires_offline_signature_and_cannot_replace_an_owner() {
+        use bunny_hole::client::bootstrap;
+        let temp = TempDir::new("first-passkey");
+        let owner_dir = temp.path().join("operator");
+        let public_hex = bootstrap::initialize(&owner_dir).unwrap();
+        assert_eq!(bootstrap::initialize(&owner_dir).unwrap(), public_hex);
+        let bytes: Vec<u8> = (0..32)
+            .map(|i| u8::from_str_radix(&public_hex[i * 2..i * 2 + 2], 16).unwrap())
+            .collect();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let server = tokio::spawn(bunny_hole::api::server::run(
+            bunny_hole::config::HostConfig {
+                domain: "example.com".into(),
+                state_dir: temp.path().join("server"),
+                management_listen: addr,
+                application_listen: "127.0.0.1:0".parse().unwrap(),
+                owner_public_key: PublicKey::from_slice(&bytes).unwrap(),
+            },
+        ));
+        let browser = Browser {
+            addr,
+            cookie: String::new(),
+            csrf: String::new(),
+        };
+        let (status, _, challenge) = browser.send("POST", "passkeys/challenges", None).await;
+        assert_eq!(status, 200);
+        let bad = json!({"ceremony":challenge["ceremony"],"signature":"00".repeat(64)});
+        assert_eq!(
+            browser.send("POST", "passkeys/options", Some(&bad)).await.0,
+            401
+        );
+        let (status, _, challenge) = browser.send("POST", "passkeys/challenges", None).await;
+        assert_eq!(status, 200);
+        let mut tampered = challenge.clone();
+        tampered["subject"] = json!("00".repeat(32));
+        assert!(bootstrap::authorize(&owner_dir, &tampered.to_string(), |_| true).is_err());
+        assert!(bootstrap::authorize(&owner_dir, &challenge.to_string(), |_| false).is_err());
+        let signature =
+            bootstrap::authorize(&owner_dir, &challenge.to_string(), |fp| !fp.is_empty()).unwrap();
+        let signed = json!({"ceremony":challenge["ceremony"],"signature":signature});
+        let (status, _, options) = browser
+            .send("POST", "passkeys/options", Some(&signed))
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            browser
+                .send("POST", "passkeys/options", Some(&signed))
+                .await
+                .0,
+            401
+        );
+        let mut auth = Authenticator::es256(19);
+        let nonce = URL_SAFE_NO_PAD
+            .decode(options["challenge"].as_str().unwrap())
+            .unwrap();
+        let a = auth.register_shaped(
+            &nonce.try_into().unwrap(),
+            Shape {
+                kind: "webauthn.create",
+                flags: UP | UV | AT,
+                ..Shape::default()
+            },
+        );
+        let input = json!({"ceremony":options["ceremony"],"credentialId":b64url(&a.credential_id),"clientDataJSON":b64url(&a.client_data_json),"attestationObject":b64url(&a.attestation_object)});
+        assert_eq!(
+            browser
+                .send("POST", "passkeys/finish", Some(&input))
+                .await
+                .0,
+            204
+        );
+        assert_eq!(
+            browser.send("POST", "passkeys/challenges", None).await.0,
+            409
+        );
+        let (_, _, options) = browser.send("POST", "sign-in/challenges", None).await;
+        let proof = sign(&mut auth, &options);
+        assert_eq!(
+            browser.send("POST", "sign-in/finish", Some(&proof)).await.0,
+            204
+        );
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn passkey_dashboard_requires_session_csrf_and_fresh_device_proof() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut host = Host::new("dashboard");
+        let mut auth = Authenticator::es256(17);
+        let options = host.recover(now);
+        host.register(&options, &auth, now);
+        let device = SigningKey::from_bytes(&[12; 32]);
+        let key = public(&device);
+        let sig = device.sign(&enrollment_request_message(
+            &host.host_key(),
+            &key,
+            "test",
+            now,
+        ));
+        let req = VerifiedEnrollmentRequest::verify(
+            &host.host_key(),
+            key.as_bytes(),
+            "test",
+            now,
+            &sig.to_bytes(),
+            now,
+        )
+        .unwrap();
+        let view = host
+            .state
+            .store
+            .request_enrollment(&req, now, &mut host.ids)
+            .unwrap();
+        let id = view.id.to_string();
+        drop(host.state);
+        let subject = ObjectDigest::enrollment(&view)
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let server = tokio::spawn(bunny_hole::api::server::run(
+            bunny_hole::config::HostConfig {
+                domain: "example.com".into(),
+                state_dir: host.state_dir.clone(),
+                management_listen: addr,
+                application_listen: "127.0.0.1:0".parse().unwrap(),
+                owner_public_key: public(&owner_key()),
+            },
+        ));
+        let mut browser = Browser {
+            addr,
+            cookie: String::new(),
+            csrf: String::new(),
+        };
+        assert_eq!(browser.send("GET", "enrollments", None).await.0, 401);
+        let (status, _, options) = browser.send("POST", "sign-in/challenges", None).await;
+        assert_eq!(status, 200);
+        let proof = sign(&mut auth, &options);
+        let (status, headers, _) = browser.send("POST", "sign-in/finish", Some(&proof)).await;
+        assert_eq!(status, 204);
+        let header = |prefix: &str| {
+            headers
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .unwrap()
+                .to_owned()
+        };
+        browser.cookie = header("set-cookie: ").split(';').next().unwrap().to_owned();
+        let csrf = header("x-bunny-hole-csrf: ");
+        let (code, _, overview) = browser.send("GET", "overview", None).await;
+        assert_eq!(code, 200);
+        assert_eq!(overview["reservations"], json!([]));
+        assert!(
+            overview["events"]
+                .as_array()
+                .is_some_and(|events| !events.is_empty())
+        );
+        assert!(!overview.to_string().contains(&csrf));
+        let (status, _, page) = browser.send("GET", "enrollments?limit=100", None).await;
+        assert_eq!(status, 200);
+        assert_eq!(page["items"][0]["id"], id);
+        assert_eq!(page["items"][0]["status"], "pending");
+        let mut command = json!({"verifier":"passkey","subject":subject,"action":"enrollment.approve","expectedRevision":0});
+        browser.csrf = "invalid".into();
+        assert_eq!(
+            browser
+                .send("POST", "commands/challenges", Some(&command))
+                .await
+                .0,
+            403
+        );
+        browser.csrf = csrf;
+        for (verb, revision, status) in [("approve", 0, "active"), ("revoke", 1, "revoked")] {
+            command["action"] = json!(format!("enrollment.{verb}"));
+            command["expectedRevision"] = json!(revision);
+            let (code, _, challenge) = browser
+                .send("POST", "commands/challenges", Some(&command))
+                .await;
+            assert_eq!(code, 200);
+            let mut proof = sign(&mut auth, &challenge["options"]);
+            proof
+                .as_object_mut()
+                .unwrap()
+                .extend(command.as_object().unwrap().clone());
+            let path = format!("enrollments/{id}/{verb}");
+            let (code, _, result) = browser.send("POST", &path, Some(&proof)).await;
+            assert_eq!(code, 200);
+            assert_eq!(result["revision"], revision + 1);
+            assert_ne!(browser.send("POST", &path, Some(&proof)).await.0, 200);
+            let (_, _, device) = browser
+                .send("GET", &format!("enrollments/{id}"), None)
+                .await;
+            assert_eq!(device["status"], status);
+        }
+        assert_eq!(browser.send("DELETE", "session", None).await.0, 204);
+        assert_eq!(browser.send("GET", "enrollments", None).await.0, 401);
+        server.abort();
+        let _ = server.await;
+    }
+}

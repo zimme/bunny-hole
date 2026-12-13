@@ -235,3 +235,18 @@ pub fn owner_proof_message(
 pub fn webauthn_challenge(message: &[u8]) -> [u8; 32] {
     Sha256::digest(message).into()
 }
+
+#[test]
+fn dashboard_enrollment_subject_matches_browser() {
+    let id = EnrollmentId::parse("enr_00112233445566778899aabbccddeeff").unwrap();
+    let device = PublicKey::from_slice(&[
+        255, 226, 21, 236, 34, 22, 21, 33, 96, 43, 12, 232, 195, 50, 185, 174, 36, 48, 199, 167,
+        243, 218, 102, 95, 239, 120, 81, 103, 6, 104, 42, 220,
+    ])
+    .unwrap();
+    let digest = ObjectDigest::enrollment_parts(&id, &device, "laptop", "41c9-1be2-2393-71a8");
+    assert_eq!(
+        hex(digest.as_bytes()),
+        "2116e527361e3986031ea8fa7747cf1da9d0834eaac0c8523db67451c59dfde4"
+    );
+}

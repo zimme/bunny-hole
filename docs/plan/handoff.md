@@ -14,12 +14,13 @@ the [process test](../../tests/control.rs) exercises signed enrollment status.
 [UDP](../../tests/udp.rs) forwarding are library components. The host still returns 404
 for application traffic. Do not publish this as a working tunnel.
 
-Next, mount the owner API against the same SQLite owner, connect the dashboard to real
-approval and grant actions, and bind the authenticated session transport. Tie lease
-changes and revocation to dispatch and cancellation before exposing a public listener.
-Then exercise the packaged host and connector together on Compose. The release workflow
-still targets the reference images. The Release environment has one required reviewer
-and permits stable and evaluation tags. Recheck those protections before tagging.
+The [owner dashboard](../rfcs/0002-owner-bootstrap.md) now uses the same SQLite owner
+for first registration, sign-in, device review, approval, revocation and logout. Next,
+add grant actions and bind the authenticated session transport. Tie lease changes and
+revocation to dispatch and cancellation before exposing a public listener. Then exercise
+the packaged host and connector together on Compose. The release workflow still targets
+the reference images. The Release environment has one required reviewer and permits
+stable and evaluation tags. Recheck those protections before tagging.
 
 The sections below record earlier checkpoints and their original assignments.
 

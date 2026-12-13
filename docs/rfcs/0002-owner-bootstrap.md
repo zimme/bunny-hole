@@ -1,0 +1,76 @@
+# RFC 0002 — First owner passkey and dashboard access
+
+Status is implemented locally for evaluation. This supplements the
+[management contract](control.openapi.yaml). No hosted acceptance is implied.
+
+## Trust boundary
+
+The owner runs `bunny-hole owner-init` on a private Linux device with a private,
+absolute `BUNNY_HOLE_STATE_DIR`. The command prints only the lowercase Ed25519 public
+key. Configure that public value as `BUNNY_HOLE_OWNER_PUBLIC_KEY` on the host. Keep the
+entire `offline-owner` directory on the owner device and back it up privately. Its
+signing seed must never enter a browser, agent conversation, deployment, or log. A host
+restart with a changed owner key revokes existing owner sessions and passkeys. Do not
+rotate this setting as a way to troubleshoot login.
+
+Serve the management listener behind HTTPS with caching disabled and the exact Host
+header preserved. The trusted operator records the host fingerprint from the host
+startup log over an independent channel. The management origin must be trusted to serve
+the dashboard code. An administrator with control of that origin can change the code the
+browser runs.
+
+## First registration
+
+Open `https://bunny-hole.<domain>/` and expand **Register the first owner passkey**.
+Create a challenge. In the private owner terminal run `bunny-hole owner-passkey`. Paste
+the displayed single-line JSON into that interactive prompt. Verify the fingerprint
+against the host startup log before confirming. Enter the returned one-use signature in
+the dashboard and complete the browser passkey prompt. Keep the signature private. It
+authorizes a registration ceremony. Sign in with the new passkey. An interrupted attempt
+requires a new challenge.
+
+The [offline signer](../../src/client/bootstrap.rs) reconstructs a command for
+`passkey.register` only. It requires the digest of the empty credential set at revision
+zero, the exact host key, a 32-byte nonce and a lifetime of at most five minutes.
+Neither a recovery action nor an arbitrary byte string can be signed.
+
+The bootstrap endpoints are distinct from session-authorized owner commands. Each uses
+POST, exact Origin validation, a pre-authentication rate budget and no-store. None
+accepts private key material. The [adapter](../../src/api/server/owner.rs) refuses all
+three operations once the credential revision advances. Recovery after loss of the first
+passkey still requires a separate private workflow.
+
+| Path under `/api/v1/owner/passkeys` | Input                                                                     | Success                                                                                           |
+| ----------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `/challenges`                       | Empty                                                                     | 200 with ceremony, hostKey, subject, expectedRevision, nonce, expiresAt                           |
+| `/options`                          | ceremony and lowercase hex signature                                      | 200 with a fresh registration ceremony, challenge, rpId, userId, timeoutMs and excludeCredentials |
+| `/finish`                           | Registration ceremony, credentialId, clientDataJSON and attestationObject | 204 after verified user presence and verification                                                 |
+
+Ceremony IDs are opaque and single-use. The registration ceremony differs from the
+offline proof ceremony. Binary WebAuthn fields use unpadded base64url. The browser
+requests no identifying attestation. Invalid or consumed proofs cannot grant a session.
+
+## Owner reads and commands
+
+The dashboard signs in with a separate passkey assertion. It keeps the CSRF token in
+memory and uses a secure, HTTP-only host cookie. Each approval and revocation requires a
+new proof bound to the action, object digest, current revision and session. The device
+label, key, enrollment ID and verification phrase determine the digest. Approval creates
+no route grants.
+
+Every enrollment page authenticates again. A snapshot holds at most 1024 records. At
+most eight unfinished snapshots are kept for one minute. A cursor is single-use and
+bound to the status filter. The overview lists at most 100 reservations with persistent
+bindings first and 20 recent owner events. No private target addresses or raw credential
+values are returned. Durable state alone cannot establish that a connector is online.
+The dashboard does not report live forwarding yet.
+
+## Evidence
+
+- [Owner tests](../../tests/owner.rs) use a synthetic authenticator against a real HTTP
+  listener and SQLite, including replay, CSRF, activation, revocation and logout.
+- [Browser digest test](../../tests/dashboard_test.ts) and
+  [Rust digest test](../../src/owner/proof.rs) use a common command vector.
+- [Snapshot tests](../../src/api/server/devices.rs) check filter binding and replay.
+- [Image check](../../scripts/check-rust-image.sh) verifies asset delivery and listener
+  isolation. Public HTTPS and physical authenticator tests remain open.

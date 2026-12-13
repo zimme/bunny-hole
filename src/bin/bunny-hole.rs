@@ -6,6 +6,8 @@ const HELP: &str = "Bunny Hole — Rust development build
 
 Usage
   bunny-hole login <domain-or-https-url>
+  bunny-hole owner-init
+  bunny-hole owner-passkey
   bunny-hole http <local-port> [--name <label>] [--persistent]
   bunny-hole tcp <local-port> [--public-port <port>] [--persistent]
   bunny-hole udp <local-port> [--public-port <port>] [--persistent]
@@ -32,6 +34,45 @@ async fn main() -> ExitCode {
     match args.as_slice() {
         ["--version"] => println!("bunny-hole {}", env!("CARGO_PKG_VERSION")),
         ["--help" | "-h"] => println!("{HELP}"),
+        [action @ ("owner-init" | "owner-passkey")] => {
+            use bunny_hole::client::bootstrap;
+            use std::io::{BufRead, IsTerminal, Read};
+            let Ok(config) =
+                bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
+            else {
+                eprintln!("bunny-hole: set a private absolute BUNNY_HOLE_STATE_DIR");
+                return ExitCode::from(78);
+            };
+            let result = if *action == "owner-init" {
+                bootstrap::initialize(&config.state_dir)
+            } else {
+                let input = std::io::stdin();
+                if !input.is_terminal() || !std::io::stdout().is_terminal() {
+                    eprintln!("bunny-hole: passkey authorization requires a private terminal");
+                    return ExitCode::from(78);
+                }
+                eprintln!("Paste the first passkey challenge from the dashboard.");
+                let mut line = String::new();
+                if input.lock().take(2049).read_line(&mut line).is_err() {
+                    return ExitCode::FAILURE;
+                }
+                bootstrap::authorize(&config.state_dir, &line, |fingerprint| {
+                    eprintln!("Host fingerprint {fingerprint}");
+                    eprintln!(
+                        "Compare with a trusted host fingerprint. Type yes to authorize the first passkey."
+                    );
+                    let mut answer = String::new();
+                    input.read_line(&mut answer).is_ok() && answer.trim() == "yes"
+                })
+            };
+            match result {
+                Ok(value) => println!("{value}"),
+                Err(error) => {
+                    eprintln!("bunny-hole: {error}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
         command => match parse(command) {
             Err(error) => {
                 eprintln!("bunny-hole: {error}. Run bunny-hole --help for usage.");

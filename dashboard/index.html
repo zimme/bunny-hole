@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Bunny Hole — Owner dashboard</title>
+    <link rel="stylesheet" href="/dashboard/style.css">
+    <script src="/dashboard/app.js" type="module"></script>
+  </head>
+  <body>
+    <header><a href="/" class="brand">◉ Bunny Hole</a><span>OWNER CONSOLE</span><button id="sign-out" hidden>Sign out</button></header>
+    <main>
+      <div id="notice" role="status" hidden></div>
+      <section id="sign-in"
+        class="card welcome"><p>OWNER ACCESS</p><h1>Sign in to Bunny Hole</h1><p>Sign in with your passkey to review devices and manage your Bunny Hole.</p><button id="sign-in-button" class="primary">Continue with passkey ↗</button><small>Your authenticator keeps your private key.</small><details id="registration"><summary>Register the first owner passkey</summary><div class="registration-body"><p>In a private terminal on your offline owner device, run <code>bunny-hole owner-passkey</code> and paste the challenge JSON below. Compare the host fingerprint independently before signing. The signature is single-use.</p><button id="challenge-button" type="button">Create registration challenge</button><label for="registration-challenge">Challenge for your private terminal</label><textarea id="registration-challenge" readonly rows="3" spellcheck="false" placeholder="Create a challenge to begin"></textarea><form id="registration-form"><label for="owner-signature">Paste the returned signature</label><input id="owner-signature" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required pattern="[0-9a-f]{128}" minlength="128" maxlength="128" placeholder="128 lowercase hexadecimal characters"><button class="primary" type="submit" disabled>Register passkey</button></form></div></details></section>
+      <section id="workspace"
+        hidden><p>OVERVIEW</p><h1>Devices and tunnels</h1><p>Review enrollment requests and manage device access.</p><div class="stats"><article>Pending approval<strong id="pending-count">—</strong></article><article>Active devices<strong id="active-count">—</strong></article><article>Persistent routes<strong id="persistent-count">—</strong></article></div><section class="card"><h2>Devices <button id="refresh">Refresh</button></h2><div id="devices">Loading enrollments…</div></section><section class="card"><h2>Route reservations</h2><p>Saved bindings do not confirm a live tunnel. Connector dispatch is not enabled yet.</p><div id="reservations"></div></section><section class="card"><h2>Recent owner activity</h2><div id="activity"></div></section><small>Approval gives a device no route access. Explicit grants are required separately.</small></section>
+    </main>
+  </body>
+</html>

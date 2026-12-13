@@ -19,7 +19,7 @@ cargo build --locked --bins
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp Cargo.toml Cargo.lock "$work/"
-cp -R src "$work/"
+cp -R src dashboard "$work/"
 mkdir "$work/tests"
 cp tests/*.rs "$work/tests/"
 
@@ -832,10 +832,21 @@ sed 's/if dispatch.generation != self.generation || self.cancel.is_cancelled() {
 require_failed_test malformed_unknown_oversized_and_stale_packets_are_rejected --test udp
 cp src/udp.rs "$work/src/udp.rs"
 
+# Owner bootstrap cannot replace an existing credential set, even with a valid key.
+sed 's/if revision != 0 {/if false {/' src/api/server/owner.rs > "$work/src/api/server/owner.rs"
+require_failed_test dashboard::first_passkey_requires_offline_signature_and_cannot_replace_an_owner --test owner
+cp src/api/server/owner.rs "$work/src/api/server/owner.rs"
+sed 's/if input.subject != hex(subject.as_bytes())/if false/' src/client/bootstrap.rs > "$work/src/client/bootstrap.rs"
+require_failed_test dashboard::first_passkey_requires_offline_signature_and_cannot_replace_an_owner --test owner
+cp src/client/bootstrap.rs "$work/src/client/bootstrap.rs"
+sed 's/s.next == token \&\& s.filter == query.status/s.next == token/' src/api/server/devices.rs > "$work/src/api/server/devices.rs"
+require_failed_test api::server::devices::tests::snapshots_are_immutable_query_bound_and_single_use --lib
+cp src/api/server/devices.rs "$work/src/api/server/devices.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 138 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 138), ran $rejected" >&2
+[ "$rejected" -ge 141 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 141), ran $rejected" >&2
   exit 1
 }
 

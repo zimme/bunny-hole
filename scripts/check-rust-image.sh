@@ -15,6 +15,12 @@ probe() {
   curl --noproxy '*' --silent --show-error --max-time 5 -H "Host: $host" "$@"
 }
 test "$(probe --fail --retry 5 --retry-connrefused "http://$management/healthz")" = ok
+probe --fail "http://$management/" | grep -q 'Bunny Hole'
+for asset in app.js digest.js style.css; do
+  probe --fail --output /dev/null "http://$management/dashboard/$asset"
+done
+test "$(probe --output /dev/null --write-out '%{http_code}' "http://$management/api/v1/owner/overview")" = 401
+test "$(probe --output /dev/null --write-out '%{http_code}' "http://$application/")" = 404
 path=/.well-known/bunny-hole
 test "$(probe --fail --output /dev/null --write-out '%{content_type}' "http://$management$path")" = application/vnd.bunny-hole.descriptor
 test "$(probe --output /dev/null --write-out '%{http_code}' "http://$application$path")" = 404

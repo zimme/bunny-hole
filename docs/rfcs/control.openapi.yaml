@@ -5,7 +5,9 @@ info:
   summary: Proposed A07 HTTPS management contract for the Rust runtime.
   description: |
     This is a proposed HTTP adapter for the Rust identity, enrollment, owner,
-    and policy models. A07 has not wired these models to an HTTP listener yet.
+    and policy models. Discovery, device enrollment and status, owner sign-in,
+    device review and device decisions are wired locally. First passkey setup
+    is specified separately in docs/rfcs/0002-owner-bootstrap.md.
     The API does not add route or transport capabilities: the policy model
     describes exact HTTP hostnames plus TCP and UDP port grants, while runtime
     forwarding and public listener support remain governed by their work orders.
@@ -32,7 +34,7 @@ info:
     records per page. These are A07 contract targets, not existing HTTP-server
     behavior. A07 must enforce them and rate-limit unauthenticated owner ceremony
     starts and finishes per source before this contract is treated as implemented.
-  x-status: proposed-not-implemented
+  x-status: partially-implemented
   x-model-source:
     - src/identity/mod.rs
     - src/identity/descriptor.rs
@@ -241,16 +243,68 @@ paths:
         "503": { $ref: "#/components/responses/Busy" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/v1/owner/overview:
+    get:
+      operationId: ownerOverview
+      summary: Bounded durable reservations and recent owner events
+      security: [{ OwnerCookie: [] }]
+      responses:
+        "200":
+          description: Up to 100 public bindings and 20 owner events. Stored readiness does not establish a live connection.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reservations, truncated, events]
+                additionalProperties: false
+                properties:
+                  reservations:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      required: [protocol, hostname, port, persistent, state]
+                      additionalProperties: false
+                      properties:
+                        protocol: { type: string, enum: [http, tcp, udp] }
+                        hostname: { type: [string, "null"] }
+                        port: { type: [integer, "null"], minimum: 1, maximum: 65535 }
+                        persistent: { type: boolean }
+                        state: {
+                          type: string,
+                          enum: [
+                            pending,
+                            provisioning,
+                            ready,
+                            offline,
+                            retiring,
+                            failed,
+                          ],
+                        }
+                  truncated: { type: boolean }
+                  events:
+                    type: array
+                    maxItems: 20
+                    items:
+                      type: object
+                      required: [at, event, action]
+                      additionalProperties: false
+                      properties:
+                        at: { $ref: "#/components/schemas/UnixSeconds" }
+                        event: { type: string }
+                        action: { type: [string, "null"] }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { $ref: "#/components/responses/Busy" }
+
   /api/v1/owner/enrollments:
     get:
       tags: [Owner policy]
       operationId: listOwnerEnrollments
       summary: List enrollments for owner review
       description: |
-        Snapshot pagination is a proposed A07 adapter feature. Existing Store
-        methods read one enrollment by ID and do not yet expose a list or stable
-        snapshot cursor. Cursors must be opaque, bounded, and scoped to the host
-        and query; A07 must add the backing read before implementation.
+        Each read requires a current cookie. A process-local snapshot contains up to
+        1024 rows and expires in 60 seconds. Opaque page tokens are single-use and
+        bound to the same status filter. Saturation returns a busy response.
       security: [{ OwnerCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/PageSize"

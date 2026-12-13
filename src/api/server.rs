@@ -16,8 +16,13 @@ use hyper_util::rt::TokioIo;
 use std::{convert::Infallible, io, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 
+mod devices;
 mod enrollment;
+mod owner;
 struct Management {
+    owner: Arc<crate::owner::OwnerAuthority>,
+    readers: tokio::sync::Semaphore,
+    pages: Arc<std::sync::Mutex<devices::Pages>>,
     state: Arc<tokio::sync::Mutex<crate::store::HostState>>,
     limiter: std::sync::Mutex<super::PreAuthLimiter>,
     started: std::time::Instant,
@@ -36,6 +41,9 @@ async fn handle(
             .header(header::CACHE_CONTROL, "no-store")
             .header(header::CONTENT_TYPE, mime)
             .header("x-content-type-options", "nosniff")
+            .header("referrer-policy","no-referrer")
+            .header("x-frame-options","DENY")
+            .header("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
             .body(Full::new(body))
             .unwrap()
     };
@@ -47,9 +55,30 @@ async fn handle(
     if hosts.next().map(|h| h.as_bytes()) != Some(site.host.as_bytes())
         || hosts.next().is_some()
         || req.uri().authority().is_some()
-        || req.uri().query().is_some()
     {
         return missing();
+    }
+    let _permit = if req.method() == Method::POST {
+        let Ok(permit) = site.readers.try_acquire() else {
+            return enrollment::error(503, "busy");
+        };
+        Some(permit)
+    } else {
+        None
+    };
+    let path = req.uri().path();
+    if path == "/api/v1/owner/overview"
+        || path == "/api/v1/owner/enrollments"
+        || path.starts_with("/api/v1/owner/enrollments/")
+        || path == "/api/v1/owner/commands/challenges"
+    {
+        return devices::handle(site, req).await;
+    }
+    if req.uri().query().is_some() {
+        return missing();
+    }
+    if path.starts_with("/api/v1/owner/") {
+        return owner::handle(site, peer, req).await;
     }
     if req.method() == Method::POST {
         let path = req.uri().path();
@@ -71,6 +100,26 @@ async fn handle(
         return missing();
     }
     match req.uri().path() {
+        "/" => reply(
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Bytes::from_static(include_bytes!("../../dashboard/index.html")),
+        ),
+        "/dashboard/style.css" => reply(
+            StatusCode::OK,
+            "text/css",
+            Bytes::from_static(include_bytes!("../../dashboard/style.css")),
+        ),
+        "/dashboard/app.js" => reply(
+            StatusCode::OK,
+            "text/javascript",
+            Bytes::from_static(include_bytes!("../../dashboard/app.js")),
+        ),
+        "/dashboard/digest.js" => reply(
+            StatusCode::OK,
+            "text/javascript",
+            Bytes::from_static(include_bytes!("../../dashboard/digest.js")),
+        ),
         "/.well-known/bunny-hole" => reply(StatusCode::OK, CONTENT_TYPE, site.descriptor.clone()),
         "/healthz" => reply(StatusCode::OK, "text/plain", Bytes::from_static(b"ok\n")),
         _ => missing(),
@@ -122,11 +171,29 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
     let host = config.management_host();
     let management = TcpListener::bind(config.management_listen).await?;
     let application = TcpListener::bind(config.application_listen).await?;
-    let state = tokio::task::spawn_blocking(move || {
-        open_host_state(&config.state_dir, &mut OsEntropy, Duration::from_secs(2))
+    let rp = crate::owner::RelyingParty::new(&host, &format!("https://{host}"))
+        .map_err(|_| io::Error::other("invalid management origin"))?;
+    let (state, owner) = tokio::task::spawn_blocking(move || {
+        let mut state = open_host_state(&config.state_dir, &mut OsEntropy, Duration::from_secs(2))
+            .map_err(|_| io::Error::other("state initialization failed"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| io::Error::other("clock unavailable"))?
+            .as_secs();
+        let (owner, _) = crate::owner::OwnerAuthority::bootstrap(
+            &mut state.store,
+            config.owner_public_key,
+            rp,
+            now,
+        )
+        .map_err(|_| io::Error::other("owner initialization failed"))?;
+        Ok::<_, io::Error>((state, owner))
     })
-    .await?
-    .map_err(|_| io::Error::other("state initialization failed"))?;
+    .await??;
+    eprintln!(
+        "Bunny Hole host fingerprint {}",
+        crate::identity::host_fingerprint(&state.identity.public_key())
+    );
     let descriptor = Descriptor::new(
         &format!("https://{host}"),
         state.identity.public_key(),
@@ -138,6 +205,9 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
     .and_then(|d| d.sign(&state.identity))
     .map_err(|_| io::Error::other("invalid descriptor"))?;
     let site = Management {
+        owner: Arc::new(owner),
+        readers: tokio::sync::Semaphore::new(32),
+        pages: Default::default(),
         state: Arc::new(tokio::sync::Mutex::new(state)),
         limiter: std::sync::Mutex::new(super::PreAuthLimiter::new()),
         started: std::time::Instant::now(),

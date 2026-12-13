@@ -1,0 +1,490 @@
+//! HTTP adapter for owner passkey sign-in and session logout.
+
+use super::Management;
+use crate::{
+    api::{Admission, Purpose},
+    identity::{OsEntropy, hex},
+    owner::{Assertion, CeremonyId, OwnerError, clear_session_cookie},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use bytes::Bytes;
+use http::{Method, Request, Response, StatusCode, header};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    net::IpAddr,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::time::timeout;
+
+const MAX_BODY: usize = 32_768;
+const BODY_DEADLINE: Duration = Duration::from_secs(5);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct FinishInput {
+    ceremony: String,
+    assertion: AssertionInput,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct AssertionInput {
+    pub(super) credential_id: String,
+    #[serde(rename = "clientDataJSON")]
+    pub(super) client_data_json: String,
+    pub(super) authenticator_data: String,
+    pub(super) signature: String,
+    pub(super) user_handle: Option<String>,
+}
+
+fn reply(status: StatusCode, body: Value) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("x-content-type-options", "nosniff")
+        .body(Full::new(body.to_string().into()))
+        .unwrap()
+}
+
+fn error(status: StatusCode, code: &str) -> Response<Full<Bytes>> {
+    let mut id = [0; 16];
+    let request_id = if getrandom::fill(&mut id).is_ok() {
+        hex(&id)
+    } else {
+        "00000000000000000000000000000000".to_owned()
+    };
+    reply(
+        status,
+        json!({"error":{"code":code,"requestId":request_id}}),
+    )
+}
+
+pub(super) fn has_single_header(req: &Request<Incoming>, name: header::HeaderName) -> Option<&str> {
+    let mut values = req.headers().get_all(name).iter();
+    let first = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(first)
+}
+
+pub(super) fn no_body(req: &Request<Incoming>) -> bool {
+    !req.headers().contains_key(header::TRANSFER_ENCODING)
+        && !req.headers().contains_key(header::CONTENT_ENCODING)
+        && (!req.headers().contains_key(header::CONTENT_LENGTH)
+            || has_single_header(req, header::CONTENT_LENGTH) == Some("0"))
+}
+
+pub(super) fn json_body(req: &Request<Incoming>) -> bool {
+    has_single_header(req, header::CONTENT_TYPE) == Some("application/json")
+        && !req.headers().contains_key(header::CONTENT_ENCODING)
+        && !req.headers().contains_key(header::TRANSFER_ENCODING)
+        && has_single_header(req, header::CONTENT_LENGTH)
+            .and_then(|length| length.parse::<usize>().ok())
+            .is_some_and(|length| length <= MAX_BODY)
+}
+
+fn now() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
+}
+
+fn decode(text: &str, max: usize) -> Option<Vec<u8>> {
+    if text.len() > max {
+        return None;
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
+    // Require canonical, unpadded base64url and bound decoded values before passing
+    // them to the WebAuthn verifier.
+    (URL_SAFE_NO_PAD.encode(&bytes) == text).then_some(bytes)
+}
+
+pub(super) fn decode_assertion(input: AssertionInput) -> Option<Assertion> {
+    let credential_id = decode(&input.credential_id, 1364)?;
+    let client_data_json = decode(&input.client_data_json, 5464)?;
+    let authenticator_data = decode(&input.authenticator_data, 5464)?;
+    let signature = decode(&input.signature, 172)?;
+    let user_handle = match input.user_handle {
+        Some(value) => Some(decode(&value, 172)?),
+        None => None,
+    };
+    if !(16..=1023).contains(&credential_id.len())
+        || client_data_json.is_empty()
+        || client_data_json.len() > 4096
+        || authenticator_data.is_empty()
+        || authenticator_data.len() > 4096
+        || signature.is_empty()
+        || signature.len() > 128
+        || user_handle.as_ref().is_some_and(|v| v.len() > 128)
+    {
+        return None;
+    }
+    Some(Assertion {
+        credential_id,
+        client_data_json,
+        authenticator_data,
+        signature,
+        user_handle,
+    })
+}
+
+fn admission(
+    site: &Management,
+    purpose: Purpose,
+    peer: IpAddr,
+) -> Result<(), Response<Full<Bytes>>> {
+    let now_ms = site.started.elapsed().as_millis() as u64;
+    match site
+        .limiter
+        .lock()
+        .map(|mut l| l.admit(purpose, peer, now_ms))
+    {
+        Ok(Admission::Allowed) => Ok(()),
+        Ok(Admission::Limited) => Err(error(StatusCode::TOO_MANY_REQUESTS, "rate-limited")),
+        Err(_) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "internal")),
+    }
+}
+
+pub(super) fn owner_status(err: OwnerError) -> Response<Full<Bytes>> {
+    match err {
+        OwnerError::Busy => error(StatusCode::SERVICE_UNAVAILABLE, "busy"),
+        OwnerError::MissingOrigin => error(StatusCode::FORBIDDEN, "wrong-origin"),
+        OwnerError::WrongOrigin => error(StatusCode::FORBIDDEN, "wrong-origin"),
+        OwnerError::Csrf => error(StatusCode::FORBIDDEN, "csrf"),
+        OwnerError::NoSession => error(StatusCode::UNAUTHORIZED, "unauthorized"),
+        OwnerError::UnknownCeremony => error(StatusCode::UNAUTHORIZED, "unknown-ceremony"),
+        OwnerError::WrongPurpose => error(StatusCode::UNAUTHORIZED, "wrong-purpose"),
+        OwnerError::BadProof
+        | OwnerError::WrongChallenge
+        | OwnerError::BadSignature
+        | OwnerError::CounterRegression
+        | OwnerError::UnknownCredential
+        | OwnerError::RevokedCredential
+        | OwnerError::WrongUser
+        | OwnerError::CrossOrigin
+        | OwnerError::WrongRpId
+        | OwnerError::UserPresence
+        | OwnerError::UserVerification => error(StatusCode::UNAUTHORIZED, "bad-signature"),
+        OwnerError::Malformed => error(StatusCode::BAD_REQUEST, "invalid-request"),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+    }
+}
+
+pub(super) fn cookie_token(req: &Request<Incoming>) -> Option<String> {
+    let mut found = None;
+    for header in req.headers().get_all(header::COOKIE).iter() {
+        let value = header.to_str().ok()?;
+        for field in value.split(';') {
+            let (name, value) = field.trim().split_once('=')?;
+            if name == crate::owner::SESSION_COOKIE {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(value.to_owned());
+            }
+        }
+    }
+    found
+}
+
+pub(super) fn request_options_json(options: &crate::owner::RequestOptions) -> Value {
+    let allow: Vec<String> = options
+        .allow_credentials
+        .iter()
+        .map(|id| URL_SAFE_NO_PAD.encode(id))
+        .collect();
+    json!({
+        "verifier":"passkey", "ceremony":options.ceremony.to_string(),
+        "challenge":URL_SAFE_NO_PAD.encode(options.challenge), "rpId":options.rp_id,
+        "allowCredentials":allow, "timeoutMs":options.timeout_ms, "expiresAt":options.expires_at
+    })
+}
+
+pub(super) async fn handle(
+    site: &Management,
+    peer: IpAddr,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
+    let path = req.uri().path();
+    if req.uri().query().is_some() || req.uri().authority().is_some() {
+        return error(StatusCode::NOT_FOUND, "not-found");
+    }
+    if req.method() == Method::POST && path.starts_with("/api/v1/owner/passkeys/") {
+        return first_passkey(site, peer, req).await;
+    }
+    if req.method() == Method::POST && path == "/api/v1/owner/sign-in/challenges" {
+        if let Err(r) = admission(site, Purpose::OwnerCeremonyStart, peer) {
+            return r;
+        }
+        if !no_body(&req) {
+            return error(StatusCode::BAD_REQUEST, "invalid-request");
+        }
+        let Some(origin) = has_single_header(&req, header::ORIGIN) else {
+            return error(StatusCode::FORBIDDEN, "wrong-origin");
+        };
+        if origin != site.owner.relying_party().origin() {
+            return error(StatusCode::FORBIDDEN, "wrong-origin");
+        }
+        let Some(now) = now() else {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal");
+        };
+        let Ok(mut state) = site.state.clone().try_lock_owned() else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "busy");
+        };
+        let authority = site.owner.clone();
+        return tokio::task::spawn_blocking(move || {
+            let options = match authority.begin_sign_in(&mut state.store, now, &mut OsEntropy) {
+                Ok(v) => v,
+                Err(e) => return owner_status(e),
+            };
+            reply(StatusCode::OK, request_options_json(&options))
+        })
+        .await
+        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "internal"));
+    }
+    if req.method() == Method::POST && path == "/api/v1/owner/sign-in/finish" {
+        if let Err(r) = admission(site, Purpose::OwnerCeremonyFinish, peer) {
+            return r;
+        }
+        let Some(origin) = has_single_header(&req, header::ORIGIN) else {
+            return error(StatusCode::FORBIDDEN, "wrong-origin");
+        };
+        if origin != site.owner.relying_party().origin() {
+            return error(StatusCode::FORBIDDEN, "wrong-origin");
+        }
+        if !json_body(&req) {
+            return error(StatusCode::BAD_REQUEST, "invalid-request");
+        }
+        let body = match timeout(
+            BODY_DEADLINE,
+            Limited::new(req.into_body(), MAX_BODY).collect(),
+        )
+        .await
+        {
+            Ok(Ok(body)) => body.to_bytes(),
+            _ => return error(StatusCode::BAD_REQUEST, "invalid-request"),
+        };
+        let Ok(input) = serde_json::from_slice::<FinishInput>(&body) else {
+            return error(StatusCode::BAD_REQUEST, "invalid-request");
+        };
+        let (Some(ceremony), Some(assertion)) = (
+            CeremonyId::parse(&input.ceremony),
+            decode_assertion(input.assertion),
+        ) else {
+            return error(StatusCode::BAD_REQUEST, "invalid-request");
+        };
+        let Some(now) = now() else {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal");
+        };
+        let Ok(mut state) = site.state.clone().try_lock_owned() else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "busy");
+        };
+        let authority = site.owner.clone();
+        return tokio::task::spawn_blocking(move || {
+            let session = match authority.finish_sign_in(
+                &mut state.store,
+                &ceremony,
+                &assertion,
+                now,
+                &mut OsEntropy,
+            ) {
+                Ok(v) => v,
+                Err(e) => return owner_status(e),
+            };
+            Response::builder()
+                .status(StatusCode::NO_CONTENT)
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("Set-Cookie", session.cookie(now))
+                .header("X-Bunny-Hole-CSRF", session.csrf.expose())
+                .body(Full::new(Bytes::new()))
+                .unwrap()
+        })
+        .await
+        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "internal"));
+    }
+    if req.method() == Method::DELETE && path == "/api/v1/owner/session" {
+        let Some(origin) = has_single_header(&req, header::ORIGIN) else {
+            return error(StatusCode::FORBIDDEN, "wrong-origin");
+        };
+        let Some(csrf) =
+            has_single_header(&req, header::HeaderName::from_static("x-bunny-hole-csrf"))
+        else {
+            return error(StatusCode::FORBIDDEN, "wrong-origin");
+        };
+        if !no_body(&req) {
+            return error(StatusCode::BAD_REQUEST, "invalid-request");
+        }
+        let cookie = cookie_token(&req);
+        let origin = origin.to_owned();
+        let csrf = csrf.to_owned();
+        let Some(now) = now() else {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal");
+        };
+        let Ok(mut state) = site.state.clone().try_lock_owned() else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "busy");
+        };
+        let authority = site.owner.clone();
+        return tokio::task::spawn_blocking(move || {
+            let authenticated = authority.authenticate_write(
+                &mut state.store,
+                cookie.as_deref(),
+                Some(&csrf),
+                Some(&origin),
+                now,
+                &mut OsEntropy,
+            );
+            let session = match authenticated {
+                Ok(v) => v.session,
+                Err(e) => return owner_status(e),
+            };
+            if let Err(e) = authority.sign_out(&mut state.store, session, now) {
+                return owner_status(e);
+            }
+            Response::builder()
+                .status(StatusCode::NO_CONTENT)
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("Set-Cookie", clear_session_cookie())
+                .body(Full::new(Bytes::new()))
+                .unwrap()
+        })
+        .await
+        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "internal"));
+    }
+    error(StatusCode::NOT_FOUND, "not-found")
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedSetup {
+    ceremony: String,
+    signature: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct NewPasskey {
+    ceremony: String,
+    credential_id: String,
+    #[serde(rename = "clientDataJSON")]
+    client_data_json: String,
+    attestation_object: String,
+}
+
+enum Setup {
+    Start,
+    Verify(CeremonyId, [u8; 64]),
+    Finish(CeremonyId, crate::owner::Attestation),
+}
+
+/// Registration is available only on a fresh credential set. No recovery,
+/// credential removal or rotation can be authorized through this endpoint.
+async fn first_passkey(
+    site: &Management,
+    peer: IpAddr,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
+    use super::enrollment::{decode as unhex, error as reject, reply as answer};
+    use crate::owner::OwnerAction;
+    if has_single_header(&req, header::ORIGIN) != Some(site.owner.relying_party().origin()) {
+        return reject(403, "wrong-origin");
+    }
+    let invalid = || reject(400, "invalid-request");
+    let path = req.uri().path();
+    let action = match path {
+        "/api/v1/owner/passkeys/challenges" if no_body(&req) => {
+            if let Err(r) = admission(site, Purpose::OwnerCeremonyStart, peer) {
+                return r;
+            }
+            Setup::Start
+        }
+        "/api/v1/owner/passkeys/options" | "/api/v1/owner/passkeys/finish" if json_body(&req) => {
+            if let Err(r) = admission(site, Purpose::OwnerCeremonyFinish, peer) {
+                return r;
+            }
+            let verify = path.ends_with("/options");
+            let Ok(body) = Limited::new(req.into_body(), MAX_BODY).collect().await else {
+                return invalid();
+            };
+            let bytes = body.to_bytes();
+            if verify {
+                let Ok(input) = serde_json::from_slice::<SignedSetup>(&bytes) else {
+                    return invalid();
+                };
+                let (Some(id), Some(signature)) = (
+                    CeremonyId::parse(&input.ceremony),
+                    unhex::<64>(&input.signature),
+                ) else {
+                    return invalid();
+                };
+                Setup::Verify(id, signature)
+            } else {
+                let Ok(input) = serde_json::from_slice::<NewPasskey>(&bytes) else {
+                    return invalid();
+                };
+                let (
+                    Some(id),
+                    Some(credential_id),
+                    Some(client_data_json),
+                    Some(attestation_object),
+                ) = (
+                    CeremonyId::parse(&input.ceremony),
+                    decode(&input.credential_id, 1364),
+                    decode(&input.client_data_json, 5464),
+                    decode(&input.attestation_object, 21846),
+                )
+                else {
+                    return invalid();
+                };
+                Setup::Finish(
+                    id,
+                    crate::owner::Attestation {
+                        credential_id,
+                        client_data_json,
+                        attestation_object,
+                    },
+                )
+            }
+        }
+        _ => return invalid(),
+    };
+    let Ok(mut state) = site.state.clone().try_lock_owned() else {
+        return reject(503, "busy");
+    };
+    let owner = site.owner.clone();
+    tokio::task::spawn_blocking(move || {
+        let Some(now)=now() else {return reject(500,"internal")};
+        let store=&mut state.store;
+        let (subject,revision)=match owner.credential_set(store){
+            Ok(v)=>v,Err(e)=>return owner_status(e)
+        };
+        if revision != 0 {return reject(409,"conflict")}
+        match action {
+            Setup::Start=>{
+                let request=match owner.begin_key_command(store,OwnerAction::RegisterPasskey,subject,revision,now,&mut OsEntropy){
+                    Ok(v)=>v,Err(e)=>return owner_status(e)
+                };
+                answer(200,json!({"ceremony":request.ceremony.to_string(),"hostKey":hex(store.host_key().as_bytes()),
+                    "subject":hex(subject.as_bytes()),"expectedRevision":revision,"nonce":hex(&request.nonce),"expiresAt":request.expires_at}))
+            }
+            Setup::Verify(id,signature)=>{
+                let command=match owner.finish_key_command(store,&id,&signature,now){
+                    Ok(v)=>v,Err(e)=>return owner_status(e)
+                };
+                let options=match owner.begin_registration(store,command,now,&mut OsEntropy){
+                    Ok(v)=>v,Err(e)=>return owner_status(e)
+                };
+                answer(200,json!({"ceremony":options.ceremony.to_string(),"challenge":URL_SAFE_NO_PAD.encode(options.challenge),
+                    "rpId":options.rp_id,"userId":URL_SAFE_NO_PAD.encode(options.user_id),"timeoutMs":options.timeout_ms,
+                    "excludeCredentials":options.exclude_credentials.iter().map(|id|URL_SAFE_NO_PAD.encode(id)).collect::<Vec<_>>()}))
+            }
+            Setup::Finish(id,attestation)=>{
+                match owner.finish_registration(store,None,&id,&attestation,now){
+                    Ok(_)=>Response::builder().status(204).header(header::CACHE_CONTROL,"no-store").body(Full::new(Bytes::new())).unwrap(),
+                    Err(e)=>owner_status(e)
+                }
+            }
+        }
+    }).await.unwrap_or_else(|_|reject(500,"internal"))
+}

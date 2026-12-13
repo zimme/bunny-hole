@@ -15,6 +15,7 @@
     "noproxy",
     "replacen",
     "serde",
+    "unhex",
     "unsync",
     "addext",
     "affinity",
