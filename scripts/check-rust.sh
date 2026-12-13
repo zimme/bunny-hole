@@ -675,10 +675,83 @@ sed 's/slot: Some(slot),/slot: None,/' src/wss/endpoint.rs > "$work/src/wss/endp
 require_failed_test pending_connections_hold_a_slot_until_bound_or_dropped --test wss
 cp src/wss/endpoint.rs "$work/src/wss/endpoint.rs"
 
+# R03 review fixes.
+# A QUIC peer's close reason decides the fallback: only Unavailable may select WSS.
+sed 's/QuicError::PeerClosed(reason) => classify_reason(\*reason),/QuicError::PeerClosed(_) => FailureClass::TransportUnavailable,/' \
+  src/wss/select.rs > "$work/src/wss/select.rs"
+require_failed_test a_peer_close_reason_decides_the_class_and_only_unavailable_falls_back --test wss
+cp src/wss/select.rs "$work/src/wss/select.rs"
+
+# R02 must carry the host's close reason out of the QUIC error.
+sed 's/QuicError::PeerClosed(reason_from_code(close.error_code.into_inner()))/QuicError::Closed/' \
+  src/quic/endpoint.rs > "$work/src/quic/endpoint.rs"
+require_failed_test a_quic_host_close_with_a_decision_never_selects_the_fallback --test wss
+cp src/quic/endpoint.rs "$work/src/quic/endpoint.rs"
+
+# A reset never follows a partly written frame (the marker would read as payload).
+sed 's/&& !partial/\&\& true/' \
+  src/wss/stream.rs > "$work/src/wss/stream.rs"
+require_failed_test a_reset_in_the_middle_of_a_frame_injects_no_bytes --test wss
+cp src/wss/stream.rs "$work/src/wss/stream.rs"
+
+# shutdown after a reset is an error, not a clean finish.
+sed '/fn poll_shutdown/,/^    }/ s/if let Some(reason) = this.local_reset {/if let Some(reason) = this.local_reset.filter(|_| false) {/' \
+  src/wss/stream.rs > "$work/src/wss/stream.rs"
+require_failed_test shutdown_and_flush_after_a_reset_are_errors --test wss
+cp src/wss/stream.rs "$work/src/wss/stream.rs"
+
+# A Yamux end without END is a reset, never a clean end of stream.
+sed '/ended without END/{n;s/return Poll::Ready(Err(this.fail_read(this.terminal())));/this.read_end = Some(ReadEnd::Eof); return Poll::Ready(Ok(()));/;}' \
+  src/wss/stream.rs > "$work/src/wss/stream.rs"
+require_failed_test wss::stream::tests::a_yamux_end_without_the_end_frame_is_a_reset_not_a_clean_end --lib
+cp src/wss/stream.rs "$work/src/wss/stream.rs"
+
+# DATA frames carry 1..=MAX_CHUNK bytes.
+sed 's/TAG_DATA if (1..=MAX_CHUNK).contains/TAG_DATA if (0..=MAX_CHUNK + 1).contains/' \
+  src/wss/stream.rs > "$work/src/wss/stream.rs"
+require_failed_test wss::stream::tests::data_frames_must_carry_between_one_and_max_chunk_bytes --lib
+cp src/wss/stream.rs "$work/src/wss/stream.rs"
+
+# Only the origin-form request target is upgraded.
+sed 's/if uri.scheme().is_some() || uri.authority().is_some() {/if false {/' \
+  src/wss/endpoint.rs > "$work/src/wss/endpoint.rs"
+require_failed_test only_the_origin_form_target_with_one_host_and_no_query_is_upgraded --test wss
+cp src/wss/endpoint.rs "$work/src/wss/endpoint.rs"
+
+# The WebSocket library must refuse unmasked client frames.
+sed 's/\.accept_unmasked_frames(false)/.accept_unmasked_frames(true)/' \
+  src/wss/endpoint.rs > "$work/src/wss/endpoint.rs"
+require_failed_test unmasked_client_frames_are_a_protocol_violation --test wss
+cp src/wss/endpoint.rs "$work/src/wss/endpoint.rs"
+
+# A closing listener aborts its in-flight handshakes.
+sed 's/handshakes.spawn(async move {/tokio::spawn(async move {/' \
+  src/wss/endpoint.rs > "$work/src/wss/endpoint.rs"
+require_failed_test a_closed_listener_delivers_no_connection_that_finished_late --test wss
+cp src/wss/endpoint.rs "$work/src/wss/endpoint.rs"
+
+# A client refuses any peer stream before it is admitted.
+sed 's/seen: role == Role::Client,/seen: false,/' \
+  src/wss/conn.rs > "$work/src/wss/conn.rs"
+require_failed_test the_client_pending_phase_refuses_any_peer_stream --test wss
+cp src/wss/conn.rs "$work/src/wss/conn.rs"
+
+# A negotiated cap the queue cap cannot carry is refused at bind.
+sed 's/if negotiated_streams > self.plan.streams {/if false {/' \
+  src/wss/conn.rs > "$work/src/wss/conn.rs"
+require_failed_test a_negotiated_cap_above_what_the_queue_cap_carries_is_refused_at_bind --test wss
+cp src/wss/conn.rs "$work/src/wss/conn.rs"
+
+# The connection-wide window ceiling is the queue cap.
+sed 's/set_max_connection_receive_window(Some(self.window))/set_max_connection_receive_window(Some(self.window * 16))/' \
+  src/wss/mod.rs > "$work/src/wss/mod.rs"
+require_failed_test a_grown_window_never_exceeds_the_queue_cap --test wss
+cp src/wss/mod.rs "$work/src/wss/mod.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 104 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 104), ran $rejected" >&2
+[ "$rejected" -ge 116 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 116), ran $rejected" >&2
   exit 1
 }
 
