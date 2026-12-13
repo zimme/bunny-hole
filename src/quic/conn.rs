@@ -5,6 +5,7 @@ use super::{
     AbortOnDrop, AdmittedSession, CancelToken, ChannelBinding, CurrentGeneration, QuicError,
     QuicOptions, StreamBudget, StreamPermit, reason_code, reason_from_code,
 };
+use crate::session::PeerPermit;
 use crate::stream::{ReliableSession, ReliableStream, StreamError};
 use crate::transport::{CloseReason, Generation, Limits, SessionContext, SessionId, Transport};
 use quinn::{ConnectionError, ReadError, VarInt, WriteError};
@@ -266,6 +267,8 @@ pub struct PendingConnection {
     bound: bool,
     /// Holds one of the listener's `max_pending_handshakes` slots until bind or drop.
     slot: Option<OwnedSemaphorePermit>,
+    /// Holds one of the peer's `max_pending_per_peer` slots until bind or drop.
+    peer: Option<PeerPermit>,
     _watchdog: AbortOnDrop,
 }
 
@@ -280,6 +283,7 @@ impl PendingConnection {
         host_budget: Arc<StreamBudget>,
         started: tokio::time::Instant,
         slot: Option<OwnedSemaphorePermit>,
+        peer: Option<PeerPermit>,
     ) -> Self {
         let link = Link::new(conn, &limits);
         let deadline = started + limits.handshake_timeout();
@@ -298,6 +302,7 @@ impl PendingConnection {
             host_budget,
             bound: false,
             slot,
+            peer,
             _watchdog: watchdog,
         }
     }
@@ -334,6 +339,12 @@ impl PendingConnection {
         ))
     }
 
+    /// Refuse this connection with a typed reason (A05 handshake failure). The peer sees
+    /// `reason` as the connection close code.
+    pub fn refuse(self, reason: CloseReason) {
+        self.link.close_local(reason);
+    }
+
     fn reject(self, reason: CloseReason, error: QuicError) -> QuicError {
         self.link.close_local(reason);
         error
@@ -360,6 +371,9 @@ impl PendingConnection {
         if !admitted.current_generation.is_current(admitted.generation) {
             return Err(self.reject(CloseReason::Superseded, QuicError::StaleGeneration));
         }
+        if let Some(reason) = admitted.cancel.reason() {
+            return Err(self.reject(reason, QuicError::Cancelled(reason)));
+        }
         let expected = match self.link.export_binding(admitted.session) {
             Ok(binding) => binding,
             Err(e) => return Err(self.reject(CloseReason::Internal, e)),
@@ -380,6 +394,7 @@ impl PendingConnection {
 
         self.bound = true;
         drop(self.slot.take());
+        drop(self.peer.take());
         // Admission verified: open the stream and data windows. The wire allows one
         // extra stream for the control stream, which stays open; excess peer streams
         // beyond the negotiated cap are refused locally and counted.

@@ -1007,6 +1007,7 @@ async fn pending_connections_hold_a_slot_until_bound_or_dropped() {
     let options = QuicOptions {
         datagrams: false,
         max_pending_handshakes: 2,
+        ..QuicOptions::default()
     };
     let env = Env::with_options(Limits::default(), options);
     let (c1, s1) = env.pending().await;
@@ -1032,6 +1033,7 @@ async fn a_stalled_server_side_handshake_times_out_and_frees_its_slot() {
     let options = QuicOptions {
         datagrams: false,
         max_pending_handshakes: 1,
+        ..QuicOptions::default()
     };
     let env = Env::with_options(short, options);
     // Only the client's first packet reaches the server: the handshake never completes.

@@ -169,7 +169,7 @@ fn unsupported_version_and_unknown_kind_are_rejected() {
             FrameError::UnsupportedVersion(v)
         );
     }
-    for k in [0u8, 10, 255] {
+    for k in [0u8, 13, 255] {
         assert_eq!(
             decode_frame(&frame(WIRE_VERSION, k, &[]), &limits()).unwrap_err(),
             FrameError::UnknownKind(k)
@@ -324,7 +324,7 @@ fn zero_and_out_of_range_ids_are_rejected() {
 
 #[test]
 fn unknown_close_reason_is_rejected() {
-    for code in [0u8, 11, 255] {
+    for code in [0u8, 14, 255] {
         assert_eq!(
             decode_frame(&frame(WIRE_VERSION, 9, &field(0x0A, &[code])), &limits()).unwrap_err(),
             FrameError::InvalidValue(0x0A)
@@ -1189,4 +1189,164 @@ fn nothing_is_admitted_after_close() {
     ] {
         assert_eq!(c.admit(&m), Err(AdmitError::Closed), "{m:?}");
     }
+}
+
+// ---- A05 handshake frames ----
+
+fn handshake_messages() -> Vec<Message> {
+    let session = SessionId::new([0xA5; 16]).unwrap();
+    vec![
+        Message::Challenge {
+            session,
+            nonce: Opaque([1; 32]),
+            expires_in_ms: MAX_PROOF_WINDOW_MS,
+        },
+        Message::Authenticate {
+            enrollment: Opaque([2; 16]),
+            device_key: Opaque([3; 32]),
+            max_streams: ceiling::STREAMS,
+            max_datagram_bytes: ceiling::DATAGRAM_BYTES,
+            signature: Opaque([4; 64]),
+        },
+        Message::Admission {
+            session,
+            generation: Generation::new(MAX_ID).unwrap(),
+            expires_in_ms: 1,
+            signature: Opaque([5; 64]),
+        },
+    ]
+}
+
+#[test]
+fn handshake_frames_round_trip_fit_their_caps_and_are_not_admitted_once_established() {
+    for m in handshake_messages() {
+        let bytes = encode_frame(&m, &limits()).unwrap();
+        // Every field is present at its fixed size, so the frame is the kind's maximum
+        // and fits the minimum control cap.
+        let min = Limits::new(LimitsConfig {
+            max_control_frame_bytes: MIN_CONTROL_FRAME_BYTES,
+            ..LimitsConfig::default()
+        })
+        .unwrap();
+        assert_eq!(
+            decode_frame(&bytes, &min).unwrap(),
+            (m.clone(), bytes.len())
+        );
+        assert_eq!(read_frame(&mut bytes.as_slice(), &limits()).unwrap(), m);
+        for cut in 0..bytes.len() {
+            assert!(decode_frame(&bytes[..cut], &limits()).is_err());
+        }
+        let mut c = context(false, limits());
+        assert_eq!(c.admit(&m), Err(AdmitError::UnexpectedMessage));
+    }
+    for reason in [
+        CloseReason::AuthenticationFailed,
+        CloseReason::NotEnrolled,
+        CloseReason::PendingApproval,
+    ] {
+        let m = Message::Close { reason };
+        let bytes = encode_frame(&m, &limits()).unwrap();
+        assert_eq!(decode_frame(&bytes, &limits()).unwrap().0, m);
+    }
+    assert_eq!(CloseReason::ALL.len(), 13);
+}
+
+#[test]
+fn handshake_frames_reject_bad_windows_sizes_and_zero_identifiers() {
+    let session = SessionId::new([0xA5; 16]).unwrap();
+    for expires_in_ms in [0, MAX_PROOF_WINDOW_MS + 1] {
+        let m = Message::Challenge {
+            session,
+            nonce: Opaque([1; 32]),
+            expires_in_ms,
+        };
+        assert_eq!(
+            encode_frame(&m, &limits()).unwrap_err(),
+            FrameError::InvalidValue(0x14)
+        );
+    }
+    let auth = |max_streams, max_datagram_bytes| Message::Authenticate {
+        enrollment: Opaque([2; 16]),
+        device_key: Opaque([3; 32]),
+        max_streams,
+        max_datagram_bytes,
+        signature: Opaque([4; 64]),
+    };
+    assert!(encode_frame(&auth(0, 0), &limits()).is_err());
+    assert!(encode_frame(&auth(ceiling::STREAMS + 1, 0), &limits()).is_err());
+    assert!(encode_frame(&auth(1, ceiling::DATAGRAM_BYTES + 1), &limits()).is_err());
+    // Wire values: a zero session, a short nonce and a zero generation.
+    let zero_session = [
+        field(0x0E, &[0; 16]),
+        field(0x10, &[1; 32]),
+        field(0x14, &1000u32.to_be_bytes()),
+    ]
+    .concat();
+    assert_eq!(
+        decode_frame(&frame(WIRE_VERSION, 10, &zero_session), &limits()).unwrap_err(),
+        FrameError::InvalidValue(0x0E)
+    );
+    let short_nonce = [
+        field(0x0E, &[1; 16]),
+        field(0x10, &[1; 31]),
+        field(0x14, &1000u32.to_be_bytes()),
+    ]
+    .concat();
+    assert_eq!(
+        decode_frame(&frame(WIRE_VERSION, 10, &short_nonce), &limits()).unwrap_err(),
+        FrameError::InvalidValue(0x10)
+    );
+    let zero_generation = [
+        field(0x0E, &[1; 16]),
+        field(0x0F, &0u64.to_be_bytes()),
+        field(0x14, &1000u32.to_be_bytes()),
+        field(0x13, &[0; 64]),
+    ]
+    .concat();
+    assert_eq!(
+        decode_frame(&frame(WIRE_VERSION, 12, &zero_generation), &limits()).unwrap_err(),
+        FrameError::InvalidValue(0x0F)
+    );
+    // A handshake field in a frame that does not allow it.
+    let p = [field(NONCE, &[0; 8]), field(0x0F, &1u64.to_be_bytes())].concat();
+    assert_eq!(
+        decode_frame(&frame(WIRE_VERSION, PING, &p), &limits()).unwrap_err(),
+        FrameError::UnexpectedField(0x0F)
+    );
+    // Debug never prints the nonce, key, enrollment or signature bytes.
+    let out = format!("{:?}", handshake_messages());
+    for needle in ["[1, 1", "[2, 2", "[3, 3", "[4, 4", "[5, 5"] {
+        assert!(!out.contains(needle), "{out}");
+    }
+}
+
+#[test]
+fn hello_ack_binds_only_a_negotiation_of_the_offer() {
+    let offer = quic(false);
+    let n = offer.bind_ack(&quic(false), &limits(), 8, 0).unwrap();
+    assert_eq!(n.max_streams(), Some(8));
+    assert!(!n.udp_available());
+    // Datagrams that were not offered, another transport, or limits above local.
+    assert_eq!(
+        offer.bind_ack(&quic(true), &limits(), 8, 1200),
+        Err(CapabilityError::InvalidAck)
+    );
+    assert_eq!(
+        offer.bind_ack(
+            &Capabilities::new(Transport::Wss, false).unwrap(),
+            &limits(),
+            8,
+            0
+        ),
+        Err(CapabilityError::TransportMismatch)
+    );
+    assert_eq!(
+        offer.bind_ack(&quic(false), &limits(), 129, 0),
+        Err(CapabilityError::InvalidAck)
+    );
+    let n = quic(true)
+        .bind_ack(&quic(true), &limits(), 8, 1000)
+        .unwrap();
+    assert!(n.udp_available());
+    assert_eq!(n.max_datagram_bytes(), Some(1000));
 }

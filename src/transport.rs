@@ -31,6 +31,31 @@
 //!
 //! No `Debug`, `Display` or error output includes peer-supplied strings or viewer
 //! addresses.
+//!
+//! # Session handshake (A05)
+//!
+//! Kinds 10–12 carry the A05 transcript on the control stream. The order, the signed
+//! messages and the phase deadlines are specified and enforced in [`crate::session`]:
+//!
+//! ```text
+//! connector                                host
+//!   Hello { transport, datagrams }   --->                       (offer)
+//!                                    <---  Challenge { session, nonce, expires_in_ms }
+//!   Authenticate { enrollment, device key, max_streams,
+//!                  max_datagram_bytes, signature }  --->
+//!                                    <---  HelloAck { negotiated capabilities, limits }
+//!                                    <---  Admission { session, generation,
+//!                                                      expires_in_ms, signature }
+//! ```
+//!
+//! `HelloAck` carries the **negotiated** result, never an offer: its transport equals
+//! the connector's, it has datagrams only if both sides offered them, and its limits
+//! are the minimum of the host's and the connector's (sent in `Authenticate`). Both
+//! sides build the same [`Negotiated`] from it ([`Capabilities::bind_ack`]). A failed
+//! handshake ends with `Close` carrying a typed [`CloseReason`]; a superseded session
+//! is closed with [`CloseReason::Superseded`]. Identity is still never trusted from a
+//! frame: the device key and enrollment in `Authenticate` only select what the
+//! signature must prove, and the host rechecks them against its store.
 
 use crate::Endpoint;
 use std::collections::BTreeSet;
@@ -46,6 +71,8 @@ pub const WIRE_VERSION: u8 = 1;
 pub const HEADER_LEN: usize = 6;
 /// Largest valid numeric identifier (fits a QUIC variable-length integer).
 pub const MAX_ID: u64 = (1 << 62) - 1;
+/// Longest validity a challenge or admission may carry: 60 seconds.
+pub const MAX_PROOF_WINDOW_MS: u32 = 60_000;
 
 /// Slack above the largest legitimate payload of a kind, reserved for future optional
 /// fields a receiver would skip. Anything beyond it is rejected before it is read.
@@ -62,6 +89,9 @@ const fn kind_payload_max(kind: u8) -> u32 {
         6 | 8 => 15,                       // StreamClose, AssociationClose
         7 => 27,                           // AssociationOpen
         9 => 4,                            // Close
+        10 => 19 + 35 + 7,                 // Challenge
+        11 => 19 + 35 + 7 + 7 + 67,        // Authenticate
+        12 => 19 + 11 + 7 + 67,            // Admission
         _ => 0,
     }
 }
@@ -229,6 +259,23 @@ impl Capabilities {
             max_streams: None,
             max_datagram_bytes: None,
         })
+    }
+
+    /// The connector's view of a received `HelloAck`: `self` is what it offered. The
+    /// acknowledged capabilities must be a negotiation of that offer (same transport,
+    /// datagrams only if offered) and the limits must be within the local ones.
+    pub fn bind_ack(
+        &self,
+        ack: &Capabilities,
+        local: &Limits,
+        max_streams: u32,
+        max_datagram_bytes: u32,
+    ) -> Result<Negotiated, CapabilityError> {
+        if ack.datagrams && !self.datagrams {
+            return Err(CapabilityError::InvalidAck);
+        }
+        self.negotiate(ack)?
+            .with_ack(local, max_streams, max_datagram_bytes)
     }
 }
 
@@ -470,10 +517,19 @@ pub enum CloseReason {
     ProtocolError,
     Unavailable,
     Internal,
+    /// The device proof (or, on the connector, the host admission) did not verify, or
+    /// the presented key was malformed.
+    AuthenticationFailed,
+    /// No enrollment with that ID is held by the proven key. Unknown and foreign
+    /// enrollments are deliberately identical.
+    NotEnrolled,
+    /// The proven key's enrollment awaits owner approval (or its approval window
+    /// passed). Only the key's holder can learn this, as in A02.
+    PendingApproval,
 }
 
 impl CloseReason {
-    const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Normal,
         Self::Cancelled,
         Self::Timeout,
@@ -484,6 +540,9 @@ impl CloseReason {
         Self::ProtocolError,
         Self::Unavailable,
         Self::Internal,
+        Self::AuthenticationFailed,
+        Self::NotEnrolled,
+        Self::PendingApproval,
     ];
 
     fn code(self) -> u8 {
@@ -514,6 +573,17 @@ impl Viewer {
 impl fmt::Debug for Viewer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Viewer(<redacted>)")
+    }
+}
+
+/// Fixed-size handshake bytes (nonce, key, enrollment, signature). Not secrets, but
+/// never printed: `Debug` shows only the length.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct Opaque<const N: usize>(pub [u8; N]);
+
+impl<const N: usize> fmt::Debug for Opaque<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Opaque<{N}>(<redacted>)")
     }
 }
 
@@ -582,6 +652,29 @@ pub enum Message {
     Close {
         reason: CloseReason,
     },
+    /// Host to connector: the session ID the channel binding is derived for and a fresh
+    /// random nonce the device must sign within `expires_in_ms`.
+    Challenge {
+        session: SessionId,
+        nonce: Opaque<32>,
+        expires_in_ms: u32,
+    },
+    /// Connector to host: the device proof over the challenge transcript, plus the
+    /// connector's own per-session limits (zero datagram bytes without datagrams).
+    Authenticate {
+        enrollment: Opaque<16>,
+        device_key: Opaque<32>,
+        max_streams: u32,
+        max_datagram_bytes: u32,
+        signature: Opaque<64>,
+    },
+    /// Host to connector: the host-signed, single-use admission for this connection.
+    Admission {
+        session: SessionId,
+        generation: Generation,
+        expires_in_ms: u32,
+        signature: Opaque<64>,
+    },
 }
 
 // ---------------------------------------------------------------------------------
@@ -631,7 +724,7 @@ impl std::error::Error for FrameError {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdmitError {
-    /// Hello/HelloAck are only valid before a context exists.
+    /// Handshake messages are only valid before a context exists.
     UnexpectedMessage,
     /// The peer sent Close; nothing further is admitted.
     Closed,
@@ -681,10 +774,17 @@ mod tag {
     pub const NONCE: u8 = 0x0B;
     pub const MAX_STREAMS: u8 = 0x0C;
     pub const MAX_DATAGRAM: u8 = 0x0D;
+    pub const SESSION: u8 = 0x0E;
+    pub const GENERATION: u8 = 0x0F;
+    pub const CHALLENGE: u8 = 0x10;
+    pub const ENROLLMENT: u8 = 0x11;
+    pub const DEVICE_KEY: u8 = 0x12;
+    pub const SIGNATURE: u8 = 0x13;
+    pub const EXPIRES: u8 = 0x14;
     /// Optional: unknown receivers would skip it.
     pub const VIEWER: u8 = 0x81;
     pub const OPTIONAL: u8 = 0x80;
-    pub const KNOWN: [u8; 13] = [
+    pub const KNOWN: [u8; 20] = [
         TRANSPORT,
         DATAGRAMS,
         STREAM,
@@ -697,6 +797,13 @@ mod tag {
         NONCE,
         MAX_STREAMS,
         MAX_DATAGRAM,
+        SESSION,
+        GENERATION,
+        CHALLENGE,
+        ENROLLMENT,
+        DEVICE_KEY,
+        SIGNATURE,
+        EXPIRES,
         VIEWER,
     ];
 }
@@ -711,6 +818,9 @@ mod kind {
     pub const ASSOCIATION_OPEN: u8 = 7;
     pub const ASSOCIATION_CLOSE: u8 = 8;
     pub const CLOSE: u8 = 9;
+    pub const CHALLENGE: u8 = 10;
+    pub const AUTHENTICATE: u8 = 11;
+    pub const ADMISSION: u8 = 12;
 }
 
 const PROTO_HTTP: u8 = 1;
@@ -725,7 +835,7 @@ pub struct Header {
 }
 
 fn known_kind(k: u8) -> bool {
-    (kind::HELLO..=kind::CLOSE).contains(&k)
+    (kind::HELLO..=kind::ADMISSION).contains(&k)
 }
 
 /// Check version, kind and the declared length against the cap. This is the only place
@@ -855,6 +965,12 @@ impl<'a> Fields<'a> {
         NonZeroU16::new(u16::from_be_bytes(b)).ok_or(FrameError::InvalidValue(t))
     }
 
+    fn bytes<const N: usize>(&self, t: u8) -> Result<[u8; N], FrameError> {
+        self.req(t)?
+            .try_into()
+            .map_err(|_| FrameError::InvalidValue(t))
+    }
+
     fn id<T>(&self, t: u8, make: fn(u64) -> Result<T, IdError>) -> Result<T, FrameError> {
         make(self.u64(t)?).map_err(|_| FrameError::InvalidValue(t))
     }
@@ -930,6 +1046,24 @@ impl Message {
                 target: OpenTarget::Http { host },
                 ..
             }) if !valid_host(host) => Err(FrameError::InvalidValue(tag::HOST)),
+            Message::Challenge { expires_in_ms, .. } | Message::Admission { expires_in_ms, .. }
+                if !(1..=MAX_PROOF_WINDOW_MS).contains(expires_in_ms) =>
+            {
+                Err(FrameError::InvalidValue(tag::EXPIRES))
+            }
+            Message::Authenticate {
+                max_streams,
+                max_datagram_bytes,
+                ..
+            } => {
+                if *max_streams == 0 || *max_streams > ceiling::STREAMS {
+                    return Err(FrameError::InvalidValue(tag::MAX_STREAMS));
+                }
+                if *max_datagram_bytes > ceiling::DATAGRAM_BYTES {
+                    return Err(FrameError::InvalidValue(tag::MAX_DATAGRAM));
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -1045,6 +1179,35 @@ fn decode_fields(kind: u8, payload: &[u8]) -> Result<Message, FrameError> {
                 reason: f.reason()?,
             })
         }
+        kind::CHALLENGE => {
+            f.allow(&[SESSION, CHALLENGE, EXPIRES])?;
+            Ok(Message::Challenge {
+                session: SessionId::new(f.bytes(SESSION)?)
+                    .map_err(|_| FrameError::InvalidValue(SESSION))?,
+                nonce: Opaque(f.bytes(CHALLENGE)?),
+                expires_in_ms: f.u32(EXPIRES)?,
+            })
+        }
+        kind::AUTHENTICATE => {
+            f.allow(&[ENROLLMENT, DEVICE_KEY, MAX_STREAMS, MAX_DATAGRAM, SIGNATURE])?;
+            Ok(Message::Authenticate {
+                enrollment: Opaque(f.bytes(ENROLLMENT)?),
+                device_key: Opaque(f.bytes(DEVICE_KEY)?),
+                max_streams: f.u32(MAX_STREAMS)?,
+                max_datagram_bytes: f.u32(MAX_DATAGRAM)?,
+                signature: Opaque(f.bytes(SIGNATURE)?),
+            })
+        }
+        kind::ADMISSION => {
+            f.allow(&[SESSION, GENERATION, EXPIRES, SIGNATURE])?;
+            Ok(Message::Admission {
+                session: SessionId::new(f.bytes(SESSION)?)
+                    .map_err(|_| FrameError::InvalidValue(SESSION))?,
+                generation: f.id(GENERATION, Generation::new)?,
+                expires_in_ms: f.u32(EXPIRES)?,
+                signature: Opaque(f.bytes(SIGNATURE)?),
+            })
+        }
         other => Err(FrameError::UnknownKind(other)),
     }
 }
@@ -1143,6 +1306,42 @@ pub fn encode_frame(message: &Message, limits: &Limits) -> Result<Vec<u8>, Frame
         Message::Close { reason } => {
             put(&mut p, REASON, &[reason.code()])?;
             kind::CLOSE
+        }
+        Message::Challenge {
+            session,
+            nonce,
+            expires_in_ms,
+        } => {
+            put(&mut p, SESSION, session.as_bytes())?;
+            put(&mut p, CHALLENGE, &nonce.0)?;
+            put(&mut p, EXPIRES, &expires_in_ms.to_be_bytes())?;
+            kind::CHALLENGE
+        }
+        Message::Authenticate {
+            enrollment,
+            device_key,
+            max_streams,
+            max_datagram_bytes,
+            signature,
+        } => {
+            put(&mut p, ENROLLMENT, &enrollment.0)?;
+            put(&mut p, DEVICE_KEY, &device_key.0)?;
+            put(&mut p, MAX_STREAMS, &max_streams.to_be_bytes())?;
+            put(&mut p, MAX_DATAGRAM, &max_datagram_bytes.to_be_bytes())?;
+            put(&mut p, SIGNATURE, &signature.0)?;
+            kind::AUTHENTICATE
+        }
+        Message::Admission {
+            session,
+            generation,
+            expires_in_ms,
+            signature,
+        } => {
+            put(&mut p, SESSION, session.as_bytes())?;
+            put(&mut p, GENERATION, &generation.get().to_be_bytes())?;
+            put(&mut p, EXPIRES, &expires_in_ms.to_be_bytes())?;
+            put(&mut p, SIGNATURE, &signature.0)?;
+            kind::ADMISSION
         }
     };
     let cap = payload_cap(kind, limits);
@@ -1270,7 +1469,11 @@ impl SessionContext {
             return Err(AdmitError::Closed);
         }
         match message {
-            Message::Hello { .. } | Message::HelloAck { .. } => Err(AdmitError::UnexpectedMessage),
+            Message::Hello { .. }
+            | Message::HelloAck { .. }
+            | Message::Challenge { .. }
+            | Message::Authenticate { .. }
+            | Message::Admission { .. } => Err(AdmitError::UnexpectedMessage),
             Message::Ping { .. } | Message::Pong { .. } => Ok(None),
             Message::Close { .. } => {
                 self.closed = true;

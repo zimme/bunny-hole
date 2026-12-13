@@ -34,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("v1.sql"),
     include_str!("v2.sql"),
     include_str!("v3.sql"),
+    include_str!("v4.sql"),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

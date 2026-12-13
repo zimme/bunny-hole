@@ -13,9 +13,13 @@
 //!    bidirectional stream (the control stream), the connection receive window is one
 //!    stream window, and on the listener the connection holds one of the
 //!    `max_pending_handshakes` slots from the first packet until bind or drop (excess
-//!    connections are refused). It carries a single control stream
+//!    connections are refused) and, once the QUIC handshake validated its address, one
+//!    of its peer's `max_pending_per_peer` slots (excess is closed with
+//!    `LimitExceeded`). It carries a single control stream
 //!    ([`PendingConnection::control`]) on which A05 runs its challenge and admission
-//!    transcript. The whole pending phase is bounded by the same handshake deadline: a
+//!    transcript ([`crate::session::accept_quic`], [`crate::session::connect_quic`]);
+//!    a failed handshake is closed with its typed reason
+//!    ([`PendingConnection::refuse`]). The whole pending phase is bounded by the same handshake deadline: a
 //!    connection that is not bound in time is closed with `CloseReason::Timeout`.
 //! 3. A05 hands the result back as an [`AdmittedSession`] and
 //!    [`PendingConnection::bind`] verifies it against **this** connection and yields a
@@ -39,7 +43,8 @@
 //!   session. It is derived from the TLS 1.3 exporter and is not a secret.
 //! * `expires_at`: the admission's monotonic expiry (at most the 60 second window).
 //! * `cancel`: a [`CancelToken`] whose trigger A05 keeps. Cancelling, or dropping the
-//!   trigger, closes the connection and every stream.
+//!   trigger, closes the connection and every stream; a token already cancelled (for
+//!   example by revocation during the handshake) makes `bind` fail.
 //!
 //! The admission is consumed by value, so it cannot be bound twice.
 //!
@@ -88,6 +93,10 @@ pub struct QuicOptions {
     pub datagrams: bool,
     /// Upper bound on connections still in their TLS/QUIC handshake. Excess is refused.
     pub max_pending_handshakes: u32,
+    /// Upper bound on unadmitted connections from one peer (an IPv4 address or an IPv6
+    /// /64), counted once its QUIC handshake completed and therefore its address was
+    /// validated, until bind or drop. Excess is closed with `LimitExceeded`.
+    pub max_pending_per_peer: u32,
 }
 
 impl Default for QuicOptions {
@@ -95,6 +104,7 @@ impl Default for QuicOptions {
         Self {
             datagrams: false,
             max_pending_handshakes: 64,
+            max_pending_per_peer: 8,
         }
     }
 }
@@ -127,6 +137,8 @@ pub enum QuicError {
     DatagramsUnsupported,
     /// The lease set is inconsistent.
     Leases(AdmitError),
+    /// The session was cancelled (for example revoked) before it was bound.
+    Cancelled(CloseReason),
 }
 
 impl fmt::Display for QuicError {
@@ -145,6 +157,7 @@ impl fmt::Display for QuicError {
             Self::Unbound => f.write_str("negotiation lacks acknowledged limits"),
             Self::DatagramsUnsupported => f.write_str("datagrams are not enabled on this endpoint"),
             Self::Leases(e) => write!(f, "invalid leases: {e}"),
+            Self::Cancelled(r) => write!(f, "session cancelled before bind ({r:?})"),
         }
     }
 }
@@ -168,6 +181,9 @@ pub(crate) fn reason_code(reason: CloseReason) -> u32 {
         CloseReason::ProtocolError => 8,
         CloseReason::Unavailable => 9,
         CloseReason::Internal => 10,
+        CloseReason::AuthenticationFailed => 11,
+        CloseReason::NotEnrolled => 12,
+        CloseReason::PendingApproval => 13,
     }
 }
 
@@ -183,6 +199,9 @@ pub(crate) fn reason_from_code(code: u64) -> CloseReason {
         7 => CloseReason::LimitExceeded,
         9 => CloseReason::Unavailable,
         10 => CloseReason::Internal,
+        11 => CloseReason::AuthenticationFailed,
+        12 => CloseReason::NotEnrolled,
+        13 => CloseReason::PendingApproval,
         _ => CloseReason::ProtocolError,
     }
 }
@@ -233,6 +252,19 @@ impl CurrentGeneration {
         Self(Arc::new(watch::channel(generation.get()).0))
     }
 
+    /// No generation is current any more (the enrollment was revoked). Terminal: a
+    /// later `advance` cannot revive it.
+    pub fn retire(&self) {
+        self.0.send_if_modified(|current| {
+            if *current == u64::MAX {
+                false
+            } else {
+                *current = u64::MAX;
+                true
+            }
+        });
+    }
+
     /// Move forward only; a lower or equal value is ignored.
     pub fn advance(&self, generation: Generation) {
         self.0.send_if_modified(|current| {
@@ -279,6 +311,11 @@ impl CancelTrigger {
 impl CancelToken {
     pub fn is_cancelled(&self) -> bool {
         self.0.borrow().is_some()
+    }
+
+    /// The reason, once cancelled.
+    pub fn reason(&self) -> Option<CloseReason> {
+        *self.0.borrow()
     }
 
     /// Resolves with the reason when cancelled; a dropped trigger counts as `Cancelled`.

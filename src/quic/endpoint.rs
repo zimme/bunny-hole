@@ -2,6 +2,7 @@
 
 use super::conn::{PendingConnection, Role, transport_config};
 use super::{AbortOnDrop, QuicError, QuicOptions, ServerTls, StreamBudget, TrustRoot};
+use crate::session::PeerLimiter;
 use crate::transport::{CloseReason, Limits};
 use quinn::ConnectionError;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -48,11 +49,16 @@ impl QuicListener {
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
         let endpoint = quinn::Endpoint::server(server, addr).map_err(|_| QuicError::Bind)?;
         let (tx, rx) = mpsc::channel(ACCEPT_BACKLOG);
+        if options.max_pending_per_peer == 0 {
+            return Err(QuicError::Config("max_pending_per_peer must be non-zero"));
+        }
         let slots = Arc::new(Semaphore::new(options.max_pending_handshakes as usize));
+        let peers = PeerLimiter::new(options.max_pending_per_peer);
         let acceptor = tokio::spawn(accept_loop(
             endpoint.clone(),
             tx,
             slots,
+            peers,
             limits,
             options,
             budget,
@@ -100,6 +106,7 @@ async fn accept_loop(
     endpoint: quinn::Endpoint,
     tx: mpsc::Sender<PendingConnection>,
     slots: Arc<Semaphore>,
+    peers: Arc<PeerLimiter>,
     limits: Limits,
     options: QuicOptions,
     budget: Arc<StreamBudget>,
@@ -111,12 +118,22 @@ async fn accept_loop(
         };
         let tx = tx.clone();
         let budget = Arc::clone(&budget);
+        let peers = Arc::clone(&peers);
         tokio::spawn(async move {
             let started = Instant::now();
             let Ok(connecting) = incoming.accept() else {
                 return;
             };
             let Ok(Ok(conn)) = timeout(limits.handshake_timeout(), connecting).await else {
+                return;
+            };
+            // The completed handshake validated the peer address, so spoofed packets
+            // cannot spend another peer's slots. Held until bind or drop.
+            let Some(peer) = peers.try_acquire(conn.remote_address().ip()) else {
+                conn.close(
+                    quinn::VarInt::from_u32(super::reason_code(CloseReason::LimitExceeded)),
+                    b"",
+                );
                 return;
             };
             // The slot moves into the pending connection and is held until it is bound
@@ -130,6 +147,7 @@ async fn accept_loop(
                 budget,
                 started,
                 Some(slot),
+                Some(peer),
             );
             // A full backlog or a closed listener drops it, which closes the connection.
             let _ = tx.try_send(pending);
@@ -193,6 +211,7 @@ impl QuicConnector {
             self.options,
             Arc::clone(&self.budget),
             started,
+            None,
             None,
         ))
     }
