@@ -394,10 +394,24 @@ impl HostAuthenticator {
 
         // Final active-device check and generation. The session stays pending, and the
         // live one untouched, until the transport binds it (`SessionHandle::activate`).
-        let issued = self
-            .owner
-            .issue(enrollment, device, session)
-            .map_err(issuance_error)?;
+        let owner = Arc::clone(&self.owner);
+        // One blocking job per store. The job owns the permit even if its caller
+        // times out. A result abandoned by the caller drops its pending handle.
+        let issued = timeout_at(Instant::now() + phase_timeout, async move {
+            let permit = Arc::clone(&owner.issuance)
+                .acquire_owned()
+                .await
+                .map_err(|_| HandshakeError::Internal)?;
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                owner.issue(enrollment, device, session)
+            })
+            .await
+            .map_err(|_| HandshakeError::Internal)?
+            .map_err(issuance_error)
+        })
+        .await
+        .map_err(|_| HandshakeError::Timeout)??;
         if let Some(reason) = issued.token.reason() {
             return Err(reason_error(reason));
         }

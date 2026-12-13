@@ -175,11 +175,14 @@ passes `SessionHandle::device()` to `request_route`/`release_route`, and checks
 `SessionHandle::is_current()` before dispatch. A07 owns `Arc<Mutex<Store>>` and the
 policy `Clock`, calls `SessionOwner::process_disconnects` at startup and after every
 revocation, and `shutdown` on drain. C02 supplies the pinned host key, enrollment ID and
-a `DeviceSigner`, and loops with `ReconnectPolicy`. Residual: SQLite runs on the async
-caller under a blocking mutex; a connector that confirms the admission and then fails to
-bind still supersedes its predecessor (it holds the device key and retries); session
-issuance is not audited; the connector's admission expiry is measured from receipt;
-`tests/sessions.rs` needs the whole 127.0.0.0/8 on loopback (Linux, as in CI).
+a `DeviceSigner`, and loops with `ReconnectPolicy`. Issuance uses one blocking job per
+session owner with a phase deadline. The [shutdown race test](../../tests/sessions.rs)
+covers a blocked store and the post-transaction shutdown check. Disconnect processing
+still runs synchronous SQLite queries on its async caller; a connector that confirms the
+admission and then fails to bind still supersedes its predecessor (it holds the device
+key and retries); session issuance is not audited; the connector's admission expiry is
+measured from receipt; `tests/sessions.rs` needs the whole 127.0.0.0/8 on loopback
+(Linux, as in CI).
 
 ## A06 — Reservations, leases and dispatch
 

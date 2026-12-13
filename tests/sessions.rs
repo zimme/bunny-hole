@@ -2273,3 +2273,54 @@ async fn relay_from(server: SocketAddr, source: Ipv4Addr) -> Relay {
         _task: task,
     }
 }
+
+#[tokio::test]
+async fn shutdown_fences_an_issuance_blocked_in_the_store() {
+    struct Gate(tokio::sync::Notify, Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Clock for Gate {
+        fn now(&self) -> u64 {
+            self.0.notify_one();
+            self.1
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap();
+            NOW
+        }
+    }
+    struct Shared(Arc<Gate>);
+    impl Clock for Shared {
+        fn now(&self) -> u64 {
+            self.0.now()
+        }
+    }
+
+    let mut w = World::new("blocked-issuance");
+    let device = w.active_device(1);
+    let (release, rx) = std::sync::mpsc::channel();
+    let gate = Arc::new(Gate(tokio::sync::Notify::new(), Mutex::new(rx)));
+    w.sessions = Arc::new(SessionOwner::new(
+        w.store.clone(),
+        Duration::from_secs(1),
+        Box::new(Shared(gate.clone())),
+    ));
+    w.host = HostAuthenticator::new(
+        w.identity.clone(),
+        w.sessions.clone(),
+        w.limits,
+        w.config,
+        false,
+        Box::new(OsEntropy),
+    );
+    let auth = w.auth(&device);
+    let shutdown = async {
+        tokio::time::timeout(Duration::from_secs(5), gate.0.notified())
+            .await
+            .unwrap();
+        assert_eq!(w.sessions.shutdown(CloseReason::Normal).await, 0);
+        release.send(()).unwrap();
+    };
+    let ((host, _), ()) = tokio::join!(w.handshake(&auth), shutdown);
+    assert!(matches!(host, Err(HandshakeError::ShuttingDown)));
+    assert_eq!(w.sessions.pending_sessions(), 0);
+}

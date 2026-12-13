@@ -79,6 +79,7 @@ pub(crate) enum IssueError {
 /// activated.
 pub struct SessionOwner {
     store: Arc<Mutex<Store>>,
+    pub(super) issuance: Arc<tokio::sync::Semaphore>,
     slots: Arc<Slots>,
     cleanup_timeout: Duration,
     blocked: Arc<AtomicU64>,
@@ -104,6 +105,7 @@ impl SessionOwner {
     ) -> Self {
         Self {
             store,
+            issuance: Arc::new(tokio::sync::Semaphore::new(1)),
             slots: Arc::new(Mutex::new(State::default())),
             cleanup_timeout,
             blocked: Arc::new(AtomicU64::new(0)),
@@ -122,13 +124,19 @@ impl SessionOwner {
         session: SessionId,
     ) -> Result<Issued, IssueError> {
         let mut store = lock(&self.store);
+        if lock(&self.slots).closed {
+            return Err(IssueError::Closed);
+        }
+        // Keep the store locked through registration to serialize revocation, but
+        // never block shutdown or other sessions on a SQLite transaction. Shutdown
+        // may consume a generation without installing it. Generations are never reused.
+        let issue = store
+            .issue_session(&enrollment, &device, self.clock.now())
+            .map_err(IssueError::Policy)?;
         let mut state = lock(&self.slots);
         if state.closed {
             return Err(IssueError::Closed);
         }
-        let issue = store
-            .issue_session(&enrollment, &device, self.clock.now())
-            .map_err(IssueError::Policy)?;
         let (trigger, token) = cancel_pair();
         let (release_tx, released) = oneshot::channel();
         let slot = state.slots.entry(enrollment).or_insert_with(|| Slot {

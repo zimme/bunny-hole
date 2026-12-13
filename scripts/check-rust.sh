@@ -572,9 +572,10 @@ require_failed_test per_peer_pending_cap_refuses_excess_and_frees_on_bind_or_dro
 cp src/session/peers.rs "$work/src/session/peers.rs"
 
 # A05 review: shutdown fences issuance and activation under the slots lock.
-sed 's/if state.closed {/if false {/' \
+sed 's/if state.closed {/if false {/;s/if lock(&self.slots).closed {/if false {/' \
   src/session/owner.rs > "$work/src/session/owner.rs"
 require_failed_test shutdown_fences_issuance_and_activation --test sessions
+require_failed_test shutdown_fences_an_issuance_blocked_in_the_store --test sessions
 cp src/session/owner.rs "$work/src/session/owner.rs"
 
 # A pending session that drops unbound leaves the live one in place.
@@ -750,8 +751,8 @@ cp src/wss/mod.rs "$work/src/wss/mod.rs"
 
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 116 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 116), ran $rejected" >&2
+[ "$rejected" -ge 117 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 117), ran $rejected" >&2
   exit 1
 }
 
