@@ -47,9 +47,8 @@ absence, boundary ports, duplicate/missing/unknown options, and proof the parser
 IO dependency. Downstream C02/C03 consume only typed intents.
 
 **Executable evidence.** The [process tests](../../tests/cli_process.rs) verify help,
-usage errors, redaction and the unavailable status for well-formed intents. The binary
-validates arguments without opening a connection. It exits with 2 for invalid input or
-69 for commands requiring the future runtime. Only help and version succeed.
+usage errors, redaction and missing login state. Publication and session commands exit
+with 69 pending daemon integration.
 
 ## C02 — Login discovery, first pairing, and pinned origin
 
@@ -70,6 +69,16 @@ pin replacement. Make pairing retryable without erasing an established pin.
 **Test handoff:** fake resolver and HTTPS server cases for authoritative absence versus
 timeout, redirect, apex fallback, malformed descriptor, fingerprint display, changed
 pin, corrupt pin store, and no secret in discovery requests or diagnostics.
+
+**Partial implementation.** On Linux, set `BUNNY_HOLE_STATE_DIR` to an absolute private
+directory and run `bunny-hole login example.com`. Verify the displayed fingerprint
+independently before accepting. A pending ID and verification phrase do not grant
+access. One state directory pins one origin and host key. The
+[TLS fixture](../../src/client/tests.rs) checks confirmation, signed registration,
+retry, untrusted certificates, changed identities and missing or corrupt pins. The
+system resolver cannot prove authoritative absence, so the CLI currently fails closed on
+DNS errors. Use an explicit HTTPS origin for apex deployments. The device status
+endpoint and recovery for interrupted pin writes remain open.
 
 ## C03 — Local daemon and restricted control socket
 

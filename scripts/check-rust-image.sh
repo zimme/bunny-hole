@@ -1,0 +1,21 @@
+#!/bin/sh
+# Local listener and image check. No real credentials or hosted resources.
+set -eu
+cd "$(dirname "$0")/.."
+sh .devcontainer/initialize.sh
+compose_rust() {
+  docker compose -f compose.rust.yaml "$@"
+}
+trap 'compose_rust rm --stop --force rust-host' EXIT
+compose_rust up --build --detach rust-host
+management=$(compose_rust port rust-host 8080)
+application=$(compose_rust port rust-host 8081)
+host=bunny-hole.example.test
+probe() {
+  curl --noproxy '*' --silent --show-error --max-time 5 -H "Host: $host" "$@"
+}
+test "$(probe --fail --retry 5 --retry-connrefused "http://$management/healthz")" = ok
+path=/.well-known/bunny-hole
+test "$(probe --fail --output /dev/null --write-out '%{content_type}' "http://$management$path")" = application/vnd.bunny-hole.descriptor
+test "$(probe --output /dev/null --write-out '%{http_code}' "http://$application$path")" = 404
+echo 'Rust image served discovery only on the management socket'

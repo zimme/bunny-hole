@@ -2,6 +2,7 @@ use std::process::{Command, Output};
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_bunny-hole"))
+        .env_remove("BUNNY_HOLE_STATE_DIR")
         .args(args)
         .output()
         .unwrap()
@@ -13,7 +14,7 @@ fn help_explains_local_and_granted_public_ports() {
     assert!(result.status.success());
     let help = String::from_utf8(result.stdout).unwrap();
     assert!(help.contains("tcp <local-port> [--public-port <port>]"));
-    assert!(help.contains("Pairing and publishing are unavailable"));
+    assert!(help.contains("Publishing and session management are unavailable"));
 }
 
 #[test]
@@ -37,7 +38,6 @@ fn invalid_arguments_are_not_echoed_and_valid_intents_never_claim_success() {
         &["tcp", "5432", "--public-port", "15432"][..],
         &["http", "3000", "--name", "api"],
         &["udp", "5300"],
-        &["login", "example.test"],
         &["status"],
     ] {
         let result = run(args);
@@ -49,4 +49,15 @@ fn invalid_arguments_are_not_echoed_and_valid_intents_never_claim_success() {
                 .contains("unavailable")
         );
     }
+}
+
+#[test]
+fn login_requires_private_state_before_contacting_the_host() {
+    let output = run(&["login", "example.test"]);
+    assert_eq!(output.status.code(), Some(78));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("BUNNY_HOLE_STATE_DIR")
+    );
 }

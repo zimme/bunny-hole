@@ -1,4 +1,4 @@
-//! CLI entry point. Runtime dispatch is pending C02–C04.
+//! CLI entry point. Device enrollment and command dispatch.
 use bunny_hole::cli::{Intent, parse};
 use std::process::ExitCode;
 
@@ -15,9 +15,11 @@ Usage
 The local port selects the service on this device. A public port must be
 granted by the host. Omit --public-port to request an available granted port.
 
-This build validates command syntax only. Pairing and publishing are unavailable.";
+Login requires BUNNY_HOLE_STATE_DIR and interactive host fingerprint confirmation.
+Publishing and session management are unavailable in this build.";
 
-fn main() -> ExitCode {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
     let args: Result<Vec<_>, _> = std::env::args_os()
         .skip(1)
         .map(|s| s.into_string())
@@ -35,9 +37,27 @@ fn main() -> ExitCode {
                 eprintln!("bunny-hole: {error}. Run bunny-hole --help for usage.");
                 return ExitCode::from(2);
             }
+            Ok(Intent::Login { discovery }) => {
+                let Ok(config) =
+                    bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
+                else {
+                    eprintln!("bunny-hole: login requires a private absolute BUNNY_HOLE_STATE_DIR");
+                    return ExitCode::from(78);
+                };
+                match bunny_hole::client::login(&discovery, &config.state_dir, confirm_host).await {
+                    Ok((id, phrase)) => {
+                        println!("Pending enrollment {id}");
+                        println!("Compare this phrase with the owner before approval\n{phrase}");
+                    }
+                    Err(error) => {
+                        eprintln!("bunny-hole: {error}");
+                        return ExitCode::from(69);
+                    }
+                }
+            }
             Ok(intent) => {
                 let operation = match intent {
-                    Intent::Login { .. } => "pairing",
+                    Intent::Login { .. } => unreachable!(),
                     Intent::Publish { .. } => "publishing",
                     Intent::Status | Intent::Stop { .. } => "session management",
                 };
@@ -47,4 +67,14 @@ fn main() -> ExitCode {
         },
     }
     ExitCode::SUCCESS
+}
+
+fn confirm_host(origin: &str, fingerprint: &str) -> bool {
+    use std::io::IsTerminal;
+    eprintln!("Management origin {origin}\nHost fingerprint {fingerprint}");
+    eprintln!("Verify independently and type yes to pair.");
+    let mut line = String::new();
+    std::io::stdin().is_terminal()
+        && std::io::stdin().read_line(&mut line).is_ok()
+        && line.trim() == "yes"
 }

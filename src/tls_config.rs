@@ -46,6 +46,6 @@ pub(crate) fn server(
 /// ring has no post-quantum key exchange, so rustls marks its provider deprecated.
 /// Classical X25519/secp256r1 groups are used deliberately (see the dependency review).
 #[allow(deprecated)]
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

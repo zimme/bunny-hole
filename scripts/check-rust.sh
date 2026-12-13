@@ -814,10 +814,16 @@ sed 's/if admission != Admission::Allowed {/if false {/' src/api/server/enrollme
 require_failed_test discovery_is_signed_persistent_and_management_only --test control
 cp src/api/server/enrollment.rs "$work/src/api/server/enrollment.rs"
 
+sed 's/pin.as_ref().map(|d| \&d.host_key)/None/' src/client/mod.rs > "$work/src/client/mod.rs"
+require_failed_test client::tests::pairing_requires_tls_confirmation_and_persistent_host_identity --lib
+sed 's/if !confirm(origin, \&host_fingerprint(host)) {/if false {/' src/client/mod.rs > "$work/src/client/mod.rs"
+require_failed_test client::tests::pairing_requires_tls_confirmation_and_persistent_host_identity --lib
+cp src/client/mod.rs "$work/src/client/mod.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 132 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 132), ran $rejected" >&2
+[ "$rejected" -ge 134 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 134), ran $rejected" >&2
   exit 1
 }
 

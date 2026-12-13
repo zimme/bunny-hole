@@ -7,6 +7,7 @@
 
 pub mod descriptor;
 mod keyfile;
+pub(crate) use keyfile::effective_uid;
 
 pub use keyfile::{IdentityError, KEY_FILE, load_or_create};
 

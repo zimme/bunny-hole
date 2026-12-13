@@ -1,0 +1,244 @@
+//! Interactive first pairing with one pinned management origin per state directory.
+use crate::discovery::Discovery;
+use crate::identity::{
+    EnrollmentId, OsEntropy,
+    descriptor::{CONTENT_TYPE, Descriptor, MAX_DESCRIPTOR_BYTES},
+    effective_uid, enrollment_request_message, hex, host_fingerprint, load_or_create,
+    verification_phrase,
+};
+use bytes::Bytes;
+use http::{Request, Uri, header};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper_util::rt::TokioIo;
+use std::{
+    fs::{self, OpenOptions},
+    io::{ErrorKind, Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::Path,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{net::TcpStream, time::timeout};
+use tokio_rustls::{
+    TlsConnector,
+    rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
+};
+
+const NETWORK: &str = "management HTTPS request failed";
+const STATE: &str = "private pairing state unavailable";
+const PIN: &str = "host identity or origin mismatch";
+const RESPONSE: &str = "invalid enrollment response";
+
+async fn exchange(
+    url: &str,
+    body: Option<Bytes>,
+    roots: RootCertStore,
+    address: Option<std::net::SocketAddr>,
+) -> Result<Bytes, &'static str> {
+    let uri: Uri = url.parse().map_err(|_| NETWORK)?;
+    let host = uri.host().ok_or(NETWORK)?;
+    let server = ServerName::try_from(host.to_owned()).map_err(|_| NETWORK)?;
+    let mut tls = ClientConfig::builder_with_provider(crate::tls_config::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| NETWORK)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let stream = match address {
+        Some(addr) => TcpStream::connect(addr).await,
+        None => TcpStream::connect((host, uri.port_u16().unwrap_or(443))).await,
+    }
+    .map_err(|_| NETWORK)?;
+    let socket = TlsConnector::from(Arc::new(tls))
+        .connect(server, stream)
+        .await
+        .map_err(|_| NETWORK)?;
+    let (mut client, conn) = hyper::client::conn::http1::Builder::new()
+        .max_headers(64)
+        .max_buf_size(16384)
+        .handshake(TokioIo::new(socket))
+        .await
+        .map_err(|_| NETWORK)?;
+    let enrollment = body.is_some();
+    let mut request = Request::builder()
+        .uri(uri.path())
+        .header(header::HOST, uri.authority().ok_or(NETWORK)?.as_str())
+        .header(header::CONNECTION, "close");
+    if enrollment {
+        request = request
+            .method("POST")
+            .header(header::CONTENT_TYPE, "application/json");
+    }
+    let request = request
+        .body(Full::new(body.unwrap_or_default()))
+        .map_err(|_| NETWORK)?;
+    let receive = async move {
+        let reply = client.send_request(request).await.map_err(|_| NETWORK)?;
+        let mime = if enrollment {
+            "application/json"
+        } else {
+            CONTENT_TYPE
+        };
+        if !(reply.status() == 200 || (enrollment && reply.status() == 201))
+            || reply
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .map(|h| h.as_bytes())
+                != Some(mime.as_bytes())
+            || reply.headers().get_all(header::CONTENT_TYPE).iter().count() != 1
+            || reply.headers().contains_key(header::CONTENT_ENCODING)
+        {
+            return Err(NETWORK);
+        }
+        Limited::new(reply.into_body(), MAX_DESCRIPTOR_BYTES)
+            .collect()
+            .await
+            .map(|b| b.to_bytes())
+            .map_err(|_| NETWORK)
+    };
+    tokio::pin!(receive);
+    tokio::select! {
+        result=&mut receive=>result,
+        done=conn=>{done.map_err(|_|NETWORK)?; receive.await}
+    }
+}
+
+fn read_pin(dir: &Path, origin: &str) -> Result<Option<Descriptor>, &'static str> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join("pin"))
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(STATE),
+    };
+    let meta = file.metadata().map_err(|_| STATE)?;
+    if !meta.is_file() || meta.mode() & 0o077 != 0 || Some(meta.uid()) != effective_uid() {
+        return Err(STATE);
+    }
+    let mut data = Vec::new();
+    file.take((MAX_DESCRIPTOR_BYTES + 1) as u64)
+        .read_to_end(&mut data)
+        .map_err(|_| STATE)?;
+    Descriptor::verify(&data, origin, None)
+        .map(Some)
+        .map_err(|_| PIN)
+}
+
+fn save_pin(dir: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join("pin"))?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    fs::File::open(dir)?.sync_all()
+}
+
+pub async fn login(
+    discovery: &Discovery,
+    state: &Path,
+    confirm: impl FnOnce(&str, &str) -> bool,
+) -> Result<(EnrollmentId, String), &'static str> {
+    let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    pair(discovery, state, confirm, roots, None).await
+}
+
+async fn pair(
+    discovery: &Discovery,
+    state: &Path,
+    confirm: impl FnOnce(&str, &str) -> bool,
+    roots: RootCertStore,
+    address: Option<std::net::SocketAddr>,
+) -> Result<(EnrollmentId, String), &'static str> {
+    let url = discovery.primary_url();
+    let origin = url.strip_suffix("/.well-known/bunny-hole").ok_or(PIN)?;
+    let dir = state.join("pairing");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|_| STATE)?;
+    let meta = fs::symlink_metadata(&dir).map_err(|_| STATE)?;
+    if !meta.is_dir() || meta.mode() & 0o077 != 0 || Some(meta.uid()) != effective_uid() {
+        return Err(STATE);
+    }
+    let pin = read_pin(&dir, origin)?;
+    if pin.is_none()
+        && (dir
+            .join(crate::identity::KEY_FILE)
+            .try_exists()
+            .map_err(|_| STATE)?
+            || dir.join("registered").try_exists().map_err(|_| STATE)?)
+    {
+        return Err(PIN);
+    }
+    let data = timeout(
+        Duration::from_secs(10),
+        exchange(url, None, roots.clone(), address),
+    )
+    .await
+    .map_err(|_| NETWORK)??;
+    let descriptor =
+        Descriptor::verify(&data, origin, pin.as_ref().map(|d| &d.host_key)).map_err(|_| PIN)?;
+    let host = &descriptor.host_key;
+    if pin.is_none() {
+        if !confirm(origin, &host_fingerprint(host)) {
+            return Err("pairing declined");
+        }
+        save_pin(&dir, &data).map_err(|_| STATE)?;
+    }
+    let device = load_or_create(
+        &dir,
+        &mut OsEntropy,
+        !dir.join("registered").try_exists().map_err(|_| STATE)?,
+    )
+    .map_err(|_| STATE)?;
+    let key = device.public_key();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| STATE)?
+        .as_secs();
+    let label = "cli";
+    let signature = device.sign(&enrollment_request_message(host, &key, label, now));
+    let body = serde_json::json!({"devicePublicKey":hex(key.as_bytes()),"label":label,"signature":hex(&signature),"issuedAt":now});
+    let reply = timeout(
+        Duration::from_secs(10),
+        exchange(
+            &format!("{origin}/api/v1/enrollments"),
+            Some(body.to_string().into()),
+            roots,
+            address,
+        ),
+    )
+    .await
+    .map_err(|_| NETWORK)??;
+    let view: serde_json::Value = serde_json::from_slice(&reply).map_err(|_| RESPONSE)?;
+    let phrase = verification_phrase(host, &key);
+    if view["devicePublicKey"] != hex(key.as_bytes())
+        || view["verificationPhrase"] != phrase.as_str()
+        || view["label"] != label
+        || view["status"] != "pending"
+    {
+        return Err(RESPONSE);
+    }
+    let id = view["id"]
+        .as_str()
+        .and_then(EnrollmentId::parse)
+        .ok_or(RESPONSE)?;
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(dir.join("registered"))
+        .map_err(|_| STATE)?
+        .sync_all()
+        .map_err(|_| STATE)?;
+    Ok((id, phrase.as_str().to_owned()))
+}
+
+#[cfg(test)]
+mod tests;
