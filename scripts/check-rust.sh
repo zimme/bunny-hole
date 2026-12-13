@@ -330,7 +330,9 @@ require_failed_test stale_revisions_are_rejected_for_every_owner_mutation --test
 cp src/policy/store.rs "$work/src/policy/store.rs"
 
 # Overlapping grants are refused by the store and, independently, by the schema.
-sed 's/if active.iter().any(|g| g.spec.scope.overlaps(&spec.scope)) {/if false {/' \
+# The store witness removes both its check and its naming of the schema refusal.
+sed -e 's/if active.iter().any(|g| g.spec.scope.overlaps(&spec.scope)) {/if false {/' \
+  -e 's/if active.iter().any(|g| g.spec.scope.overlaps(scope)) {/if false {/' \
   src/policy/store.rs > "$work/src/policy/store.rs"
 require_failed_test overlapping_grants_are_rejected_across_enrollments --test grants
 cp src/policy/store.rs "$work/src/policy/store.rs"
@@ -340,14 +342,16 @@ sed "s/SELECT RAISE(ABORT, 'overlapping grant');/SELECT 1;/" \
 require_failed_test overlapping_grants_are_rejected_across_enrollments --test grants
 cp src/store/v3.sql "$work/src/store/v3.sql"
 
-# Grants per enrollment are bounded.
-sed 's/if held >= MAX_GRANTS as usize {/if false {/' \
+# Grants per enrollment are bounded. The store witness removes both its check and
+# its naming of the schema refusal.
+sed -e 's/if held >= MAX_GRANTS as usize {/if false {/' \
+  -e 's/^        >= MAX_GRANTS as usize$/        > usize::MAX - 1/' \
   src/policy/store.rs > "$work/src/policy/store.rs"
 require_failed_test grants_per_enrollment_are_bounded --test grants
 cp src/policy/store.rs "$work/src/policy/store.rs"
 
 # Management names, the apex and infrastructure ports are never granted.
-sed 's/if reserved.covers(&self.scope) {/if false {/' \
+sed 's/^        reserved.check(&self.scope)$/        Ok(())/' \
   src/policy/mod.rs > "$work/src/policy/mod.rs"
 require_failed_test grant_terms_are_bounded_exact_and_never_cover_reserved_bindings --test grants
 cp src/policy/mod.rs "$work/src/policy/mod.rs"
@@ -403,10 +407,102 @@ sed "s/SELECT 'disconnect', NEW.id, NULL, NEW.revision WHERE OLD.status = 'activ
 require_failed_test revocation_wins_against_delayed_confirmation_session_issuance_and_provisioning --test grants
 cp src/store/v3.sql "$work/src/store/v3.sql"
 
+# A04 review witnesses.
+
+# A presented decision whose terms differ from the stored ones is refused.
+sed 's/if !current.same_terms(authorization) {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test policy::store::tests::a_substituted_decision_fails_the_recheck --lib
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Cloud metadata inside a private range is never routable.
+sed 's/IpAddr::V6(v6) if DENIED_V6.contains(&v6) =>/IpAddr::V6(v6) if false =>/' \
+  src/policy/mod.rs > "$work/src/policy/mod.rs"
+require_failed_test private_network_destinations_need_consent_and_a_permitting_grant --test grants
+cp src/policy/mod.rs "$work/src/policy/mod.rs"
+
+# IPv6 scope IDs and flow labels are refused, not stored.
+sed 's/(v6.scope_id() != 0 || v6.flowinfo() != 0)/false/' \
+  src/policy/mod.rs > "$work/src/policy/mod.rs"
+require_failed_test private_network_destinations_need_consent_and_a_permitting_grant --test grants
+cp src/policy/mod.rs "$work/src/policy/mod.rs"
+
+# A confirmation must arrive within the confirmation window.
+sed 's/Some((now + CONFIRMATION_WINDOW).min(expires_at))/Some(expires_at)/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test a_long_route_must_be_confirmed_within_the_confirmation_window --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# A clock reading far beyond the durable high-water mark is refused.
+sed 's/if now > high.saturating_add(MAX_CLOCK_JUMP as i64) {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test a_wrong_clock_cannot_end_policy_or_purge_history --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Retention is measured from the previous high-water mark, never a fresh jump.
+sed 's/            high.min(now)$/            now/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test a_wrong_clock_cannot_end_policy_or_purge_history --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Device audit is capped per enrollment.
+sed 's/AND enrollment = ?2 AND seq <= (/AND seq <= (/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test device_audit_is_capped_per_enrollment --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Undrained cleanup work pushes back on the device causing it.
+sed 's/if backlog >= MAX_PENDING_CLEANUP {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test ended_requests_and_cleanup_work_stay_bounded --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Ended requests per enrollment are bounded.
+sed 's/LIMIT -1 OFFSET ?2)/LIMIT 0 OFFSET ?2)/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test ended_requests_and_cleanup_work_stay_bounded --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Ended requests are purged after retention.
+sed 's/         AND expires_at < ?1$/         AND 0 AND ?1/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test ended_requests_are_purged_after_retention --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# A stored request is verified against its digest on every read.
+sed 's/if view.compute_digest() != view.digest {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test a_tampered_stored_request_is_refused_on_read --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Revoking a revoked enrollment changes and audits nothing.
+sed 's/if e.status == "revoked" {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test session_issuance_checks_the_enrollment_inside_its_transaction --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Granted web names lie inside the configured zone.
+sed 's/if !name.is_under(&self.zone) {/if false {/' \
+  src/policy/mod.rs > "$work/src/policy/mod.rs"
+require_failed_test grant_terms_are_bounded_exact_and_never_cover_reserved_bindings --test grants
+cp src/policy/mod.rs "$work/src/policy/mod.rs"
+
+# One open request per public hostname, enforced by the schema.
+sed 's/CREATE UNIQUE INDEX route_requests_open_hostname/CREATE INDEX route_requests_open_hostname/' \
+  src/store/v3.sql > "$work/src/store/v3.sql"
+require_failed_test schema_enforces_limits_protocols_and_unique_open_bindings --test grants
+cp src/store/v3.sql "$work/src/store/v3.sql"
+
+# One open request per protocol and public port, enforced by the schema.
+sed 's/CREATE UNIQUE INDEX route_requests_open_port/CREATE INDEX route_requests_open_port/' \
+  src/store/v3.sql > "$work/src/store/v3.sql"
+require_failed_test schema_enforces_limits_protocols_and_unique_open_bindings --test grants
+cp src/store/v3.sql "$work/src/store/v3.sql"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 61 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 61), ran $rejected" >&2
+[ "$rejected" -ge 76 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 76), ran $rejected" >&2
   exit 1
 }
 

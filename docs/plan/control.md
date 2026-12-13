@@ -96,14 +96,28 @@ revocation cascades and a durable disconnect/cleanup queue. Owner mutations acce
 a `VerifiedOwnerCommand` and recheck action, active signer, recomputed subject digest
 and current revision in the mutating transaction. Behavior tests:
 [`tests/grants.rs`](../../tests/grants.rs). Mutation witnesses: the A04 block of
-[`scripts/check-rust.sh`](../../scripts/check-rust.sh). Handoff: A05 and A06 read
-`Store::authorization` and must call `policy::check_authorization` inside the
-transaction of each effect; A05 passes the authenticated device key to
-`Store::request_route` and `Store::release_route` and drains `Disconnect` work; A06
-drains `Cleanup` work and takes over reservation and leases from approved requests.
-Residual: the in-memory model in `src/lib.rs` is not extended; port reservation is only
-held by open requests until A06; device events are capped by count, owner events only by
-age.
+[`scripts/check-rust.sh`](../../scripts/check-rust.sh). Handoff: `Authorization` is
+read-only; A05 and A06 read `Store::authorization`, then call
+`policy::check_authorization` inside the transaction of each effect and act only on the
+decision it returns (it refuses any decision whose terms differ from the stored ones).
+A05 calls `policy::check_enrollment_active` in its session-issuance transaction, passes
+the authenticated device key to `Store::request_route` and `Store::release_route`, and
+drains `Disconnect` work. A06 calls `Store::sweep_policy` at startup and periodically
+(seconds), drains `Cleanup` work, and takes over reservation and leases from approved
+requests; more than `MAX_PENDING_CLEANUP` undrained cleanups refuse that enrollment's
+new requests with `QuotaExceeded`. `Reserved` carries the DNS zone and management name:
+web grants lie strictly inside the zone and never at the apex or under the management
+name. Clock rule for A07: every policy write records a durable high-water mark of the
+trusted clock and refuses a reading more than `MAX_CLOCK_JUMP` (30 days) ahead with
+`ClockJump`; a larger genuine step needs `Store::advance_policy_clock` by the owner.
+Retention purges run from the previous mark, so the transaction that first observes a
+forward step never purges audit or requests; a clock that moves back revives nothing.
+Ended requests are kept (newest `MAX_RETAINED_REQUESTS` per enrollment, and at most
+`AUDIT_RETENTION` after they end); an operation ID whose request has been purged makes a
+new request. IPv6 scope IDs and flow labels are refused, and AWS IPv6 instance metadata
+is never routable. Residual: the in-memory model in `src/lib.rs` is not extended; port
+reservation is only held by open requests until A06; device audit is capped per
+enrollment, owner audit only by age.
 
 ## A05 — Authenticated session ownership
 
