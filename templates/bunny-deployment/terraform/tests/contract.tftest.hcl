@@ -59,7 +59,7 @@ run "fixed_topology_plans" {
 
 run "two_replicas_are_rejected" {
   command         = plan
-  expect_failures = [var.replica_count]
+  expect_failures = [var.replica_count, terraform_data.pullzone_adoption]
   variables {
     replica_count = 2
   }
@@ -67,7 +67,7 @@ run "two_replicas_are_rejected" {
 
 run "zero_replicas_are_rejected" {
   command         = plan
-  expect_failures = [var.replica_count]
+  expect_failures = [var.replica_count, terraform_data.pullzone_adoption]
   variables {
     replica_count = 0
   }

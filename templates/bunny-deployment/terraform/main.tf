@@ -15,8 +15,8 @@ resource "bunnynet_compute_container_app" "host" {
   regions_allowed     = [var.region]
   regions_required    = [var.region]
   regions_max_allowed = 1
-  autoscaling_min     = var.replica_count
-  autoscaling_max     = var.replica_count
+  autoscaling_min     = 1
+  autoscaling_max     = 1
 
   container {
     name            = "host"
