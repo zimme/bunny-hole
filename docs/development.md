@@ -242,22 +242,30 @@ licenses) is an open decision for the operator before any public endpoint exists
 `p256` adds the RustCrypto `ecdsa`, `elliptic-curve`, `primefield`, `primeorder`,
 `crypto-bigint`, `ff`, `group`, `wnaf`, `sec1`, `der`, `const-oid`, `base16ct`,
 `rfc6979`, `hmac`, `rand_core`, `cmov`, `ctutils`, `cpubits`, `num-traits` and the
-build-only `autocfg` (all MIT and/or Apache-2.0). Its signing half is used only by the
-synthetic authenticator in `tests/owner.rs`.
+build-only `autocfg` (all MIT and/or Apache-2.0). Its signing half is used only by
+tests: the synthetic authenticator in `tests/owner.rs` and the verifier fuzz test.
 
-**WebAuthn library decision (A03, open).** A03 asks for an audited WebAuthn library. The
-audited candidate, `webauthn-rs`/`webauthn-rs-core` 0.6.3, is MPL-2.0 (outside the
-`deny.toml` allowlist) and links OpenSSL, which the pinned slim CI image does not
-provide. The pure-Rust `webauthn_rp` 0.3.0 is unaudited and requires `rsa` 0.9, which
-carries an unfixed RustSec advisory. Neither passes the supply-chain gate unchanged, and
-the gate must not be weakened without review. `src/owner/webauthn.rs` therefore holds a
-deliberately narrow relying-party verifier on reviewed primitives: ES256 (`p256`) and
-EdDSA (`ed25519-dalek`) only, attestation conveyance `none`, required user verification,
-exact RP ID hash, and WebAuthn Level 3 limited `clientDataJSON` verification with an
-exact origin. Its bounded CBOR decoder rejects indefinite lengths, tags, floats,
-duplicate keys and excess depth. This verifier is unaudited and needs an independent
-security review, or a human decision to admit an audited library and its license and
-system dependency, before the owner dashboard is exposed.
+**WebAuthn verifier decision (A03, decided by the owner).** Bunny Hole keeps its
+hand-written relying-party verifier in `src/owner/webauthn.rs` instead of a WebAuthn
+library. The audited candidate, `webauthn-rs`/`webauthn-rs-core` 0.6.3, links OpenSSL,
+which the pinned slim CI image does not provide, and is MPL-2.0, which would need a
+license exception to the `deny.toml` allowlist. The pure-Rust `webauthn_rp` 0.3.0 is
+unaudited and requires `rsa` 0.9, which carries an unfixed RustSec advisory. A library
+would also add little trust: a passkey is trusted because an earlier owner proof (the
+offline owner key or an existing passkey) authorized its registration ceremony, not
+because of its attestation.
+
+The scope is frozen: ES256 (`p256`) and EdDSA (`ed25519-dalek`) only, attestation
+conveyance `none`, required user presence and verification, exact RP ID hash, and
+WebAuthn Level 3 limited `clientDataJSON` verification with an exact origin. Its bounded
+CBOR decoder rejects indefinite lengths, tags, floats, duplicate keys and excess depth.
+Any extension (another algorithm, attestation format, extension processing or
+`clientDataJSON` member) needs a new security review. Evidence: behavior tests in
+`tests/owner.rs`, mutation witnesses in `scripts/check-rust.sh`, and a deterministic,
+dependency-free fuzz-style test in `src/owner/webauthn.rs` that drives random and
+mutated inputs through the CBOR decoder, `authenticatorData` and `clientDataJSON`
+parsers and asserts that no mutated signed assertion verifies. The verifier still needs
+an independent security review before the owner dashboard is exposed.
 
 ### Rust CI and supply-chain gates
 

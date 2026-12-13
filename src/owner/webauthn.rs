@@ -460,6 +460,237 @@ mod tests {
         assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
     }
 
+    /// Deterministic xorshift64* generator: no dependency, reproducible failures.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn bytes(&mut self, max: usize) -> Vec<u8> {
+            let len = self.below(max + 1);
+            // Bias towards small values so CBOR heads and JSON punctuation appear.
+            (0..len)
+                .map(|_| match self.below(4) {
+                    0 => self.next() as u8 & 0x1f,
+                    1 => b"{}\",:[]0123456789abcdef"[self.below(23)],
+                    _ => self.next() as u8,
+                })
+                .collect()
+        }
+
+        /// One to four edits: bit flip, byte overwrite, insertion, deletion, truncation.
+        fn mutate(&mut self, input: &[u8]) -> Vec<u8> {
+            let mut out = input.to_vec();
+            for _ in 0..1 + self.below(4) {
+                let at = self.below(out.len() + 1);
+                match self.below(5) {
+                    0 if at < out.len() => out[at] ^= 1 << self.below(8),
+                    1 if at < out.len() => out[at] = self.next() as u8,
+                    2 => out.insert(at, self.next() as u8),
+                    3 if at < out.len() => {
+                        out.remove(at);
+                    }
+                    _ => out.truncate(at),
+                }
+            }
+            out
+        }
+    }
+
+    const FUZZ_HOST: &str = "bunny-hole.example.com";
+
+    fn fuzz_client_data(kind: &str, challenge: &[u8; 32]) -> Vec<u8> {
+        format!(
+            r#"{{"type":"{kind}","challenge":"{}","origin":"https://{FUZZ_HOST}","crossOrigin":false}}"#,
+            base64url(challenge)
+        )
+        .into_bytes()
+    }
+
+    fn cbor_head(major: u8, n: usize) -> Vec<u8> {
+        match n {
+            0..=23 => vec![(major << 5) | n as u8],
+            24..=255 => vec![(major << 5) | 24, n as u8],
+            _ => [vec![(major << 5) | 25], (n as u16).to_be_bytes().to_vec()].concat(),
+        }
+    }
+
+    /// The parsers never panic, stay fast on any input, and a signed assertion that
+    /// was changed in any byte never verifies. Registration (attestation `none`) is
+    /// unsigned, so a mutated one may parse; it must then still describe exactly the
+    /// reported credential with a supported key, under the exact challenge prefix.
+    #[test]
+    fn parsers_survive_random_and_mutated_inputs_and_mutations_never_verify() {
+        use std::time::{Duration, Instant};
+
+        let rp = RelyingParty::for_management_host(FUZZ_HOST).unwrap();
+        let challenge = [7; 32];
+        let started = Instant::now();
+        let mut slowest = Duration::ZERO;
+        let mut timed = |f: &mut dyn FnMut()| {
+            let at = Instant::now();
+            f();
+            slowest = slowest.max(at.elapsed());
+        };
+        let mut rng = Rng(0x0b5e_55ed_f022_c0de);
+
+        // Valid assertions for both algorithms.
+        let ed = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+        let ec = p256::ecdsa::SigningKey::from_slice(&[4; 32]).unwrap();
+        let ec_point = ec.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+        let keys = [
+            CredentialKey::from_stored(COSE_EDDSA, ed.verifying_key().to_bytes().to_vec()).unwrap(),
+            CredentialKey::from_stored(COSE_ES256, ec_point.clone()).unwrap(),
+        ];
+        let mut auth_data = Sha256::digest(FUZZ_HOST).to_vec();
+        auth_data.push(FLAG_UP | FLAG_UV);
+        auth_data.extend_from_slice(&9u32.to_be_bytes());
+        let client = fuzz_client_data("webauthn.get", &challenge);
+        let signed = [auth_data.clone(), Sha256::digest(&client).to_vec()].concat();
+        let signatures = [
+            ed25519_dalek::Signer::sign(&ed, &signed)
+                .to_bytes()
+                .to_vec(),
+            {
+                let signature: p256::ecdsa::Signature =
+                    p256::ecdsa::signature::Signer::sign(&ec, &signed);
+                signature.to_der().as_bytes().to_vec()
+            },
+        ];
+        let valid: Vec<Assertion> = signatures
+            .iter()
+            .map(|signature| Assertion {
+                credential_id: vec![1; 16],
+                client_data_json: client.clone(),
+                authenticator_data: auth_data.clone(),
+                signature: signature.clone(),
+                user_handle: None,
+            })
+            .collect();
+        for (assertion, key) in valid.iter().zip(&keys) {
+            assert_eq!(verify_assertion(assertion, &challenge, &rp, key), Ok(9));
+        }
+
+        // A valid EdDSA registration.
+        let cose = [
+            cbor_head(5, 4),
+            vec![0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21],
+            cbor_head(2, 32),
+            ed.verifying_key().to_bytes().to_vec(),
+        ]
+        .concat();
+        let mut reg_data = Sha256::digest(FUZZ_HOST).to_vec();
+        reg_data.push(FLAG_UP | FLAG_UV | FLAG_AT);
+        reg_data.extend_from_slice(&[0; 4 + 16]);
+        reg_data.extend_from_slice(&16u16.to_be_bytes());
+        reg_data.extend_from_slice(&[1; 16]);
+        reg_data.extend_from_slice(&cose);
+        let object = [
+            cbor_head(5, 3),
+            cbor_head(3, 3),
+            b"fmt".to_vec(),
+            cbor_head(3, 4),
+            b"none".to_vec(),
+            cbor_head(3, 7),
+            b"attStmt".to_vec(),
+            cbor_head(5, 0),
+            cbor_head(3, 8),
+            b"authData".to_vec(),
+            cbor_head(2, reg_data.len()),
+            reg_data.clone(),
+        ]
+        .concat();
+        let registration = Attestation {
+            credential_id: vec![1; 16],
+            client_data_json: fuzz_client_data("webauthn.create", &challenge),
+            attestation_object: object,
+        };
+        verify_registration(&registration, &challenge, &rp).unwrap();
+        let create_prefix = format!(
+            r#"{{"type":"webauthn.create","challenge":"{}","origin":"https://{FUZZ_HOST}""#,
+            base64url(&challenge)
+        );
+
+        // Pathological nesting and declared lengths fail fast.
+        for input in [vec![0x81; 10_000], vec![0xa1; 10_000], vec![0x5b; 9]] {
+            timed(&mut || assert!(cbor::decode(&input).is_err()));
+        }
+
+        for _ in 0..20_000 {
+            let input = rng.bytes(256);
+            timed(&mut || {
+                let _ = cbor::decode(&input);
+                let _ = parse_authenticator_data(&input, &rp, true);
+                let _ = parse_authenticator_data(&input, &rp, false);
+                let _ = check_client_data(&input, "webauthn.get", &challenge, &rp);
+            });
+            // Random tails after a valid header reach the deeper parsers.
+            let tailed = [&reg_data[..37 + rng.below(reg_data.len() - 36)], &input].concat();
+            timed(&mut || {
+                let _ = parse_authenticator_data(&tailed, &rp, true);
+                let _ = cbor::decode(&tailed[37..]);
+            });
+        }
+
+        for i in 0..3_000 {
+            let which = i % 2;
+            let mut assertion = valid[which].clone();
+            match rng.below(3) {
+                0 => assertion.client_data_json = rng.mutate(&assertion.client_data_json),
+                1 => assertion.authenticator_data = rng.mutate(&assertion.authenticator_data),
+                _ => assertion.signature = rng.mutate(&assertion.signature),
+            }
+            if assertion == valid[which] {
+                continue;
+            }
+            timed(&mut || {
+                assert!(
+                    verify_assertion(&assertion, &challenge, &rp, &keys[which]).is_err(),
+                    "mutated assertion verified: {assertion:?}"
+                );
+            });
+
+            let mut attestation = registration.clone();
+            if rng.below(2) == 0 {
+                attestation.attestation_object = rng.mutate(&attestation.attestation_object);
+            } else {
+                attestation.client_data_json = rng.mutate(&attestation.client_data_json);
+            }
+            timed(&mut || {
+                if let Ok(credential) = verify_registration(&attestation, &challenge, &rp) {
+                    assert_eq!(credential.id, attestation.credential_id);
+                    assert!(
+                        CredentialKey::from_stored(credential.key.algorithm, credential.key.key)
+                            .is_ok()
+                    );
+                    assert!(
+                        attestation
+                            .client_data_json
+                            .starts_with(create_prefix.as_bytes())
+                    );
+                }
+            });
+        }
+        assert!(
+            slowest < Duration::from_secs(1),
+            "slowest input {slowest:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "fuzz run took {:?}",
+            started.elapsed()
+        );
+    }
+
     #[test]
     fn relying_party_requires_exact_https_origin_for_the_id() {
         let host = "bunny-hole.example.com";
