@@ -46,6 +46,11 @@ command-specific help without echoing arbitrary secrets.
 absence, boundary ports, duplicate/missing/unknown options, and proof the parser has no
 IO dependency. Downstream C02/C03 consume only typed intents.
 
+**Executable evidence.** The [process tests](../../tests/cli_process.rs) verify help,
+usage errors, redaction and the unavailable status for well-formed intents. The binary
+validates arguments without opening a connection. It exits with 2 for invalid input or
+69 for commands requiring the future runtime. Only help and version succeed.
+
 ## C02 — Login discovery, first pairing, and pinned origin
 
 **Dependencies:** C01, A01, A02. **Files:** `src/client/discovery.rs`,
@@ -235,9 +240,4 @@ explicit opt-in for documented RC versions. Keep checksums and provenance tied t
 release artifacts.
 
 **Failure behavior:** fail clearly for unsupported platform/architecture, failed
-download or checksum mismatch; never run an unverified binary or silently substitute
-another version. Avoid embedding credentials in npm configuration or install logs.
-
-**Test handoff:** platform selection, checksum rejection, offline installation behavior,
-stable versus explicit RC selection, executable handoff, and package contents free of
-secrets and unrelated generated files.
+download or checksum mismatch; never run an u
