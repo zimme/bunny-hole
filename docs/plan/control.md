@@ -138,6 +138,37 @@ enrollment, owner audit only by age.
    handshake. Mutate the generation comparison. Hand runtime workers a session handle
    with cancellation, never a global token.
 
+**A05 evidence.** `src/session/` drives the transcript (Hello, Challenge, Authenticate,
+HelloAck, Admission) on the pending control stream through the transport-neutral
+`ChannelBinder` and stream traits; R01 gained the three frames additively, `HelloAck`
+now means the negotiated result (`Capabilities::bind_ack`), and three typed close
+reasons (`AuthenticationFailed`, `NotEnrolled`, `PendingApproval`). The device signs a
+purpose-tagged transcript of host key, device key, enrollment, session ID, fresh 32-byte
+host nonce (at most 60 seconds), TLS-exporter channel binding, wire version, transport,
+datagram offer and limits; the host signs the same transcript plus generation and
+negotiated terms. Explicit phase machines with per-phase deadlines reject every
+out-of-order frame. `SessionOwner` runs `check_enrollment_active` and takes the next
+durable generation (schema v4, `src/store/v4.sql`) in one transaction while holding the
+store lock, supersedes the previous session (`Superseded`, bounded awaited release), and
+drains `Disconnect` work (`Revoked`, then retire). A late release never removes a newer
+session; restart starts offline with generations still increasing. The listener caps
+unadmitted connections per peer (IPv4 address or IPv6 /64) after address validation.
+Behavior tests: [`tests/sessions.rs`](../../tests/sessions.rs) over real loopback QUIC,
+plus the R01 frame tests in [`tests/transport.rs`](../../tests/transport.rs). Mutation
+witnesses: the A05 block of [`scripts/check-rust.sh`](../../scripts/check-rust.sh).
+Handoff: R03 binds the same `AdmittedSession` after `HostAuthenticator::accept` or
+`ConnectorAuthenticator::connect` on its WSS control stream (implement `ChannelBinder`
+from its TLS exporter, report `Transport::Wss`, refuse with `close_reason()`, and fall
+back only when `permits_fallback()`). A06 supplies leases (still a static list in the
+session context; a lease-update frame is A06's), passes `SessionHandle::device()` to
+`request_route`/`release_route`, and checks `SessionHandle::is_current()` before
+dispatch. A07 owns `Arc<Mutex<Store>>`, calls `SessionOwner::process_disconnects` at
+startup and after every revocation, and `shutdown` on drain. C02 supplies the pinned
+host key, enrollment ID and a `DeviceSigner`, and loops with `ReconnectPolicy`.
+Residual: SQLite runs on the async caller under a blocking mutex; issuance supersedes
+the older session before the newer one binds; session issuance is not audited; the
+connector's admission expiry is measured from receipt.
+
 ## A06 — Reservations, leases and dispatch
 
 **Needs** A04 and A05. **Owner** `src/routes/`, route migrations, `tests/leases.rs`.
