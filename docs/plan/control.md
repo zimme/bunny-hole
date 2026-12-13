@@ -90,6 +90,21 @@ and temporary databases in tests. No real identities or deployments.
    restart and audit bounds. Mutate the transactional status check. Return a versioned
    authorization decision to A05 and A06.
 
+**A04 evidence.** Schema v3 (`src/store/v3.sql`) and `src/policy/` store grants and
+route requests with an enrollment revision, terminal-state and immutability triggers,
+revocation cascades and a durable disconnect/cleanup queue. Owner mutations accept only
+a `VerifiedOwnerCommand` and recheck action, active signer, recomputed subject digest
+and current revision in the mutating transaction. Behavior tests:
+[`tests/grants.rs`](../../tests/grants.rs). Mutation witnesses: the A04 block of
+[`scripts/check-rust.sh`](../../scripts/check-rust.sh). Handoff: A05 and A06 read
+`Store::authorization` and must call `policy::check_authorization` inside the
+transaction of each effect; A05 passes the authenticated device key to
+`Store::request_route` and `Store::release_route` and drains `Disconnect` work; A06
+drains `Cleanup` work and takes over reservation and leases from approved requests.
+Residual: the in-memory model in `src/lib.rs` is not extended; port reservation is only
+held by open requests until A06; device events are capped by count, owner events only by
+age.
+
 ## A05 — Authenticated session ownership
 
 **Needs** A04 and R01. **Owner** `src/session/`, `tests/sessions.rs`.
