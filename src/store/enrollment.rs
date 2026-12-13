@@ -114,6 +114,17 @@ impl Store {
         now: u64,
         ids: &mut dyn Entropy,
     ) -> Result<EnrollmentView, EnrollmentError> {
+        self.admit_enrollment(request, now, ids)
+            .map(|(view, _)| view)
+    }
+
+    /// The HTTP creation status is decided in the same transaction as the insert.
+    pub(crate) fn admit_enrollment(
+        &mut self,
+        request: &VerifiedEnrollmentRequest,
+        now: u64,
+        ids: &mut dyn Entropy,
+    ) -> Result<(EnrollmentView, bool), EnrollmentError> {
         if request.host != self.host {
             return Err(EnrollmentError::WrongHost);
         }
@@ -138,7 +149,7 @@ impl Store {
                     "revoked" => Err(EnrollmentError::Revoked),
                     "active" => Err(EnrollmentError::AlreadyActive),
                     _ if row.label != request.label => Err(EnrollmentError::Conflict),
-                    _ => view(&host, request.device, row, now),
+                    _ => view(&host, request.device, row, now).map(|v| (v, false)),
                 };
             }
             let pending: u32 = conn.query_row(
@@ -174,7 +185,7 @@ impl Store {
                 created_at: now_sql,
                 expires_at: Some(expires_at),
             };
-            view(&host, request.device, row, now)
+            view(&host, request.device, row, now).map(|v| (v, true))
         })
     }
 

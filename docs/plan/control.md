@@ -260,6 +260,13 @@ without checking tunnel readiness. The [process test](../../tests/control.rs) ch
 listener isolation, spoofed headers, descriptor verification and identity continuity
 across restart.
 
+The [enrollment handler](../../src/api/server/enrollment.rs) accepts signed JSON at
+`POST /api/v1/enrollments` with a fixed content length and a 2048-byte ceiling. The
+[process test](../../tests/control.rs) also checks rejection of malformed and tampered
+requests, a pending registration, idempotent retry across restart, and rate limiting.
+Requests behind one proxy share its budget until a trusted client address is available.
+A busy database owner returns 503. Approval remains a separate operation.
+
 The [admission limiter](../../src/api/mod.rs) uses separate one-minute windows for
 enrollment (10), ceremony starts (6), finishes (10) and failed device proofs (20). These
 initial budgets are local defaults. Check device capacity before verification and charge

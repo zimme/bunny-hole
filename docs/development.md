@@ -207,6 +207,8 @@ disabled unless listed.
 | `getrandom`              | 0.4.4   | MIT OR Apache-2.0        | none                           | OS randomness for keys and enrollment IDs                                            | A02, needs peer      |
 | `sha2`                   | 0.11.3  | MIT OR Apache-2.0        | none                           | Verification phrase digest                                                           | A02, needs peer      |
 | `zeroize`                | 1.9.2   | Apache-2.0 OR MIT        | none                           | Wipe key file buffers and seeds                                                      | A02, needs peer      |
+| `serde`                  | 1.0.230 | MIT OR Apache-2.0        | `std`, `derive`                | Strict device request schemas                                                        | A07, needs peer      |
+| `serde_json`             | 1.0.157 | MIT OR Apache-2.0        | `std`                          | Bounded JSON request and response encoding                                           | A07, needs peer      |
 | `hyper`                  | 1.13.1  | MIT                      | `client`, `http1`, `server`    | HTTP/1 parsing and streaming on both sides                                           | A07, R05, needs peer |
 | `hyper-util`             | 0.1.22  | MIT                      | `tokio`                        | Tokio socket adapter for Hyper                                                       | A07, R05, needs peer |
 | `http-body-util`         | 0.1.5   | MIT                      | none                           | Bounded discovery replies and stream adapters                                        | A07, R05, needs peer |

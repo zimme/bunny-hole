@@ -15,6 +15,13 @@ impl Drop for Host {
 }
 
 fn request(addr: SocketAddr, host: &str, path: &str) -> Vec<u8> {
+    send(
+        addr,
+        &format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    )
+}
+
+fn send(addr: SocketAddr, message: &str) -> Vec<u8> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut socket = loop {
         if let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(1)) {
@@ -26,7 +33,7 @@ fn request(addr: SocketAddr, host: &str, path: &str) -> Vec<u8> {
     socket
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
-    write!(socket, "GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    socket.write_all(message.as_bytes()).unwrap();
     let mut bytes = Vec::new();
     socket.read_to_end(&mut bytes).unwrap();
     bytes
@@ -69,6 +76,7 @@ fn discovery_is_signed_persistent_and_management_only() {
             pin.as_ref(),
         )
         .unwrap();
+        check_registration(management, application, &descriptor, pin.is_none());
         pin = Some(descriptor.host_key);
         for (addr, host, url) in [
             (application, name, path),
@@ -97,4 +105,70 @@ fn discovery_is_signed_persistent_and_management_only() {
         assert!(request(management, name, "/healthz").ends_with(b"ok\n"));
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn check_registration(
+    management: SocketAddr,
+    application: SocketAddr,
+    descriptor: &Descriptor,
+    first: bool,
+) {
+    use bunny_hole::identity::{PublicKey, enrollment_request_message, verification_phrase};
+    use ed25519_dalek::{Signer, SigningKey};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let device = SigningKey::from_bytes(&[29; 32]);
+    let key = PublicKey::from_slice(device.verifying_key().as_bytes()).unwrap();
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join("")
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let signature = device.sign(&enrollment_request_message(
+        &descriptor.host_key,
+        &key,
+        "laptop",
+        now,
+    ));
+    let payload=serde_json::json!({"devicePublicKey":hex(key.as_bytes()),"label":"laptop","issuedAt":now,"signature":hex(&signature.to_bytes())}).to_string();
+    let post = |addr, body: &str| {
+        let reply = send(
+            addr,
+            &format!(
+                "POST /api/v1/enrollments HTTP/1.1\r\nHost: bunny-hole.example.com\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        let reply = String::from_utf8(reply).unwrap();
+        let (headers, body) = reply.split_once("\r\n\r\n").unwrap();
+        (headers[9..12].parse::<u16>().unwrap(), body.to_owned())
+    };
+    assert_eq!(post(application, &payload).0, 404);
+    for malformed in [
+        payload.replace("laptop", "secret"),
+        payload.replacen('{', "{\"label\":\"secret\",", 1),
+        payload.replacen('{', "{\"extra\":\"secret\",", 1),
+        " ".repeat(2049),
+    ] {
+        let (status, error) = post(management, &malformed);
+        assert_eq!(status, 400);
+        assert!(!error.contains("secret"));
+    }
+    let (status, body) = post(management, &payload);
+    assert_eq!(status, if first { 201 } else { 200 });
+    let view: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(view["status"], "pending");
+    assert_eq!(
+        view["verificationPhrase"],
+        verification_phrase(&descriptor.host_key, &key).as_str()
+    );
+    for _ in 5..10 {
+        assert_eq!(post(management, &payload), (200, body.clone()));
+    }
+    assert_eq!(post(management, &payload).0, 429);
 }

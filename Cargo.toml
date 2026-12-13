@@ -21,6 +21,8 @@ path = "src/bin/bunny-hole-host.rs"
 # inventory in docs/development.md. Git, path and wildcard requirements are
 # rejected by scripts/check-delivery.sh.
 [dependencies]
+serde = { version = "1.0.228", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1.0.145", default-features = false, features = ["std"] }
 hyper = { version = "1.7.0", default-features = false, features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.17", default-features = false, features = ["tokio"] }
 http-body-util = { version = "0.1.3", default-features = false }

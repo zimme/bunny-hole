@@ -16,12 +16,20 @@ use hyper_util::rt::TokioIo;
 use std::{convert::Infallible, io, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 
+mod enrollment;
 struct Management {
+    state: Arc<tokio::sync::Mutex<crate::store::HostState>>,
+    limiter: std::sync::Mutex<super::PreAuthLimiter>,
+    started: std::time::Instant,
     host: String,
     descriptor: Bytes,
 }
 
-fn handle(req: Request<Incoming>, management: Option<&Management>) -> Response<Full<Bytes>> {
+async fn handle(
+    peer: std::net::IpAddr,
+    req: Request<Incoming>,
+    management: Option<&Management>,
+) -> Response<Full<Bytes>> {
     let reply = |status, mime, body| {
         Response::builder()
             .status(status)
@@ -40,7 +48,13 @@ fn handle(req: Request<Incoming>, management: Option<&Management>) -> Response<F
         || hosts.next().is_some()
         || req.uri().authority().is_some()
         || req.uri().query().is_some()
-        || req.method() != Method::GET
+    {
+        return missing();
+    }
+    if req.method() == Method::POST && req.uri().path() == "/api/v1/enrollments" {
+        return enrollment::register(site, peer, req).await;
+    }
+    if req.method() != Method::GET
         || req.headers().contains_key(header::TRANSFER_ENCODING)
         || req.headers().contains_key(header::CONTENT_LENGTH)
     {
@@ -61,7 +75,7 @@ async fn serve(listener: TcpListener, management: Option<Arc<Management>>) -> io
             tasks.join_next().await;
             continue;
         }
-        let (socket, _) = match listener.accept().await {
+        let (socket, peer) = match listener.accept().await {
             Ok(pair) => pair,
             Err(e)
                 if matches!(
@@ -78,7 +92,8 @@ async fn serve(listener: TcpListener, management: Option<Arc<Management>>) -> io
         let site = management.clone();
         tasks.spawn(async move {
             let service = service_fn(move |request| {
-                std::future::ready(Ok::<_, Infallible>(handle(request, site.as_deref())))
+                let site = site.clone();
+                async move { Ok::<_, Infallible>(handle(peer.ip(), request, site.as_deref()).await) }
             });
             let mut http = http1::Builder::new();
             http.keep_alive(false).max_headers(64).max_buf_size(16384);
@@ -113,6 +128,9 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
     .and_then(|d| d.sign(&state.identity))
     .map_err(|_| io::Error::other("invalid descriptor"))?;
     let site = Management {
+        state: Arc::new(tokio::sync::Mutex::new(state)),
+        limiter: std::sync::Mutex::new(super::PreAuthLimiter::new()),
+        started: std::time::Instant::now(),
         host,
         descriptor: descriptor.into(),
     };

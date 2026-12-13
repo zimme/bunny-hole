@@ -810,10 +810,14 @@ sed 's/if hosts.next().map(|h| h.as_bytes()) != Some(site.host.as_bytes())/if { 
 require_failed_test discovery_is_signed_persistent_and_management_only --test control
 cp src/api/server.rs "$work/src/api/server.rs"
 
+sed 's/if admission != Admission::Allowed {/if false {/' src/api/server/enrollment.rs > "$work/src/api/server/enrollment.rs"
+require_failed_test discovery_is_signed_persistent_and_management_only --test control
+cp src/api/server/enrollment.rs "$work/src/api/server/enrollment.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 131 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 131), ran $rejected" >&2
+[ "$rejected" -ge 132 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 132), ran $rejected" >&2
   exit 1
 }
 
