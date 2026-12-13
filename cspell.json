@@ -182,6 +182,7 @@
     "nonblocking",
     "oneshot",
     "permessage",
+    "precheck",
     "randomblob",
     "rbuf",
     "rposition",

@@ -331,3 +331,33 @@ pub(crate) fn reason_from_close_code(code: u16) -> CloseReason {
         _ => CloseReason::ProtocolError,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::LimitsConfig;
+
+    #[test]
+    fn yamux_enforces_the_configured_receive_credit_ceiling() {
+        // Yamux rejects a stream count whose minimum receive credit exceeds
+        // the connection window. Probe both sides of that boundary directly.
+        // Throughput alone cannot guarantee an auto-grown window on a busy CI host.
+        for credits in [3, 5, 16] {
+            let limits = Limits::new(LimitsConfig {
+                max_queued_bytes: credits * YAMUX_CREDIT,
+                max_streams_per_session: 1,
+                ..LimitsConfig::default()
+            })
+            .unwrap();
+            let mut config = Plan::new(&limits).unwrap().yamux_config();
+            config.set_max_num_streams(credits as usize);
+            let above = std::panic::catch_unwind(move || {
+                config.set_max_num_streams(credits as usize + 1);
+            });
+            assert!(
+                above.is_err(),
+                "Yamux accepted more than {credits} streams of credit"
+            );
+        }
+    }
+}

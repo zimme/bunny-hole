@@ -70,7 +70,7 @@ fn lease_authorization(
     port: u16,
 ) -> Authorization {
     let grant = GrantSpec {
-        scope: GrantScope::Tcp(PortRange::new(port, port).unwrap()),
+        scope: GrantScope::Tcp(PortRange::new(port, port + 2).unwrap()),
         consent: bunny_hole::Consent::Automatic,
         private_network: false,
         persistent: false,
@@ -109,6 +109,41 @@ fn lease_authorization(
         persistent: false,
         lifetime: 600,
     };
+    let request = store
+        .request_route(
+            &device.public(),
+            &device.enrollment,
+            &OperationId::from_bytes([operation; 16]),
+            route,
+            &reserved,
+            NOW,
+            &mut ids,
+        )
+        .unwrap();
+    store.authorization(&request.id, NOW).unwrap()
+}
+
+fn additional_lease_authorization(
+    world: &World,
+    device: &Device,
+    operation: u8,
+    port: u16,
+) -> Authorization {
+    let reserved = Reserved::new(
+        Hostname::parse("example.com").unwrap(),
+        Hostname::parse("bunny-hole.example.com").unwrap(),
+        vec![443_u16.try_into().unwrap()],
+        vec![443_u16.try_into().unwrap()],
+    );
+    let route = RouteSpec {
+        public: PublicRequest::Tcp(Some(port.try_into().unwrap())),
+        destination: Destination::Tcp(format!("127.0.0.1:{}", port + 20).parse().unwrap()),
+        private_network: false,
+        persistent: false,
+        lifetime: 600,
+    };
+    let mut ids = Seeded(0x8000 + u32::from(operation));
+    let mut store = world.store.lock().unwrap();
     let request = store
         .request_route(
             &device.public(),
@@ -2475,7 +2510,8 @@ async fn route_lease_requires_current_enrollment_session_and_verified_readiness(
     let first = world.active_device(51);
     let second = world.active_device(52);
     let first_authorization = lease_authorization(&mut world, &first, 71, 2251);
-    let second_authorization = lease_authorization(&mut world, &second, 72, 2252);
+    let stale_authorization = additional_lease_authorization(&world, &first, 73, 2253);
+    let second_authorization = lease_authorization(&mut world, &second, 72, 2260);
 
     let first_auth = world.auth(&first);
     let (first_host, first_client) = world.handshake(&first_auth).await;
@@ -2551,6 +2587,10 @@ async fn route_lease_requires_current_enrollment_session_and_verified_readiness(
             store
                 .renew_route(&first_authorization, &replacement_handle, NOW + 41)
                 .is_err()
+        );
+        assert_eq!(
+            store.reserve_route(&stale_authorization, &first_handle, NOW + 41),
+            Err(PolicyError::NotActive)
         );
 
         // Session replacement scopes offline fencing to that enrollment; the second

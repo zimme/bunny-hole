@@ -241,3 +241,21 @@ wired to public listeners yet.
    TLS. Cover unknown fields, wrong authority, replay, revoked credentials,
    cancellation, overload, redaction and restart. Deliver signed synthetic fixtures, CLI
    errors and a stable dashboard view model.
+
+### A07 proposal and admission controls
+
+The [OpenAPI proposal](../rfcs/control.openapi.yaml) covers browser owner actions and
+device enrollment. The [contract tests](../../tests/rust_control_contract_test.ts)
+resolve references, check browser authentication requirements, verify a synthetic signed
+request and derive the phrase independently. The offline owner-key path stays outside
+this proposed browser surface. The device command transport, passkey recovery, snapshot
+cursors and rotation behavior still need review before client integration. There is no
+running management listener yet.
+
+The [admission limiter](../../src/api/mod.rs) uses separate one-minute windows for
+enrollment (10), ceremony starts (6), finishes (10) and failed device proofs (20). These
+initial budgets are local defaults. Check device capacity before verification and charge
+only failed proofs. Use the trusted peer address and a process-monotonic clock. A proxy
+integration must establish client identity before enabling this policy behind the CDN.
+Never take a viewer-supplied forwarding header as identity. Table saturation refuses new
+identities for that purpose until the next window.

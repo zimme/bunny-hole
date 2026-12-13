@@ -3,6 +3,7 @@
 //! independent of the store and network adapters.
 #![forbid(unsafe_code)]
 
+pub mod api;
 pub mod cli;
 pub mod config;
 pub mod discovery;

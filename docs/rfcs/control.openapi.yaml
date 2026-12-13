@@ -1,0 +1,1092 @@
+openapi: 3.1.0
+info:
+  title: Bunny Hole Rust management API (proposal)
+  version: 0.1.0
+  summary: Proposed A07 HTTPS management contract for the Rust runtime.
+  description: |
+    This is a proposed HTTP adapter for the Rust identity, enrollment, owner,
+    and policy models. A07 has not wired these models to an HTTP listener yet.
+    The API does not add route or transport capabilities: the policy model
+    describes exact HTTP hostnames plus TCP and UDP port grants, while runtime
+    forwarding and public listener support remain governed by their work orders.
+
+    JSON request bodies use UTF-8 application/json. Device signatures are
+    lowercase hex. Their signed messages use the exact domain-separated binary
+    encodings in src/identity/mod.rs; JSON serialization is never signed.
+    Owner mutations require a fresh single-use ceremony scoped to the action,
+    object digest, and expected enrollment revision. Passkey writes also require
+    the __Host owner cookie, the session CSRF token, and an exact Origin match.
+    This proposal covers browser owner commands. Offline owner-key bootstrap
+    and recovery remain separate from this HTTPS surface. Require exact Origin
+    on both sign-in operations. Rotate the CSRF token with the session cookie
+    and send both on the same no-store response.
+
+    The signed discovery descriptor is binary application/vnd.bunny-hole.descriptor,
+    not JSON. Its canonical encoding and signature are defined in
+    src/identity/descriptor.rs; the maximum body is 2048 bytes. Descriptor
+    freshness/rollback protection is unresolved and must be decided before
+    changing endpoint lists after clients have pinned a host.
+
+    Proposed HTTP adapter limits: request bodies at most 32768 bytes, body-read
+    deadline 5 seconds, at most 32 concurrent body readers, and at most 100
+    records per page. These are A07 contract targets, not existing HTTP-server
+    behavior. A07 must enforce them and rate-limit unauthenticated owner ceremony
+    starts and finishes per source before this contract is treated as implemented.
+  x-status: proposed-not-implemented
+  x-model-source:
+    - src/identity/mod.rs
+    - src/identity/descriptor.rs
+    - src/store/enrollment.rs
+    - src/owner/service.rs
+    - src/owner/session.rs
+    - src/owner/proof.rs
+    - src/policy/mod.rs
+    - src/policy/store.rs
+servers:
+  - url: https://bunny-hole.example.test
+    description: Synthetic management origin for contract examples.
+tags:
+  - name: Discovery
+  - name: Device
+  - name: Owner authentication
+  - name: Owner policy
+security: []
+paths:
+  /.well-known/bunny-hole:
+    get:
+      tags: [Discovery]
+      operationId: getDescriptor
+      summary: Fetch the signed host descriptor
+      description: No credentials are sent during discovery. Redirects and origin or key mismatches must fail closed in the client.
+      responses:
+        "200":
+          description: Canonically encoded descriptor signed by the host Ed25519 key.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/vnd.bunny-hole.descriptor:
+              schema:
+                type: string
+                format: binary
+                maxLength: 2048
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/enrollments:
+    post:
+      tags: [Device]
+      operationId: requestEnrollment
+      summary: Request a pending device enrollment
+      description: |
+        The device key signs enrollment_request_message(host_key, device_key,
+        label, issued_at) using the exact domain-separated encoding in
+        src/identity/mod.rs. issued_at is Unix seconds and is accepted from
+        60 seconds in the future to strictly less than 300 seconds old. An exact signed replay
+        returns the existing enrollment without extending its deadline. Active
+        and revoked keys cannot enroll again; revocation is terminal.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EnrollmentRequest" }
+            examples:
+              request:
+                $ref: "#/components/examples/EnrollmentRequest"
+      responses:
+        "201":
+          description: New pending enrollment. The phrase is derived from the pinned host and device public keys.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Enrollment" }
+              examples: { created: { $ref: "#/components/examples/PendingEnrollment" } }
+        "200":
+          description: Exact replay of the same pending enrollment.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Enrollment" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "409":
+          description: Enrollment is already active, revoked, or the key was reused with a different label.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/enrollments/{enrollmentId}/status:
+    post:
+      tags: [Device]
+      operationId: getDeviceEnrollmentStatus
+      summary: Read the caller device's enrollment status
+      description: The device signs status_request_message(host_key, device_key, enrollment_id, issued_at). Unknown IDs and IDs owned by another key return the same not-found error.
+      parameters:
+        - $ref: "#/components/parameters/EnrollmentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeviceStatusProof" }
+      responses:
+        "200":
+          description: Current enrollment view for the signing key.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Enrollment" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/sign-in/challenges:
+    post:
+      tags: [Owner authentication]
+      operationId: beginOwnerSignIn
+      parameters:
+        - $ref: "#/components/parameters/Origin"
+      summary: Begin owner passkey sign-in
+      description: Creates one short-lived sign-in ceremony. The host requires user verification and accepts ES256 or EdDSA credentials. A07 must apply per-source rate limits; a full per-purpose challenge pool returns busy without evicting existing ceremonies.
+      responses:
+        "200":
+          description: WebAuthn request options and opaque ceremony ID.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PasskeyRequestOptions" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/sign-in/finish:
+    post:
+      tags: [Owner authentication]
+      operationId: finishOwnerSignIn
+      parameters:
+        - $ref: "#/components/parameters/Origin"
+      summary: Finish passkey sign-in
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PasskeyAssertion" }
+      responses:
+        "204":
+          description: Signed in; response sets the host-only owner session cookie.
+          headers:
+            X-Bunny-Hole-CSRF:
+              required: true
+              schema: { type: string, pattern: "^[0-9a-f]{64}$" }
+            Set-Cookie:
+              required: true
+              description: __Host-bunny-hole-owner cookie with Secure, HttpOnly, SameSite=Strict, Path=/, and no Domain. The cookie contains a random 256-bit bearer token; storage holds only its digest.
+              schema: { type: string }
+            Cache-Control: { schema: { type: string, const: no-store } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/session:
+    delete:
+      tags: [Owner authentication]
+      operationId: signOutOwner
+      summary: End the current owner session
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/Origin"
+      responses:
+        "204":
+          description: Session ended; response clears the cookie.
+          headers:
+            Set-Cookie: { schema: { type: string } }
+            Cache-Control: { schema: { type: string, const: no-store } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/commands/challenges:
+    post:
+      tags: [Owner authentication]
+      operationId: beginOwnerCommand
+      summary: Begin a passkey command proof
+      description: |
+        A passkey command is bound to the authenticated session. The stored challenge binds purpose,
+        action, 32-byte subject digest and expected enrollment revision, and is
+        single-use for 300 seconds. A new command challenge replaces the earlier
+        pending command challenge for that session. The client must display the
+        immutable object and effect before it finishes a write.
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/Origin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CommandChallengeRequest" }
+      responses:
+        "200":
+          description: Session-bound passkey options and the exact command scope.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PasskeyCommandChallenge" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/enrollments:
+    get:
+      tags: [Owner policy]
+      operationId: listOwnerEnrollments
+      summary: List enrollments for owner review
+      description: |
+        Snapshot pagination is a proposed A07 adapter feature. Existing Store
+        methods read one enrollment by ID and do not yet expose a list or stable
+        snapshot cursor. Cursors must be opaque, bounded, and scoped to the host
+        and query; A07 must add the backing read before implementation.
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+        - name: status
+          in: query
+          description: Optional enrollment status filter.
+          schema: { type: string, enum: [pending, active, expired, revoked] }
+      responses:
+        "200":
+          description: One bounded page from an immutable snapshot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnrollmentPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/enrollments/{enrollmentId}:
+    get:
+      tags: [Owner policy]
+      operationId: getOwnerEnrollment
+      summary: Read an enrollment and its current revision
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/EnrollmentId"
+      responses:
+        "200":
+          description: Owner view used to prepare a fresh command proof.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Enrollment" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/enrollments/{enrollmentId}/approve:
+    post:
+      tags: [Owner policy]
+      operationId: approveEnrollment
+      summary: Approve a pending device with zero grants
+      description: OwnerAction enrollment.approve; atomically requires the matching current digest and revision, and an unexpired pending enrollment. Approval grants no route authority.
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/EnrollmentId"
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/Origin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OwnerCommandProof" }
+      responses:
+        "200":
+          description: Enrollment activated; response contains the advanced revision.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RevisionResult" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "410": { $ref: "#/components/responses/Gone" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/enrollments/{enrollmentId}/revoke:
+    post:
+      tags: [Owner policy]
+      operationId: revokeEnrollment
+      summary: Revoke a pending or active enrollment permanently
+      description: Revocation is terminal. It ends grants and requests and queues disconnect and cleanup work in one transaction. The runtime must process disconnects before reporting the operation complete.
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/EnrollmentId"
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/Origin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OwnerCommandProof" }
+      responses:
+        "200":
+          description: Enrollment revoked and live session disconnect requested.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RevisionResult" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/enrollments/{enrollmentId}/grants:
+    get:
+      tags: [Owner policy]
+      operationId: listEnrollmentGrants
+      summary: List the enrollment's grants
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/EnrollmentId"
+      responses:
+        "200":
+          description: All grants, oldest first; current model caps active grants at 64 per enrollment.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GrantList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+    post:
+      tags: [Owner policy]
+      operationId: createEnrollmentGrant
+      summary: Add one immutable explicit grant
+      description: |
+        The grant scope is exact: one HTTP hostname or one protocol-specific
+        public port range. Active scopes cannot overlap globally. This endpoint
+        requires an enrollment revision and a command proof whose subject is
+        GrantSpec::creation_digest(enrollment). The model's canonical digest
+        uses a length-delimited binary encoding; the JSON-to-canonical mapping
+        is an unresolved A07 wire decision and must be frozen before clients are
+        implemented.
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/EnrollmentId"
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/Origin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateGrantRequest" }
+      responses:
+        "201":
+          description: Immutable grant created and enrollment revision advanced.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Grant" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/PolicyDenied" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/grants/{grantId}/revoke:
+    post:
+      tags: [Owner policy]
+      operationId: revokeGrant
+      summary: Revoke one grant
+      description: Revocation ends open requests and queues cleanup for approved routes. The host must not claim external resources are removed until the runtime verifies cleanup.
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/GrantId"
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/Origin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OwnerCommandProof" }
+      responses:
+        "200":
+          description: Revoked grant representation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Grant" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/enrollments/{enrollmentId}/route-requests:
+    get:
+      tags: [Owner policy]
+      operationId: listEnrollmentRouteRequests
+      summary: List route requests for owner review
+      description: |
+        The policy store currently returns the full retained set, oldest first;
+        open requests are bounded by grant quotas, and ended request retention
+        is bounded by the policy store. This page wrapper is proposed so large
+        retained histories do not become unbounded HTTP responses. The adapter
+        must implement a stable snapshot before advertising pagination.
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/EnrollmentId"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: Bounded page of immutable route request views.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RouteRequestPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/route-requests/{requestId}/confirm:
+    post:
+      tags: [Owner policy]
+      operationId: confirmRouteRequest
+      summary: Approve exactly one waiting route request
+      description: |
+        OwnerAction request.confirm is bound to the immutable request digest and
+        current enrollment revision. Confirmation never changes the destination
+        and fails if the request, grant, enrollment, or confirmation window has
+        ended. The runtime still has to provision and verify the resulting route.
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/Origin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OwnerCommandProof" }
+      responses:
+        "200":
+          description: Updated route request and current authorization decision.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Authorization" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "410": { $ref: "#/components/responses/Gone" }
+        "422": { $ref: "#/components/responses/PolicyDenied" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/audit:
+    get:
+      tags: [Owner policy]
+      operationId: listOwnerAudit
+      summary: Read bounded owner and policy audit history
+      description: |
+        The implementation stores owner ceremonies and policy mutations in
+        separate logs with distinct record shapes and retention behavior. kind
+        is required so a cursor cannot cross logs. Success/state-change rows are
+        age-retained for 90 days; failed ceremony rows are additionally capped
+        at 10000 and device policy events at 1000 per enrollment. Pages must
+        contain only opaque IDs/digests and must never expose signatures, raw
+        credential IDs, cookies, CSRF values, challenges, destinations, or
+        route contents. Stable snapshot cursors are not implemented yet.
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - name: kind
+          in: query
+          required: true
+          schema: { type: string, enum: [owner, policy] }
+        - name: enrollmentId
+          in: query
+          description: Filter policy audit events by enrollment. Not valid for kind=owner.
+          schema: { $ref: "#/components/schemas/EnrollmentId" }
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: A page of value-free audit records.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuditPage" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+components:
+  securitySchemes:
+    OwnerCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-bunny-hole-owner
+      description: Random 256-bit opaque bearer. Host-only Secure, HttpOnly, SameSite=Strict, Path=/, no Domain. Idle lifetime 15 minutes; absolute lifetime 4 hours; rotate after 5 minutes. Store keeps only a tagged SHA-256 digest.
+  parameters:
+    EnrollmentId:
+      name: enrollmentId
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/EnrollmentId" }
+    GrantId:
+      name: grantId
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/GrantId" }
+    RequestId:
+      name: requestId
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/RequestId" }
+    CsrfToken:
+      name: X-Bunny-Hole-CSRF
+      in: header
+      required: true
+      schema: { type: string, pattern: "^[0-9a-f]{64}$" }
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      description: Must byte-match the configured HTTPS management origin.
+      schema: { type: string, format: uri }
+    PageSize:
+      name: limit
+      in: query
+      description: Requested page size. Server default is 50; maximum is 100.
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    PageToken:
+      name: pageToken
+      in: query
+      description: Opaque snapshot cursor returned by the prior page. Maximum 1024 ASCII characters.
+      schema: { type: string, maxLength: 1024 }
+  responses:
+    InvalidRequest:
+      description: Malformed, stale, oversized, or invalid request; no presented values are echoed.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } }
+    Unauthorized:
+      description: Missing, expired, invalid, or consumed authentication proof.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } }
+    Forbidden:
+      description: Wrong Origin, CSRF token, or command scope.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } }
+    NotFound:
+      description: Unknown object or object not visible to this device.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } }
+    Conflict:
+      description: Replay with changed contents, stale revision, or already-decided transition.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } }
+    Gone:
+      description: Enrollment, grant, request, or ceremony has expired or reached a terminal state.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } }
+    PolicyDenied:
+      description: Policy refused the request. The code names the rule without echoing presented destinations or keys.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } }
+    RateLimited:
+      description: Per-source admission or ceremony rate limit exceeded.
+      headers:
+        Retry-After: { schema: { type: integer, minimum: 1 } }
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } }
+    Busy:
+      description: Bounded work/challenge pool is full; existing challenges are not evicted.
+      headers:
+        Retry-After: { schema: { type: integer, minimum: 1 } }
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } }
+    Internal:
+      description: Internal storage or host failure. Response contains no secrets or untrusted values.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } }
+  examples:
+    EnrollmentRequest:
+      x-host-public-key: afd2076f09bea35231a233d13fb3f4e50f65b52e067114034180b102074cbcdd
+      value:
+        devicePublicKey: ffe215ec22161521602b0ce8c332b9ae2430c7a7f3da665fef78516706682adc
+        label: laptop
+        issuedAt: 1797123456
+        signature: e0b1cb5b5237b0f21fa1b4ed82642919229d71d4a28c86397e916f5d132dbc966946dfc17ee6910a8fad193920d40ca9e9968c9ff11640b59cee370ed274cd0b
+    PendingEnrollment:
+      value:
+        id: enr_00112233445566778899aabbccddeeff
+        label: laptop
+        devicePublicKey: ffe215ec22161521602b0ce8c332b9ae2430c7a7f3da665fef78516706682adc
+        verificationPhrase: 41c9-1be2-2393-71a8
+        status: pending
+        createdAt: 1797123456
+        expiresAt: 1797124356
+        revision: 0
+  schemas:
+    EnrollmentId:
+      type: string
+      pattern: "^enr_[0-9a-f]{32}$"
+    GrantId:
+      type: string
+      pattern: "^grt_[0-9a-f]{32}$"
+    RequestId:
+      type: string
+      pattern: "^req_[0-9a-f]{32}$"
+    OperationId:
+      type: string
+      pattern: "^op_[0-9a-f]{32}$"
+    CeremonyId:
+      type: string
+      pattern: "^cer_[0-9a-f]{32}$"
+    Digest:
+      type: string
+      pattern: "^[0-9a-f]{64}$"
+      description: SHA-256 ObjectDigest rendered lowercase hex; data, not authority.
+    UnixSeconds:
+      type: integer
+      minimum: 0
+      maximum: 9223372036854775807
+      description: Unix seconds, matching the signed and SQLite model bounds.
+    EnrollmentStatus:
+      type: string
+      enum: [pending, expired, active, revoked]
+    EnrollmentRequest:
+      type: object
+      additionalProperties: false
+      required: [devicePublicKey, label, issuedAt, signature]
+      properties:
+        devicePublicKey: { type: string, pattern: "^[0-9a-f]{64}$" }
+        label: {
+          type: string,
+          minLength: 1,
+          maxLength: 64,
+          description: Printable ASCII with no leading or trailing space.,
+        }
+        issuedAt: { $ref: "#/components/schemas/UnixSeconds" }
+        signature: { type: string, pattern: "^[0-9a-f]{128}$" }
+    DeviceStatusProof:
+      type: object
+      additionalProperties: false
+      required: [devicePublicKey, issuedAt, signature]
+      properties:
+        devicePublicKey: { type: string, pattern: "^[0-9a-f]{64}$" }
+        issuedAt: { $ref: "#/components/schemas/UnixSeconds" }
+        signature: { type: string, pattern: "^[0-9a-f]{128}$" }
+    Enrollment:
+      type: object
+      additionalProperties: false
+      required: [
+        id,
+        label,
+        devicePublicKey,
+        verificationPhrase,
+        status,
+        createdAt,
+        revision,
+      ]
+      properties:
+        id: { $ref: "#/components/schemas/EnrollmentId" }
+        label: { type: string, minLength: 1, maxLength: 64 }
+        devicePublicKey: { type: string, pattern: "^[0-9a-f]{64}$" }
+        verificationPhrase: { type: string, pattern: "^[0-9a-f]{4}(-[0-9a-f]{4}){3}$" }
+        status: { $ref: "#/components/schemas/EnrollmentStatus" }
+        createdAt: { $ref: "#/components/schemas/UnixSeconds" }
+        expiresAt: {
+          oneOf: [{ $ref: "#/components/schemas/UnixSeconds" }, { type: "null" }],
+        }
+        revision: { type: integer, minimum: 0 }
+    EnrollmentPage:
+      type: object
+      additionalProperties: false
+      required: [items, snapshot, nextPageToken]
+      properties:
+        items: {
+          type: array,
+          maxItems: 100,
+          items: { $ref: "#/components/schemas/Enrollment" },
+        }
+        snapshot: { type: string, maxLength: 128 }
+        nextPageToken: { oneOf: [{ type: string, maxLength: 1024 }, { type: "null" }] }
+    PasskeyRequestOptions:
+      type: object
+      additionalProperties: false
+      required: [
+        verifier,
+        ceremony,
+        challenge,
+        rpId,
+        allowCredentials,
+        timeoutMs,
+        expiresAt,
+      ]
+      properties:
+        verifier: { type: string, const: passkey }
+        ceremony: { $ref: "#/components/schemas/CeremonyId" }
+        challenge: {
+          type: string,
+          format: byte,
+          description: Base64url without padding; decodes to 32 bytes.,
+        }
+        rpId: { type: string, minLength: 3, maxLength: 253 }
+        allowCredentials:
+          type: array
+          maxItems: 32
+          items: { type: string, format: byte, maxLength: 1364 }
+        timeoutMs: { type: integer, minimum: 1, maximum: 300000 }
+        expiresAt: { $ref: "#/components/schemas/UnixSeconds" }
+    PasskeyCommandChallenge:
+      type: object
+      additionalProperties: false
+      required: [options, scope]
+      properties:
+        options: { $ref: "#/components/schemas/PasskeyRequestOptions" }
+        scope: { $ref: "#/components/schemas/CommandScope" }
+    CommandScope:
+      type: object
+      additionalProperties: false
+      required: [purpose, action, subject, expectedRevision]
+      properties:
+        purpose: { type: string, const: command }
+        action:
+          type: string
+          enum: [
+            enrollment.approve,
+            enrollment.revoke,
+            grant.change,
+            request.confirm,
+            passkey.register,
+            passkey.remove,
+          ]
+        subject: { $ref: "#/components/schemas/Digest" }
+        expectedRevision: { type: integer, minimum: 0 }
+    CommandChallengeRequest:
+      type: object
+      additionalProperties: false
+      required: [verifier, action, subject, expectedRevision]
+      properties:
+        verifier: { type: string, const: passkey }
+        action: { $ref: "#/components/schemas/CommandScope/properties/action" }
+        subject: { $ref: "#/components/schemas/Digest" }
+        expectedRevision: { type: integer, minimum: 0 }
+    OwnerCommandProof:
+      type: object
+      additionalProperties: false
+      required: [ceremony, verifier, action, subject, expectedRevision, assertion]
+      properties:
+        ceremony: { $ref: "#/components/schemas/CeremonyId" }
+        verifier: { type: string, const: passkey }
+        action: { $ref: "#/components/schemas/CommandScope/properties/action" }
+        subject: { $ref: "#/components/schemas/Digest" }
+        expectedRevision: { type: integer, minimum: 0 }
+        assertion: { $ref: "#/components/schemas/Assertion" }
+    Assertion:
+      type: object
+      additionalProperties: false
+      required: [credentialId, clientDataJSON, authenticatorData, signature]
+      properties:
+        credentialId: { type: string, format: byte, minLength: 22, maxLength: 1364 }
+        clientDataJSON: { type: string, format: byte, maxLength: 5464 }
+        authenticatorData: { type: string, format: byte, maxLength: 5464 }
+        signature: { type: string, format: byte, maxLength: 172 }
+        userHandle: {
+          oneOf: [{ type: string, format: byte, maxLength: 128 }, { type: "null" }],
+        }
+    PasskeyAssertion:
+      type: object
+      additionalProperties: false
+      required: [ceremony, assertion]
+      properties:
+        ceremony: { $ref: "#/components/schemas/CeremonyId" }
+        assertion: { $ref: "#/components/schemas/Assertion" }
+    RevisionResult:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      properties:
+        revision: { type: integer, minimum: 0 }
+    GrantScope:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [protocol, hostname]
+          properties:
+            protocol: { type: string, const: http }
+            hostname: {
+              type: string,
+              format: hostname,
+              minLength: 3,
+              maxLength: 253,
+              description: "Exact lowercase ASCII hostname inside the zone. Exclude wildcards, the apex, management and other reserved names.",
+            }
+        - type: object
+          additionalProperties: false
+          required: [protocol, ports]
+          properties:
+            protocol: { type: string, enum: [tcp, udp] }
+            ports:
+              type: object
+              additionalProperties: false
+              required: [first, last]
+              properties:
+                first: { type: integer, minimum: 1, maximum: 65535 }
+                last: { type: integer, minimum: 1, maximum: 65535 }
+              description: Inclusive range, ascending and no wider than 4096 ports; active grants cannot overlap within a protocol.
+    CreateGrantRequest:
+      type: object
+      additionalProperties: false
+      required: [
+        scope,
+        consent,
+        privateNetwork,
+        persistent,
+        maxLifetimeSeconds,
+        quota,
+        expiresAt,
+        authorization,
+      ]
+      properties:
+        scope: { $ref: "#/components/schemas/GrantScope" }
+        consent: { type: string, enum: [automatic, confirm] }
+        privateNetwork: { type: boolean }
+        persistent: { type: boolean }
+        maxLifetimeSeconds: { type: integer, minimum: 1, maximum: 2592000 }
+        quota: { type: integer, minimum: 1, maximum: 64 }
+        expiresAt: {
+          $ref: "#/components/schemas/UnixSeconds",
+          description: Must be after now and no more than 366 days ahead.,
+        }
+        authorization: { $ref: "#/components/schemas/OwnerCommandProof" }
+    Grant:
+      type: object
+      additionalProperties: false
+      required: [
+        id,
+        enrollmentId,
+        digest,
+        revision,
+        status,
+        scope,
+        consent,
+        privateNetwork,
+        persistent,
+        maxLifetimeSeconds,
+        quota,
+        createdAt,
+        expiresAt,
+      ]
+      properties:
+        id: { $ref: "#/components/schemas/GrantId" }
+        enrollmentId: { $ref: "#/components/schemas/EnrollmentId" }
+        digest: { $ref: "#/components/schemas/Digest" }
+        revision: { type: integer, minimum: 0 }
+        status: { type: string, enum: [active, expired, revoked] }
+        scope: { $ref: "#/components/schemas/GrantScope" }
+        consent: { type: string, enum: [automatic, confirm] }
+        privateNetwork: { type: boolean }
+        persistent: { type: boolean }
+        maxLifetimeSeconds: { type: integer, minimum: 1, maximum: 2592000 }
+        quota: { type: integer, minimum: 1, maximum: 64 }
+        createdAt: { $ref: "#/components/schemas/UnixSeconds" }
+        expiresAt: { $ref: "#/components/schemas/UnixSeconds" }
+    GrantList:
+      type: array
+      maxItems: 64
+      items: { $ref: "#/components/schemas/Grant" }
+    RouteDestination:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [scheme, address]
+          properties:
+            scheme: { type: string, enum: [http, tcp, udp] }
+            address: { type: string, format: ipv4 }
+            port: { type: integer, minimum: 1, maximum: 65535 }
+        - type: object
+          additionalProperties: false
+          required: [scheme, address, port, serverName, trustRootSha256]
+          properties:
+            scheme: { type: string, const: https }
+            address: { type: string, format: ipv4 }
+            port: { type: integer, minimum: 1, maximum: 65535 }
+            serverName: { type: string, format: hostname, maxLength: 253 }
+            trustRootSha256: {
+              type: string,
+              pattern: "^[0-9a-f]{64}$",
+              description: SHA-256 of DER trust root required for private HTTPS origin verification.,
+            }
+      description: Model currently stores socket addresses; non-loopback private addresses require matching explicit consent. Public, link-local, multicast, broadcast, unspecified and metadata addresses are forbidden.
+    RouteRequest:
+      type: object
+      additionalProperties: false
+      required: [
+        id,
+        digest,
+        enrollmentId,
+        grantId,
+        operationId,
+        policyRevision,
+        public,
+        destination,
+        privateNetwork,
+        persistent,
+        lifetimeSeconds,
+        status,
+        createdAt,
+        confirmBy,
+        expiresAt,
+      ]
+      properties:
+        id: { $ref: "#/components/schemas/RequestId" }
+        digest: { $ref: "#/components/schemas/Digest" }
+        enrollmentId: { $ref: "#/components/schemas/EnrollmentId" }
+        grantId: { $ref: "#/components/schemas/GrantId" }
+        operationId: { $ref: "#/components/schemas/OperationId" }
+        policyRevision: { type: integer, minimum: 0 }
+        public:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [protocol, hostname]
+              properties:
+                protocol: { type: string, const: http }
+                hostname: { type: string, format: hostname, maxLength: 253 }
+            - type: object
+              additionalProperties: false
+              required: [protocol, port]
+              properties:
+                protocol: { type: string, enum: [tcp, udp] }
+                port: { type: integer, minimum: 1, maximum: 65535 }
+        destination: { $ref: "#/components/schemas/RouteDestination" }
+        privateNetwork: { type: boolean }
+        persistent: { type: boolean }
+        lifetimeSeconds: { type: integer, minimum: 1, maximum: 2592000 }
+        status: { type: string, enum: [awaiting, approved, expired, revoked, released] }
+        createdAt: { $ref: "#/components/schemas/UnixSeconds" }
+        confirmBy: {
+          oneOf: [{ $ref: "#/components/schemas/UnixSeconds" }, { type: "null" }],
+        }
+        expiresAt: { $ref: "#/components/schemas/UnixSeconds" }
+    RouteRequestPage:
+      type: object
+      additionalProperties: false
+      required: [items, snapshot, nextPageToken]
+      properties:
+        items: {
+          type: array,
+          maxItems: 100,
+          items: { $ref: "#/components/schemas/RouteRequest" },
+        }
+        snapshot: { type: string, maxLength: 128 }
+        nextPageToken: { oneOf: [{ type: string, maxLength: 1024 }, { type: "null" }] }
+    Authorization:
+      type: object
+      additionalProperties: false
+      required: [version, requestId, status, policyRevision, expiresAt]
+      properties:
+        version: { type: integer, const: 1 }
+        requestId: { $ref: "#/components/schemas/RequestId" }
+        status: {
+          type: string,
+          enum: [authorized, awaiting, denied, expired, revoked, released],
+        }
+        policyRevision: { type: integer, minimum: 0 }
+        expiresAt: { $ref: "#/components/schemas/UnixSeconds" }
+    AuditPage:
+      type: object
+      additionalProperties: false
+      required: [kind, items, snapshot, nextPageToken]
+      properties:
+        kind: { type: string, enum: [owner, policy] }
+        items:
+          type: array
+          maxItems: 100
+          items:
+            oneOf:
+              - { $ref: "#/components/schemas/OwnerAuditRecord" }
+              - { $ref: "#/components/schemas/PolicyAuditRecord" }
+        snapshot: { type: string, maxLength: 128 }
+        nextPageToken: { oneOf: [{ type: string, maxLength: 1024 }, { type: "null" }] }
+    OwnerAuditRecord:
+      type: object
+      additionalProperties: false
+      required: [at, event]
+      properties:
+        at: { $ref: "#/components/schemas/UnixSeconds" }
+        event: { type: string, maxLength: 64 }
+        credentialDigest: {
+          oneOf: [{ $ref: "#/components/schemas/Digest" }, { type: "null" }],
+        }
+        action: { oneOf: [{ type: string, maxLength: 32 }, { type: "null" }] }
+        subject: { oneOf: [{ $ref: "#/components/schemas/Digest" }, { type: "null" }] }
+        revision: { oneOf: [{ type: integer, minimum: 0 }, { type: "null" }] }
+    PolicyAuditRecord:
+      type: object
+      additionalProperties: false
+      required: [at, event, actor, enrollmentId, revision]
+      properties:
+        at: { $ref: "#/components/schemas/UnixSeconds" }
+        event: { type: string, maxLength: 64 }
+        actor: { type: string, enum: [owner, device] }
+        enrollmentId: { $ref: "#/components/schemas/EnrollmentId" }
+        subject: { oneOf: [{ $ref: "#/components/schemas/Digest" }, { type: "null" }] }
+        revision: { type: integer, minimum: 0 }
+    ErrorEnvelope:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, requestId]
+          properties:
+            code:
+              type: string
+              enum: [
+                invalid-request,
+                stale,
+                bad-signature,
+                unknown-ceremony,
+                wrong-purpose,
+                unauthorized,
+                csrf,
+                wrong-origin,
+                not-found,
+                conflict,
+                expired,
+                revoked,
+                already-active,
+                already-decided,
+                no-grant,
+                overlap,
+                reserved,
+                outside-zone,
+                invalid-destination,
+                private-network-consent,
+                private-network-not-granted,
+                persistent-not-granted,
+                quota-exceeded,
+                pool-exhausted,
+                binding-in-use,
+                clock-jump,
+                busy,
+                rate-limited,
+                unavailable,
+                internal,
+              ]
+            requestId: { type: string, maxLength: 64 }
+            retryAfterSeconds: {
+              oneOf: [{ type: integer, minimum: 1, maximum: 3600 }, { type: "null" }],
+            }
+            currentRevision: {
+              oneOf: [{ type: integer, minimum: 0 }, { type: "null" }],
+            }
+          description: Value-free typed error. Never echo keys, signature

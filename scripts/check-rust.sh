@@ -746,7 +746,7 @@ cp src/wss/conn.rs "$work/src/wss/conn.rs"
 # The connection-wide window ceiling is the queue cap.
 sed 's/set_max_connection_receive_window(Some(self.window))/set_max_connection_receive_window(Some(self.window * 16))/' \
   src/wss/mod.rs > "$work/src/wss/mod.rs"
-require_failed_test a_grown_window_never_exceeds_the_queue_cap --test wss
+require_failed_test wss::tests::yamux_enforces_the_configured_receive_credit_ceiling --lib
 cp src/wss/mod.rs "$work/src/wss/mod.rs"
 
 # R03/A05. A QUIC decision cannot be retried through another transport.
@@ -789,10 +789,26 @@ sed 's/AND id NOT IN (SELECT request FROM route_reservations)//' src/policy/stor
 require_failed_test temporary_lease_expiry_fences_route_and_quarantines_binding_until_cleanup --test grants
 cp src/policy/store.rs "$work/src/policy/store.rs"
 
+# Superseded handles cannot reserve even a previously unused binding.
+sed 's/ || !session.is_current()//' src/routes.rs > "$work/src/routes.rs"
+require_failed_test route_lease_requires_current_enrollment_session_and_verified_readiness --test sessions
+cp src/routes.rs "$work/src/routes.rs"
+
+# A07 peer aliases, independent quotas, saturation and the device-proof precheck.
+sed 's/let peer = canonical_ip(peer);/let peer = peer;/' src/api/mod.rs > "$work/src/api/mod.rs"
+require_failed_test api::tests::canonicalizes_mapped_ipv4_and_ipv6_prefixes --lib
+sed 's/if \*used >= config.limit {/if false {/' src/api/mod.rs > "$work/src/api/mod.rs"
+require_failed_test api::tests::each_purpose_has_an_independent_budget --lib
+sed 's/if table.counts.len() >= config.capacity {/if false {/' src/api/mod.rs > "$work/src/api/mod.rs"
+require_failed_test api::tests::full_table_denies_new_keys_without_eviction_then_reclaims_expired_entries --lib
+sed 's/Purpose::FailedDeviceAuthentication, peer, now_ms, false/Purpose::FailedDeviceAuthentication, peer, now_ms, true/' src/api/mod.rs > "$work/src/api/mod.rs"
+require_failed_test api::tests::authentication_precheck_is_free_but_rejects_exhausted_peers --lib
+cp src/api/mod.rs "$work/src/api/mod.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 125 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 125), ran $rejected" >&2
+[ "$rejected" -ge 130 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 130), ran $rejected" >&2
   exit 1
 }
 
