@@ -144,8 +144,7 @@ fn schema_enforces_foreign_keys_and_refuses_newer_versions() {
 fn interrupted_transactions_leave_no_partial_write() {
     let dir = TempDir::new("rollback");
     let mut state = start(dir.path(), 1);
-    let insert =
-        "INSERT INTO enrollments VALUES (zeroblob(16), zeroblob(32), 'x', 'pending', 1, 2)";
+    let insert = "INSERT INTO enrollments (id, public_key, label, status, created_at, expires_at) VALUES (zeroblob(16), zeroblob(32), 'x', 'pending', 1, 2)";
     let failed: Result<(), StoreError> = state.store.transaction(|tx| {
         tx.connection()
             .execute(insert, [])
@@ -246,7 +245,7 @@ fn schema_rejects_direct_attacks_on_enrollment_state() {
         assert_eq!(
             sql(
                 store,
-                "INSERT OR REPLACE INTO enrollments VALUES (?1, ?2, 'laptop', 'pending', ?3, ?4)",
+                "INSERT OR REPLACE INTO enrollments (id, public_key, label, status, created_at, expires_at) VALUES (?1, ?2, 'laptop', 'pending', ?3, ?4)",
                 &[&fresh, &key(victim), &at, &deadline]
             ),
             Err(StoreError::Constraint)
@@ -254,7 +253,7 @@ fn schema_rejects_direct_attacks_on_enrollment_state() {
         assert_eq!(
             sql(
                 store,
-                "REPLACE INTO enrollments VALUES (?1, ?2, 'laptop', 'pending', ?3, ?4)",
+                "REPLACE INTO enrollments (id, public_key, label, status, created_at, expires_at) VALUES (?1, ?2, 'laptop', 'pending', ?3, ?4)",
                 &[&id(victim), &key(victim), &at, &deadline]
             ),
             Err(StoreError::Constraint)
@@ -278,7 +277,7 @@ fn schema_rejects_direct_attacks_on_enrollment_state() {
     assert_eq!(
         sql(
             store,
-            "INSERT INTO enrollments VALUES (?1, ?2, 'laptop', 'pending', ?3, ?4)",
+            "INSERT INTO enrollments (id, public_key, label, status, created_at, expires_at) VALUES (?1, ?2, 'laptop', 'pending', ?3, ?4)",
             &[&fresh, &key(&revoked), &at, &deadline]
         ),
         Err(StoreError::Constraint)

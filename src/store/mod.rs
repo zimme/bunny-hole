@@ -30,7 +30,11 @@ pub const MAX_BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Ordered schema migrations; index `i` upgrades `user_version` `i` to `i + 1`.
 /// Append only. Later owners (A03, A04, A06) add their tables here.
-const MIGRATIONS: &[&str] = &[include_str!("v1.sql"), include_str!("v2.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("v1.sql"),
+    include_str!("v2.sql"),
+    include_str!("v3.sql"),
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoreError {

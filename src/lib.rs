@@ -7,6 +7,7 @@ pub mod config;
 pub mod discovery;
 pub mod identity;
 pub mod owner;
+pub mod policy;
 pub mod quic;
 pub mod store;
 pub mod stream;

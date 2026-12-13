@@ -6,8 +6,10 @@
 //! active → revoked (owner). Revocation is terminal and durable: the key is also
 //! written to the append-only `revoked_keys` table, which the schema checks on every
 //! insert. SQL cannot read a trusted clock, so the deadline check for approval lives
-//! in [`Store::approve_enrollment`]; the schema keeps `expires_at` immutable and only
-//! lets pending rows be deleted.
+//! in the store method; the schema keeps `expires_at` immutable and only lets pending
+//! rows be deleted. Owner approval and revocation go only through a verified owner
+//! command in [`crate::policy`] (`Store::approve_device`, `Store::revoke_device`),
+//! which rechecks subject, revision and signer in the mutating transaction.
 //!
 //! Residual risk for A04/A07: the pending cap ([`MAX_PENDING`]) is global. Anyone
 //! holding fresh keys can fill it with signed requests and deny new enrollments for
@@ -206,9 +208,10 @@ impl Store {
 }
 
 impl Store {
-    /// Owner approval: pending → active, only before the deadline. Grants are
-    /// separate (A04); an approved device starts with none.
-    pub fn approve_enrollment(
+    /// Unit-test helper: pending → active, only before the deadline. Production
+    /// approval is `Store::approve_device`, which requires a verified owner command.
+    #[cfg(test)]
+    pub(crate) fn approve_enrollment(
         &mut self,
         _owner: &VerifiedOwner,
         id: &EnrollmentId,
@@ -225,8 +228,8 @@ impl Store {
                 _ => return Err(EnrollmentError::Revoked),
             }
             conn.execute(
-                "UPDATE enrollments SET status = 'active', expires_at = NULL
-                 WHERE id = ?1 AND status = 'pending'",
+                "UPDATE enrollments SET status = 'active', expires_at = NULL,
+                 revision = revision + 1 WHERE id = ?1 AND status = 'pending'",
                 [id.as_bytes().as_slice()],
             )?;
             let (_, row) = find(conn, id)?;
@@ -234,8 +237,10 @@ impl Store {
         })
     }
 
-    /// Owner revocation: terminal. Revoking a revoked enrollment is a no-op.
-    pub fn revoke_enrollment(
+    /// Unit-test helper: terminal revocation; revoking a revoked enrollment is a
+    /// no-op. Production revocation is `Store::revoke_device`.
+    #[cfg(test)]
+    pub(crate) fn revoke_enrollment(
         &mut self,
         _owner: &VerifiedOwner,
         id: &EnrollmentId,
@@ -246,8 +251,8 @@ impl Store {
             let conn = tx.connection();
             find(conn, id)?;
             conn.execute(
-                "UPDATE enrollments SET status = 'revoked', expires_at = NULL
-                 WHERE id = ?1 AND status <> 'revoked'",
+                "UPDATE enrollments SET status = 'revoked', expires_at = NULL,
+                 revision = revision + 1 WHERE id = ?1 AND status <> 'revoked'",
                 [id.as_bytes().as_slice()],
             )?;
             let (device, row) = find(conn, id)?;

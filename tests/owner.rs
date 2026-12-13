@@ -20,7 +20,8 @@ use bunny_hole::owner::{
     WriteSession, check_origin, clear_session_cookie, owner_proof_message, session_cookie,
     webauthn_challenge,
 };
-use bunny_hole::store::{EnrollmentError, EnrollmentStatus, HostState, Store, open_host_state};
+use bunny_hole::policy::PolicyError;
+use bunny_hole::store::{EnrollmentStatus, HostState, Store, open_host_state};
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 
@@ -1149,28 +1150,55 @@ fn simultaneous_approvals_have_exactly_one_winner() {
 
     let id = view.id;
     let approvals: Vec<_> = std::thread::scope(|s| {
-        let handles: Vec<_> = [&winner, &other_command]
+        let handles: Vec<_> = [winner, other_command]
             .into_iter()
             .map(|command| {
                 s.spawn(move || {
                     assert_eq!(command.subject(), &subject);
-                    store
-                        .lock()
-                        .unwrap()
-                        .approve_enrollment(command.owner(), &id, NOW + 1)
+                    store.lock().unwrap().approve_device(command, &id, NOW + 1)
                 })
             })
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
+    // The first approval advances the revision; the second command is then stale.
+    assert_eq!(approvals.iter().filter(|r| r == &&Ok(1)).count(), 1);
+    assert!(approvals.contains(&Err(PolicyError::StaleRevision)));
+    let owner_command = |host: &mut Host| {
+        let request = host
+            .owner
+            .begin_key_command(
+                &mut host.state.store,
+                OwnerAction::ApproveEnrollment,
+                subject,
+                1,
+                NOW + 1,
+                &mut Seeded(133),
+            )
+            .unwrap();
+        let signature = host.sign(&request);
+        host.owner
+            .finish_key_command(
+                &mut host.state.store,
+                &request.ceremony,
+                &signature,
+                NOW + 1,
+            )
+            .unwrap()
+    };
+    let reader = owner_command(&mut host);
     assert_eq!(
-        approvals
-            .iter()
-            .filter(|r| matches!(r, Ok(v) if v.status == EnrollmentStatus::Active))
-            .count(),
-        1
+        host.state
+            .store
+            .owner_enrollment_status(reader.owner(), &id, NOW + 1)
+            .unwrap()
+            .status,
+        EnrollmentStatus::Active
     );
-    assert!(approvals.contains(&Err(EnrollmentError::AlreadyActive)));
+    assert_eq!(
+        host.state.store.approve_device(reader, &id, NOW + 1),
+        Err(PolicyError::AlreadyActive)
+    );
 }
 
 // ---- WebAuthn verification ----
@@ -2418,7 +2446,7 @@ fn a_version_one_database_upgrades_in_place() {
         .unwrap();
     }
     let mut store = Store::open(&path, &host, BUSY).unwrap();
-    assert_eq!(store.schema_version(), Ok(2));
+    assert_eq!(store.schema_version(), Ok(3));
     let (_, outcome) =
         OwnerAuthority::bootstrap(&mut store, public(&owner_key()), rp(), NOW).unwrap();
     assert_eq!(outcome, Bootstrap::Created);
