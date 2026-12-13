@@ -28,11 +28,12 @@
 mod store;
 
 pub use store::{
-    AUDIT_RETENTION, MAX_DEVICE_AUDIT, PolicyAuditRecord, WorkItem, WorkKind, check_authorization,
+    AUDIT_RETENTION, MAX_CLOCK_JUMP, MAX_DEVICE_AUDIT, MAX_PENDING_CLEANUP, MAX_RETAINED_REQUESTS,
+    PolicyAuditRecord, WorkItem, WorkKind, check_authorization, check_enrollment_active,
 };
 
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU16;
 
 use crate::Consent;
@@ -128,6 +129,14 @@ impl Hostname {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Strictly below `parent` (`a.example.com` is under `example.com`; the name
+    /// itself is not).
+    pub fn is_under(&self, parent: &Hostname) -> bool {
+        self.0
+            .strip_suffix(parent.as_str())
+            .is_some_and(|prefix| prefix.len() > 1 && prefix.ends_with('.'))
     }
 }
 
@@ -297,10 +306,7 @@ impl GrantSpec {
         if self.expires_at <= now || self.expires_at > now.saturating_add(MAX_GRANT_LIFETIME) {
             return Err(PolicyError::InvalidLifetime);
         }
-        if reserved.covers(&self.scope) {
-            return Err(PolicyError::Reserved);
-        }
-        Ok(())
+        reserved.check(&self.scope)
     }
 
     /// Canonical bytes shown for approval. Every field is present and delimited.
@@ -341,26 +347,64 @@ fn consent_str(consent: Consent) -> &'static str {
     }
 }
 
-/// Names and ports no grant or route may take: the management name, the zone apex
-/// and infrastructure ports (QUIC listener, management).
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// Where grants may point. Web names must lie strictly inside the zone and never be
+/// the zone apex, the management name, a name under it, or another reserved name.
+/// Infrastructure ports (QUIC listener, management) are never granted.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Reserved {
+    zone: Hostname,
+    management: Hostname,
     names: Vec<Hostname>,
     tcp: Vec<NonZeroU16>,
     udp: Vec<NonZeroU16>,
 }
 
 impl Reserved {
-    pub fn new(names: Vec<Hostname>, tcp: Vec<NonZeroU16>, udp: Vec<NonZeroU16>) -> Self {
-        Self { names, tcp, udp }
+    pub fn new(
+        zone: Hostname,
+        management: Hostname,
+        tcp: Vec<NonZeroU16>,
+        udp: Vec<NonZeroU16>,
+    ) -> Self {
+        Self {
+            zone,
+            management,
+            names: Vec::new(),
+            tcp,
+            udp,
+        }
     }
 
-    fn covers(&self, scope: &GrantScope) -> bool {
-        match scope {
-            GrantScope::Http(name) => self.names.contains(name),
+    /// Reserve one more exact name inside the zone.
+    pub fn reserve_name(mut self, name: Hostname) -> Self {
+        self.names.push(name);
+        self
+    }
+
+    fn check_name(&self, name: &Hostname) -> Result<(), PolicyError> {
+        if name == &self.zone
+            || name == &self.management
+            || name.is_under(&self.management)
+            || self.names.contains(name)
+        {
+            return Err(PolicyError::Reserved);
+        }
+        if !name.is_under(&self.zone) {
+            return Err(PolicyError::OutsideZone);
+        }
+        Ok(())
+    }
+
+    fn check(&self, scope: &GrantScope) -> Result<(), PolicyError> {
+        let reserved = match scope {
+            GrantScope::Http(name) => return self.check_name(name),
             GrantScope::Tcp(r) => self.tcp.iter().any(|p| r.contains(*p)),
             GrantScope::Udp(r) => self.udp.iter().any(|p| r.contains(*p)),
+        };
+        if reserved {
+            return Err(PolicyError::Reserved);
         }
+        Ok(())
     }
 
     fn port(&self, protocol: Protocol, port: NonZeroU16) -> bool {
@@ -548,11 +592,17 @@ fn classify(ip: IpAddr) -> AddressClass {
         IpAddr::V4(v4) if v4.is_loopback() => AddressClass::Loopback,
         IpAddr::V4(v4) if v4.is_private() => AddressClass::Private,
         IpAddr::V6(v6) if v6.is_loopback() => AddressClass::Loopback,
+        // Cloud instance metadata inside private ranges is never a destination.
+        IpAddr::V6(v6) if DENIED_V6.contains(&v6) => AddressClass::Forbidden,
         // Unique local fc00::/7.
         IpAddr::V6(v6) if (v6.segments()[0] & 0xfe00) == 0xfc00 => AddressClass::Private,
         _ => AddressClass::Forbidden,
     }
 }
+
+/// Private-range addresses that are never routable: AWS instance metadata (IPv6).
+/// IPv4 metadata (169.254.0.0/16) is link-local and already forbidden.
+const DENIED_V6: [Ipv6Addr; 1] = [Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)];
 
 /// One exact route a device asks for.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -569,6 +619,13 @@ pub struct RouteSpec {
 
 impl RouteSpec {
     fn validate(self) -> Result<Self, PolicyError> {
+        // A scope ID or flow label has no stable meaning across hosts: refuse it
+        // rather than store an address that means something else after restart.
+        if let SocketAddr::V6(v6) = self.destination.address()
+            && (v6.scope_id() != 0 || v6.flowinfo() != 0)
+        {
+            return Err(PolicyError::InvalidDestination);
+        }
         let spec = Self {
             destination: self.destination.canonical(),
             ..self
@@ -699,22 +756,79 @@ impl RouteRequestView {
 }
 
 /// Versioned authorization decision for A05 (session) and A06 (routes). It is a
-/// snapshot: before any effect, recheck it with [`check_authorization`] inside the
-/// effect's own store transaction.
+/// snapshot and cannot be constructed or altered outside this crate: before any
+/// effect, pass it to [`check_authorization`] inside the effect's own store
+/// transaction and act only on the decision that call returns.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Authorization {
-    pub version: u16,
-    pub request: RequestId,
-    pub digest: ObjectDigest,
-    pub enrollment: EnrollmentId,
-    pub grant: GrantId,
-    /// Enrollment revision observed when the decision was read.
-    pub policy_revision: u64,
-    pub public: PublicBinding,
-    pub destination: Destination,
-    pub persistent: bool,
-    /// Absolute exclusive expiry of this authorization.
-    pub expires_at: u64,
+    pub(crate) version: u16,
+    pub(crate) request: RequestId,
+    pub(crate) digest: ObjectDigest,
+    pub(crate) enrollment: EnrollmentId,
+    pub(crate) grant: GrantId,
+    pub(crate) policy_revision: u64,
+    pub(crate) public: PublicBinding,
+    pub(crate) destination: Destination,
+    pub(crate) persistent: bool,
+    pub(crate) expires_at: u64,
+}
+
+impl Authorization {
+    pub fn version(&self) -> u16 {
+        self.version
+    }
+
+    pub fn request(&self) -> &RequestId {
+        &self.request
+    }
+
+    pub fn digest(&self) -> &ObjectDigest {
+        &self.digest
+    }
+
+    pub fn enrollment(&self) -> &EnrollmentId {
+        &self.enrollment
+    }
+
+    pub fn grant(&self) -> &GrantId {
+        &self.grant
+    }
+
+    /// Enrollment revision observed when the decision was read. It moves with
+    /// unrelated owner changes; never compare it for equality.
+    pub fn policy_revision(&self) -> u64 {
+        self.policy_revision
+    }
+
+    pub fn public(&self) -> &PublicBinding {
+        &self.public
+    }
+
+    pub fn destination(&self) -> &Destination {
+        &self.destination
+    }
+
+    pub fn persistent(&self) -> bool {
+        self.persistent
+    }
+
+    /// Absolute exclusive expiry.
+    pub fn expires_at(&self) -> u64 {
+        self.expires_at
+    }
+
+    /// Same request with the same terms (everything but the observed revision).
+    fn same_terms(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.request == other.request
+            && self.digest == other.digest
+            && self.enrollment == other.enrollment
+            && self.grant == other.grant
+            && self.public == other.public
+            && self.destination == other.destination
+            && self.persistent == other.persistent
+            && self.expires_at == other.expires_at
+    }
 }
 
 /// Policy failures. Display never includes a presented value.
@@ -751,6 +865,11 @@ pub enum PolicyError {
     PersistentNotGranted,
     /// A reserved management name, apex or infrastructure port.
     Reserved,
+    /// A web name outside the configured zone.
+    OutsideZone,
+    /// `now` is further ahead of the durable clock high-water mark than
+    /// [`MAX_CLOCK_JUMP`]; the owner must confirm the clock first.
+    ClockJump,
     /// An active grant already covers part of this scope.
     Overlap,
     GrantLimit,
@@ -794,6 +913,8 @@ impl PolicyError {
             Self::PrivateNetworkNotGranted => "private-network-not-granted",
             Self::PersistentNotGranted => "persistent-not-granted",
             Self::Reserved => "reserved",
+            Self::OutsideZone => "outside-zone",
+            Self::ClockJump => "clock-jump",
             Self::Overlap => "overlap",
             Self::GrantLimit => "grant-limit",
             Self::QuotaExceeded => "quota-exceeded",

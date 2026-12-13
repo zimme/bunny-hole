@@ -23,18 +23,37 @@ use crate::store::{EnrollmentStatus, EnrollmentView, Store, StoreError, Tx};
 
 /// Policy audit records older than this are removed on the next audit write.
 pub const AUDIT_RETENTION: u64 = 90 * 24 * 60 * 60;
-/// Device-originated audit events kept by count; owner events are never removed by
-/// count, so a device cannot push owner history out.
-pub const MAX_DEVICE_AUDIT: i64 = 10_000;
+/// Device-originated audit events kept per enrollment; owner events are never removed
+/// by count, so no device can push owner history or another device's events out.
+pub const MAX_DEVICE_AUDIT: i64 = 1_000;
+/// Ended route requests kept per enrollment; older ended rows (other than those
+/// with undrained cleanup work) are purged when a new request is made. Operation IDs are therefore remembered only while their request
+/// is open, is among the newest ended requests, or ended within [`AUDIT_RETENTION`];
+/// after that the same operation ID makes a new request.
+pub const MAX_RETAINED_REQUESTS: i64 = 256;
+/// Undrained cleanup items per enrollment before new requests are refused with
+/// [`PolicyError::QuotaExceeded`] (back-pressure on A06).
+pub const MAX_PENDING_CLEANUP: i64 = 64;
+/// Largest forward step of the trusted clock a policy write accepts over the durable
+/// high-water mark. A larger step needs [`Store::advance_policy_clock`] by the owner.
+pub const MAX_CLOCK_JUMP: u64 = 30 * 24 * 60 * 60;
 
 /// The status predicate of a current authorization: the request is approved, its
 /// grant active and its enrollment active. One constant so the mutation witness in
 /// `scripts/check-rust.sh` targets exactly this control.
 const AUTHORIZED: &str = "r.status = 'approved' AND g.status = 'active' AND e.status = 'active'";
 
-const PRUNE_DEVICE_AUDIT: &str = "DELETE FROM policy_audit WHERE actor = 'device' AND seq <= (
-       SELECT seq FROM policy_audit WHERE actor = 'device'
+const PRUNE_DEVICE_AUDIT: &str = "DELETE FROM policy_audit WHERE actor = 'device'
+       AND enrollment = ?2 AND seq <= (
+       SELECT seq FROM policy_audit WHERE actor = 'device' AND enrollment = ?2
        ORDER BY seq DESC LIMIT 1 OFFSET ?1)";
+
+/// Keeps the newest [`MAX_RETAINED_REQUESTS`] ended requests of one enrollment.
+const PRUNE_ENDED_REQUESTS: &str = "DELETE FROM route_requests WHERE id IN (
+       SELECT id FROM route_requests WHERE enrollment = ?1
+       AND status IN ('expired', 'revoked', 'released')
+       AND id NOT IN (SELECT request FROM policy_work WHERE kind = 'cleanup')
+       ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?2)";
 
 const GRANT_COLUMNS: &str = "id, enrollment, revision, status, protocol, hostname, port_low,
      port_high, consent, private_network, persistent, max_lifetime, quota, created_at,
@@ -117,7 +136,7 @@ impl Store {
         let host = *self.host_key();
         self.transaction(|tx| {
             let conn = tx.connection();
-            sweep(conn, now_sql)?;
+            begin(conn, now_sql)?;
             let e = load_enrollment(conn, id)?;
             authorize(
                 tx,
@@ -163,7 +182,7 @@ impl Store {
         let host = *self.host_key();
         self.transaction(|tx| {
             let conn = tx.connection();
-            sweep(conn, now_sql)?;
+            begin(conn, now_sql)?;
             let e = load_enrollment(conn, id)?;
             authorize(
                 tx,
@@ -210,7 +229,7 @@ impl Store {
         spec.validate(reserved, now)?;
         self.transaction(|tx| {
             let conn = tx.connection();
-            sweep(conn, now_sql)?;
+            begin(conn, now_sql)?;
             let e = load_enrollment(conn, enrollment)?;
             authorize(
                 tx,
@@ -263,7 +282,9 @@ impl Store {
             );
             match inserted.map_err(StoreError::from) {
                 Ok(_) => {}
-                Err(StoreError::Constraint) => return Err(PolicyError::IdCollision),
+                Err(StoreError::Constraint) => {
+                    return Err(grant_refusal(conn, enrollment, &spec.scope)?);
+                }
                 Err(other) => return Err(other.into()),
             }
             let view = load_grant(conn, &id)?;
@@ -290,7 +311,7 @@ impl Store {
         let now_sql = sql_time(now)?;
         self.transaction(|tx| {
             let conn = tx.connection();
-            sweep(conn, now_sql)?;
+            begin(conn, now_sql)?;
             let view = load_grant(conn, grant)?;
             let e = load_enrollment(conn, &view.enrollment)?;
             authorize(
@@ -335,7 +356,7 @@ impl Store {
         let now_sql = sql_time(now)?;
         self.transaction(|tx| {
             let conn = tx.connection();
-            sweep(conn, now_sql)?;
+            begin(conn, now_sql)?;
             let view = load_request(conn, request, now)?;
             let e = load_enrollment(conn, &view.enrollment)?;
             authorize(
@@ -399,7 +420,7 @@ impl Store {
         let intent = spec.intent();
         self.transaction(|tx| {
             let conn = tx.connection();
-            sweep(conn, now_sql)?;
+            begin(conn, now_sql)?;
             let e = device_enrollment(conn, device, enrollment)?;
             let replay = conn
                 .query_row(
@@ -452,6 +473,14 @@ impl Store {
             if spec.lifetime > grant.spec.max_lifetime {
                 return Err(PolicyError::InvalidLifetime);
             }
+            let backlog: i64 = conn.query_row(
+                "SELECT count(*) FROM policy_work WHERE enrollment = ?1 AND kind = 'cleanup'",
+                [enrollment.as_bytes().as_slice()],
+                |r| r.get(0),
+            )?;
+            if backlog >= MAX_PENDING_CLEANUP {
+                return Err(PolicyError::QuotaExceeded);
+            }
             let open: u32 = conn.query_row(
                 &format!(
                     "SELECT count(*) FROM route_requests WHERE grant_id = ?1 AND status IN {OPEN}"
@@ -464,9 +493,7 @@ impl Store {
             }
             let public = match (&spec.public, &grant.spec.scope) {
                 (PublicRequest::Http(_), GrantScope::Http(name)) => {
-                    if reserved.covers(&GrantScope::Http(name.clone())) {
-                        return Err(PolicyError::Reserved);
-                    }
+                    reserved.check_name(name)?;
                     if binding_in_use(conn, &PublicBinding::Http(name.clone()))? {
                         return Err(PolicyError::BindingInUse);
                     }
@@ -519,6 +546,10 @@ impl Store {
                 expires_at,
             };
             view.digest = view.compute_digest();
+            conn.execute(
+                PRUNE_ENDED_REQUESTS,
+                params![enrollment.as_bytes().as_slice(), MAX_RETAINED_REQUESTS],
+            )?;
             insert_request(conn, &view, &intent)?;
             let event = match status {
                 RequestStatus::Approved => "route-approved",
@@ -540,7 +571,7 @@ impl Store {
         let now_sql = sql_time(now)?;
         self.transaction(|tx| {
             let conn = tx.connection();
-            sweep(conn, now_sql)?;
+            begin(conn, now_sql)?;
             let e = device_enrollment(conn, device, enrollment)?;
             let view = load_request(conn, request, now)?;
             if view.enrollment != *enrollment {
@@ -583,6 +614,35 @@ impl Store {
             return Err(PolicyError::NotFound);
         }
         Ok(view)
+    }
+
+    // ---- Time ----
+
+    /// Periodic sweep for A06 (call at least every few seconds while running and at
+    /// startup): ends what time has ended, queues cleanup for expired approved routes
+    /// and purges past retention. Subject to the same clock rule as every write.
+    pub fn sweep_policy(&mut self, now: u64) -> Result<(), PolicyError> {
+        let now_sql = sql_time(now)?;
+        self.transaction(|tx| begin(tx.connection(), now_sql))
+    }
+
+    /// Owner confirmation that the trusted clock really moved ahead (for example after
+    /// a long outage): raises the high-water mark without sweeping or purging.
+    pub fn advance_policy_clock(
+        &mut self,
+        _owner: &VerifiedOwner,
+        now: u64,
+    ) -> Result<(), PolicyError> {
+        let now_sql = sql_time(now)?;
+        self.transaction(|tx| {
+            let conn = tx.connection();
+            conn.execute(
+                "INSERT INTO policy_clock (singleton, high_water) VALUES (1, ?1)
+                 ON CONFLICT (singleton) DO UPDATE SET high_water = max(high_water, ?1)",
+                [now_sql],
+            )?;
+            Ok(())
+        })
     }
 
     // ---- Authorization decisions for A05 and A06 ----
@@ -722,18 +782,35 @@ impl Store {
 }
 
 /// Recheck a decision inside the caller's own transaction, immediately before an
-/// effect (session issuance, provisioning callback, dispatch install). Fails once the
-/// request, its grant or its enrollment has left service or the route expired.
+/// effect (session issuance, provisioning callback, dispatch install). Returns the
+/// freshly read decision, which the caller must act on. Fails once the request, its
+/// grant or its enrollment has left service, the route expired, or the presented
+/// decision's terms differ from the stored ones.
 pub fn check_authorization(
     tx: &Tx<'_>,
     authorization: &Authorization,
     now: u64,
-) -> Result<(), PolicyError> {
+) -> Result<Authorization, PolicyError> {
     let current = current_authorization(tx.connection(), &authorization.request, now)?;
-    if current.digest != authorization.digest {
+    if !current.same_terms(authorization) {
         return Err(PolicyError::WrongSubject);
     }
-    Ok(())
+    Ok(current)
+}
+
+/// For A05 session issuance, inside its own transaction: the enrollment is active
+/// and held by `device`. Returns the current enrollment revision.
+pub fn check_enrollment_active(
+    tx: &Tx<'_>,
+    enrollment: &EnrollmentId,
+    device: &PublicKey,
+) -> Result<u64, PolicyError> {
+    let e = device_enrollment(tx.connection(), device, enrollment)?;
+    match e.status.as_str() {
+        "active" => Ok(e.revision),
+        "revoked" => Err(PolicyError::Revoked),
+        _ => Err(PolicyError::NotActive),
+    }
 }
 
 // ---- Command checks ----
@@ -777,8 +854,45 @@ fn advance(conn: &Connection, enrollment: &EnrollmentId) -> Result<(), PolicyErr
     Ok(())
 }
 
-/// End what time has ended. Idempotent, and terminal states never come back, so a
-/// clock that moves backwards cannot revive anything.
+/// Start every policy write: check the clock against its durable high-water mark,
+/// end what time has ended, and purge past retention. Purges are measured from the
+/// previous high-water mark, never from a reading that just jumped ahead.
+/// Terminal states never come back, so a clock that moves backwards revives nothing.
+fn begin(conn: &Connection, now: i64) -> Result<(), PolicyError> {
+    let high: Option<i64> = conn
+        .query_row("SELECT high_water FROM policy_clock", [], |r| r.get(0))
+        .optional()?;
+    let basis = match high {
+        None => {
+            conn.execute(
+                "INSERT INTO policy_clock (singleton, high_water) VALUES (1, ?1)",
+                [now],
+            )?;
+            now
+        }
+        Some(high) => {
+            if now > high.saturating_add(MAX_CLOCK_JUMP as i64) {
+                return Err(PolicyError::ClockJump);
+            }
+            if now > high {
+                conn.execute("UPDATE policy_clock SET high_water = ?1", [now])?;
+            }
+            high.min(now)
+        }
+    };
+    sweep(conn, now)?;
+    let cutoff = basis.saturating_sub(AUDIT_RETENTION as i64);
+    conn.execute(
+        "DELETE FROM route_requests WHERE status IN ('expired', 'revoked', 'released')
+         AND expires_at < ?1
+         AND id NOT IN (SELECT request FROM policy_work WHERE kind = 'cleanup')",
+        [cutoff],
+    )?;
+    conn.execute("DELETE FROM policy_audit WHERE at < ?1", [cutoff])?;
+    Ok(())
+}
+
+/// End what time has ended. Idempotent.
 fn sweep(conn: &Connection, now: i64) -> Result<(), PolicyError> {
     conn.execute(
         "UPDATE grants SET status = 'expired',
@@ -792,11 +906,6 @@ fn sweep(conn: &Connection, now: i64) -> Result<(), PolicyError> {
              AND (expires_at <= ?1 OR (status = 'awaiting' AND confirm_by <= ?1))"
         ),
         [now],
-    )?;
-    conn.execute(
-        "DELETE FROM route_requests WHERE status IN ('expired', 'revoked', 'released')
-         AND expires_at < ?1",
-        [now.saturating_sub(AUDIT_RETENTION as i64)],
     )?;
     Ok(())
 }
@@ -1138,9 +1247,37 @@ fn insert_request(
     );
     match inserted.map_err(StoreError::from) {
         Ok(_) => Ok(()),
+        Err(StoreError::Constraint) if binding_in_use(conn, &view.public)? => {
+            Err(PolicyError::BindingInUse)
+        }
         Err(StoreError::Constraint) => Err(PolicyError::IdCollision),
         Err(other) => Err(other.into()),
     }
+}
+
+/// Name the schema rule that refused a grant insert.
+fn grant_refusal(
+    conn: &Connection,
+    enrollment: &EnrollmentId,
+    scope: &GrantScope,
+) -> Result<PolicyError, PolicyError> {
+    let e = load_enrollment(conn, enrollment)?;
+    if e.status != "active" {
+        return Ok(PolicyError::NotActive);
+    }
+    let active = active_grants(conn, None)?;
+    if active.iter().any(|g| g.spec.scope.overlaps(scope)) {
+        return Ok(PolicyError::Overlap);
+    }
+    if active
+        .iter()
+        .filter(|g| g.enrollment == *enrollment)
+        .count()
+        >= MAX_GRANTS as usize
+    {
+        return Ok(PolicyError::GrantLimit);
+    }
+    Ok(PolicyError::IdCollision)
 }
 
 struct RawRequest {
@@ -1321,7 +1458,10 @@ fn device_audit(
     revision: u64,
 ) -> Result<(), PolicyError> {
     audit(conn, now, event, "device", enrollment, subject, revision)?;
-    conn.execute(PRUNE_DEVICE_AUDIT, [MAX_DEVICE_AUDIT])?;
+    conn.execute(
+        PRUNE_DEVICE_AUDIT,
+        params![MAX_DEVICE_AUDIT, enrollment.as_bytes().as_slice()],
+    )?;
     Ok(())
 }
 
@@ -1334,10 +1474,6 @@ fn audit(
     subject: Option<&ObjectDigest>,
     revision: u64,
 ) -> Result<(), PolicyError> {
-    conn.execute(
-        "DELETE FROM policy_audit WHERE at < ?1",
-        [sql_time(now.saturating_sub(AUDIT_RETENTION))?],
-    )?;
     conn.execute(
         "INSERT INTO policy_audit (at, event, actor, enrollment, subject, revision)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -1372,4 +1508,166 @@ fn from_sql(t: i64) -> Result<u64, PolicyError> {
 
 fn corrupt() -> PolicyError {
     PolicyError::Store(StoreError::Database)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::EntropyUnavailable;
+    use crate::store::open_host_state;
+
+    struct Fixed(u8);
+
+    impl Entropy for Fixed {
+        fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            buf.fill(self.0);
+            Ok(())
+        }
+    }
+
+    const NOW: u64 = 1_800_000_000;
+
+    /// A decision whose terms were altered after it was read never passes the
+    /// in-transaction recheck, even though its request and digest are unchanged.
+    #[test]
+    fn a_substituted_decision_fails_the_recheck() {
+        let dir = std::env::temp_dir().join(format!("bunny-hole-a04-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut state = open_host_state(
+            &dir.join("state"),
+            &mut Fixed(7),
+            std::time::Duration::from_millis(100),
+        )
+        .unwrap();
+        let enrollment = EnrollmentId([1; 16]);
+        let grant = GrantId([2; 16]);
+        let decision = state
+            .store
+            .transaction(|tx| {
+                let conn = tx.connection();
+                conn.execute(
+                    "INSERT INTO enrollments (id, public_key, label, status, created_at)
+                     VALUES (?1, ?2, 'unit', 'active', 1)",
+                    params![enrollment.as_bytes().as_slice(), [3u8; 32].as_slice()],
+                )?;
+                conn.execute(
+                    "INSERT INTO grants (id, enrollment, revision, status, protocol, port_low,
+                         port_high, consent, private_network, persistent, max_lifetime, quota,
+                         created_at, expires_at)
+                     VALUES (?1, ?2, 1, 'active', 'tcp', 2222, 2222, 'automatic', 0, 0, 600, 1,
+                         ?3, ?4)",
+                    params![
+                        grant.as_bytes().as_slice(),
+                        enrollment.as_bytes().as_slice(),
+                        NOW as i64,
+                        (NOW + 1000) as i64
+                    ],
+                )?;
+                let mut view = RouteRequestView {
+                    id: RequestId([4; 16]),
+                    digest: ObjectDigest([0; 32]),
+                    enrollment,
+                    grant,
+                    operation: OperationId([5; 16]),
+                    policy_revision: 0,
+                    public: PublicBinding::Tcp(NonZeroU16::new(2222).unwrap()),
+                    destination: Destination::Tcp("127.0.0.1:22".parse().unwrap()),
+                    private_network: false,
+                    persistent: false,
+                    lifetime: 600,
+                    status: RequestStatus::Approved,
+                    created_at: NOW,
+                    confirm_by: None,
+                    expires_at: NOW + 600,
+                };
+                view.digest = view.compute_digest();
+                insert_request(conn, &view, &ObjectDigest([6; 32]))?;
+                current_authorization(conn, &view.id, NOW)
+            })
+            .unwrap();
+        let fresh = state
+            .store
+            .transaction(|tx| check_authorization(tx, &decision, NOW + 1))
+            .unwrap();
+        assert_eq!(fresh, decision);
+        let mut substituted = decision.clone();
+        substituted.destination = Destination::Tcp("127.0.0.1:23".parse().unwrap());
+        assert_eq!(
+            state
+                .store
+                .transaction(|tx| check_authorization(tx, &substituted, NOW + 1)),
+            Err(PolicyError::WrongSubject)
+        );
+        let mut longer = decision.clone();
+        longer.expires_at += 1;
+        assert_eq!(
+            state
+                .store
+                .transaction(|tx| check_authorization(tx, &longer, NOW + 1)),
+            Err(PolicyError::WrongSubject)
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A grant insert refused by a schema trigger reports the rule, not a collision.
+    #[test]
+    fn refused_grant_inserts_name_their_rule() {
+        let dir =
+            std::env::temp_dir().join(format!("bunny-hole-a04-refusal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut state = open_host_state(
+            &dir.join("state"),
+            &mut Fixed(8),
+            std::time::Duration::from_millis(100),
+        )
+        .unwrap();
+        let enrollment = EnrollmentId([1; 16]);
+        let scope = GrantScope::Tcp(PortRange::new(9000, 9000).unwrap());
+        let refusals = state
+            .store
+            .transaction(|tx| {
+                let conn = tx.connection();
+                conn.execute(
+                    "INSERT INTO enrollments (id, public_key, label, status, created_at,
+                         expires_at)
+                     VALUES (?1, ?2, 'unit', 'pending', 1, 2)",
+                    params![enrollment.as_bytes().as_slice(), [3u8; 32].as_slice()],
+                )?;
+                let pending = grant_refusal(conn, &enrollment, &scope)?;
+                conn.execute(
+                    "UPDATE enrollments SET status = 'active', expires_at = NULL, revision = 1
+                     WHERE id = ?1",
+                    [enrollment.as_bytes().as_slice()],
+                )?;
+                for n in 0..MAX_GRANTS as i64 {
+                    conn.execute(
+                        "INSERT INTO grants (id, enrollment, revision, status, protocol,
+                             port_low, port_high, consent, private_network, persistent,
+                             max_lifetime, quota, created_at, expires_at)
+                         VALUES (randomblob(16), ?1, 1, 'active', 'tcp', ?2, ?2, 'automatic',
+                             0, 0, 60, 1, 1, ?3)",
+                        params![enrollment.as_bytes().as_slice(), 10_000 + n, NOW as i64],
+                    )?;
+                }
+                let full = grant_refusal(conn, &enrollment, &scope)?;
+                let overlap = grant_refusal(
+                    conn,
+                    &enrollment,
+                    &GrantScope::Tcp(PortRange::new(10_000, 10_000).unwrap()),
+                )?;
+                Ok::<_, PolicyError>((pending, full, overlap))
+            })
+            .unwrap();
+        assert_eq!(
+            refusals,
+            (
+                PolicyError::NotActive,
+                PolicyError::GrantLimit,
+                PolicyError::Overlap
+            )
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

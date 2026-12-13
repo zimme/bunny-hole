@@ -202,6 +202,10 @@ CREATE TABLE policy_work (
     CHECK ((kind = 'cleanup') = (request IS NOT NULL))
 ) STRICT;
 
+-- At most one cleanup item per request, however often it is queued.
+CREATE UNIQUE INDEX policy_work_cleanup_once ON policy_work (request) WHERE kind = 'cleanup';
+CREATE INDEX policy_work_enrollment ON policy_work (enrollment, kind);
+
 CREATE TRIGGER policy_work_immutable BEFORE UPDATE ON policy_work
 BEGIN
     SELECT RAISE(ABORT, 'policy work is immutable');
@@ -211,7 +215,7 @@ END;
 CREATE TRIGGER route_requests_queue_cleanup AFTER UPDATE OF status ON route_requests
 WHEN OLD.status = 'approved' AND NEW.status <> 'approved'
 BEGIN
-    INSERT INTO policy_work (kind, enrollment, request, revision)
+    INSERT OR IGNORE INTO policy_work (kind, enrollment, request, revision)
     VALUES ('cleanup', NEW.enrollment, NEW.id,
             (SELECT revision FROM enrollments WHERE id = NEW.enrollment));
 END;
@@ -248,9 +252,23 @@ CREATE TABLE policy_audit (
 ) STRICT;
 
 CREATE INDEX policy_audit_at ON policy_audit (at);
-CREATE INDEX policy_audit_device ON policy_audit (seq) WHERE actor = 'device';
+CREATE INDEX policy_audit_device ON policy_audit (enrollment, seq) WHERE actor = 'device';
 
 CREATE TRIGGER policy_audit_append_only BEFORE UPDATE ON policy_audit
 BEGIN
     SELECT RAISE(ABORT, 'audit records are append-only');
+END;
+
+-- Durable high-water mark of the trusted clock seen by policy writes. It never moves
+-- back. Writes more than the documented bound ahead of it are refused, and retention
+-- purges are measured from it, so one wrong clock reading cannot purge history.
+CREATE TABLE policy_clock (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    high_water INTEGER NOT NULL CHECK (high_water >= 0)
+) STRICT;
+
+CREATE TRIGGER policy_clock_monotonic BEFORE UPDATE OF high_water ON policy_clock
+WHEN NEW.high_water < OLD.high_water
+BEGIN
+    SELECT RAISE(ABORT, 'policy clock never moves back');
 END;

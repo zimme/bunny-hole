@@ -20,9 +20,10 @@ use bunny_hole::owner::{
 };
 use bunny_hole::policy::{
     AUDIT_RETENTION, Authorization, CONFIRMATION_WINDOW, DECISION_VERSION, Destination, GrantScope,
-    GrantSpec, GrantStatus, Hostname, MAX_DEVICE_AUDIT, MAX_GRANTS, MAX_ROUTE_LIFETIME,
-    OperationId, PolicyError, PortRange, PublicBinding, PublicRequest, RequestId, RequestStatus,
-    Reserved, RouteRequestView, RouteSpec, ServerName, TrustRoot, WorkKind, check_authorization,
+    GrantSpec, GrantStatus, Hostname, MAX_CLOCK_JUMP, MAX_DEVICE_AUDIT, MAX_GRANTS,
+    MAX_PENDING_CLEANUP, MAX_RETAINED_REQUESTS, MAX_ROUTE_LIFETIME, OperationId, PolicyError,
+    PortRange, PublicBinding, PublicRequest, RequestId, RequestStatus, Reserved, RouteRequestView,
+    RouteSpec, ServerName, TrustRoot, WorkKind, check_authorization, check_enrollment_active,
 };
 use bunny_hole::store::{EnrollmentView, HostState, Store, open_host_state};
 use ed25519_dalek::{Signer, SigningKey};
@@ -104,7 +105,8 @@ fn addr(text: &str) -> SocketAddr {
 /// The management name, the zone apex and infrastructure ports.
 fn reserved() -> Reserved {
     Reserved::new(
-        vec![name("bunny-hole.example.com"), name("example.com")],
+        name("example.com"),
+        name("bunny-hole.example.com"),
         vec![port(443), port(8443)],
         vec![port(443)],
     )
@@ -981,6 +983,18 @@ fn grant_terms_are_bounded_exact_and_never_cover_reserved_bindings() {
             PolicyError::Reserved,
         ),
         (
+            http_grant("x.bunny-hole.example.com", Consent::Automatic),
+            PolicyError::Reserved,
+        ),
+        (
+            http_grant("accounts.google.com", Consent::Automatic),
+            PolicyError::OutsideZone,
+        ),
+        (
+            http_grant("app.notexample.com", Consent::Automatic),
+            PolicyError::OutsideZone,
+        ),
+        (
             tcp_grant(440, 450, Consent::Automatic),
             PolicyError::Reserved,
         ),
@@ -1097,21 +1111,22 @@ fn automatic_grants_approve_exact_requests_and_confirmation_grants_wait() {
     assert_eq!(auto.expires_at, NOW + 600);
     assert_eq!(auto.confirm_by, None);
     let decision = host.authorization(&auto.id, NOW).unwrap();
+    assert_eq!(decision.version(), DECISION_VERSION);
+    assert_eq!(decision.request(), &auto.id);
+    assert_eq!(decision.digest(), &auto.digest);
+    assert_eq!(decision.enrollment(), &device.enrollment);
+    assert_eq!(decision.grant(), &web.id);
+    assert_eq!(decision.policy_revision(), 3);
     assert_eq!(
-        decision,
-        Authorization {
-            version: DECISION_VERSION,
-            request: auto.id,
-            digest: auto.digest,
-            enrollment: device.enrollment,
-            grant: web.id,
-            policy_revision: 3,
-            public: PublicBinding::Http(name("app.example.com")),
-            destination: Destination::Http(addr("127.0.0.1:3000")),
-            persistent: false,
-            expires_at: NOW + 600,
-        }
+        decision.public(),
+        &PublicBinding::Http(name("app.example.com"))
     );
+    assert_eq!(
+        decision.destination(),
+        &Destination::Http(addr("127.0.0.1:3000"))
+    );
+    assert!(!decision.persistent());
+    assert_eq!(decision.expires_at(), NOW + 600);
 
     let pending = host
         .request(&device, 2, tcp_route(Some(2222), 22), NOW)
@@ -1124,9 +1139,12 @@ fn automatic_grants_approve_exact_requests_and_confirmation_grants_wait() {
         Err(PolicyError::NotActive)
     );
     let decision = host.confirm(&device, &pending, NOW + 1).unwrap();
-    assert_eq!(decision.request, pending.id);
-    assert_eq!(decision.public, PublicBinding::Tcp(port(2222)));
-    assert_eq!(decision.destination, Destination::Tcp(addr("127.0.0.1:22")));
+    assert_eq!(decision.request(), &pending.id);
+    assert_eq!(decision.public(), &PublicBinding::Tcp(port(2222)));
+    assert_eq!(
+        decision.destination(),
+        &Destination::Tcp(addr("127.0.0.1:22"))
+    );
     assert_eq!(host.authorization(&pending.id, NOW + 1), Ok(decision));
     assert_eq!(
         host.confirm(&device, &pending, NOW + 1),
@@ -1233,7 +1251,7 @@ fn requests_outside_a_grant_are_denied() {
     }
     // A grant whose scope later became reserved cannot be used.
     let mut ids = Seeded(5000);
-    let reserved_now = Reserved::new(vec![name("app.example.com")], vec![], vec![]);
+    let reserved_now = reserved().reserve_name(name("app.example.com"));
     assert_eq!(
         host.store().request_route(
             &device.public,
@@ -1241,6 +1259,27 @@ fn requests_outside_a_grant_are_denied() {
             &op(99),
             http_route(Some("app.example.com"), 3000),
             &reserved_now,
+            NOW,
+            &mut ids
+        ),
+        Err(PolicyError::Reserved)
+    );
+    // An explicitly requested TCP or UDP port that is now reserved is refused too.
+    host.grant(&device, &tcp_grant(4100, 4110, Consent::Automatic))
+        .unwrap();
+    let reserved_port = Reserved::new(
+        name("example.com"),
+        name("bunny-hole.example.com"),
+        vec![port(4105)],
+        vec![],
+    );
+    assert_eq!(
+        host.store().request_route(
+            &device.public,
+            &device.enrollment,
+            &op(98),
+            tcp_route(Some(4105), 22),
+            &reserved_port,
             NOW,
             &mut ids
         ),
@@ -1276,6 +1315,12 @@ fn private_network_destinations_need_consent_and_a_permitting_grant() {
         ("[::]:22", false, PolicyError::InvalidDestination),
         ("224.0.0.1:22", true, PolicyError::InvalidDestination),
         ("10.0.0.5:5432", true, PolicyError::PrivateNetworkNotGranted),
+        // AWS IPv6 instance metadata sits inside fc00::/7 and is never routable.
+        ("[fd00:ec2::254]:80", true, PolicyError::InvalidDestination),
+        ("[fd00:ec2::254]:80", false, PolicyError::InvalidDestination),
+        // Scope IDs and flow labels are host-local; they are refused, not stored.
+        ("[fd00::1%5]:5432", true, PolicyError::InvalidDestination),
+        ("[::1%3]:22", false, PolicyError::InvalidDestination),
     ];
     for (n, (address, consent, error)) in cases.into_iter().enumerate() {
         assert_eq!(
@@ -1312,6 +1357,19 @@ fn private_network_destinations_need_consent_and_a_permitting_grant() {
         host.request(&lan, 1, lan_route(false), NOW),
         Err(PolicyError::PrivateNetworkConsent)
     );
+    // Even a permitting grant with consent cannot reach instance metadata.
+    assert_eq!(
+        host.request(
+            &lan,
+            3,
+            RouteSpec {
+                destination: Destination::Tcp(addr("[fd00:ec2::254]:80")),
+                ..lan_route(true)
+            },
+            NOW
+        ),
+        Err(PolicyError::InvalidDestination)
+    );
     let approved = host.request(&lan, 2, lan_route(true), NOW).unwrap();
     assert!(approved.private_network);
     assert_eq!(approved.status, RequestStatus::Approved);
@@ -1336,7 +1394,10 @@ fn https_destinations_bind_server_name_and_trust_root() {
         .unwrap();
     assert_eq!(view.destination, https(1, "app.internal").destination);
     let decision = host.authorization(&view.id, NOW).unwrap();
-    assert_eq!(decision.destination, https(1, "app.internal").destination);
+    assert_eq!(
+        decision.destination(),
+        &https(1, "app.internal").destination
+    );
     // Replaying the operation with another trust root, server name or scheme is a
     // conflict, never a substitution.
     for changed in [
@@ -1473,7 +1534,12 @@ fn allocation_draws_only_from_the_granted_pool() {
     )
     .unwrap();
     // Configuration reserved 5001 after the grant: allocation skips it.
-    let reserved_now = Reserved::new(vec![], vec![port(5001)], vec![]);
+    let reserved_now = Reserved::new(
+        name("example.com"),
+        name("bunny-hole.example.com"),
+        vec![port(5001)],
+        vec![],
+    );
     let mut allocated = Vec::new();
     for n in 1..=3u8 {
         let view = host
@@ -1572,7 +1638,7 @@ fn revocation_wins_against_delayed_confirmation_session_issuance_and_provisionin
     );
     // Session issuance and a provisioning callback recheck inside their own
     // transactions and fail.
-    let checked: Result<(), PolicyError> = host
+    let checked: Result<Authorization, PolicyError> = host
         .store()
         .transaction(|tx| check_authorization(tx, &decision, NOW + 2));
     assert_eq!(checked, Err(PolicyError::Revoked));
@@ -1985,13 +2051,13 @@ fn policy_survives_restart() {
     host.restart();
     assert_eq!(host.store().schema_version(), Ok(3));
     // Unchanged except for the enrollment revision it was read at.
-    assert_eq!(
-        host.authorization(&web.id, NOW + 1),
-        Ok(Authorization {
-            policy_revision: 4,
-            ..decision
-        })
-    );
+    let reread = host.authorization(&web.id, NOW + 1).unwrap();
+    assert_eq!(reread.policy_revision(), 4);
+    let fresh = host
+        .store()
+        .transaction(|tx| check_authorization(tx, &decision, NOW + 1))
+        .unwrap();
+    assert_eq!(fresh, reread);
     assert_eq!(
         host.authorization(&tcp.id, NOW + 1),
         Err(PolicyError::Revoked)
@@ -2218,6 +2284,12 @@ fn audit_holds_no_destinations_and_device_events_are_bounded() {
 
     // Every record expires after the retention period.
     let later = NOW + AUDIT_RETENTION + 2;
+    // Retention runs from the durable clock, which the owner must first move past
+    // the jump bound.
+    let reader = host.reader();
+    host.store()
+        .advance_policy_clock(reader.owner(), later)
+        .unwrap();
     let other = host.enroll(3, later);
     let command = host.command(
         OwnerAction::ApproveEnrollment,
@@ -2232,4 +2304,446 @@ fn audit_holds_no_destinations_and_device_events_are_bounded() {
     let records = host.store().policy_audit(reader.owner()).unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].enrollment, other.enrollment);
+}
+
+fn count(path: &Path, sql: &str) -> i64 {
+    raw(path).query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn wide_op(n: u32) -> OperationId {
+    let mut bytes = [0xee; 16];
+    bytes[..4].copy_from_slice(&n.to_be_bytes());
+    OperationId::from_bytes(bytes)
+}
+
+fn drain(host: &mut Host) {
+    for item in host.store().policy_work().unwrap() {
+        host.store().complete_policy_work(item.seq).unwrap();
+    }
+}
+
+#[test]
+fn ended_requests_and_cleanup_work_stay_bounded() {
+    let mut host = Host::new("bounded");
+    let device = host.active_device(1);
+    let other = host.active_device(2);
+    host.grant(&device, &tcp_grant(2000, 2000, Consent::Automatic))
+        .unwrap();
+    host.grant(&other, &tcp_grant(2100, 2100, Consent::Automatic))
+        .unwrap();
+    let cycle = |host: &mut Host, n: u32| -> Result<(), PolicyError> {
+        let store = &mut host.state.as_mut().unwrap().store;
+        let view = store.request_route(
+            &device.public,
+            &device.enrollment,
+            &wide_op(n),
+            tcp_route(Some(2000), 22),
+            &reserved(),
+            NOW,
+            &mut host.ids,
+        )?;
+        store.release_route(&device.public, &device.enrollment, &view.id, NOW)?;
+        Ok(())
+    };
+    // Undrained cleanup work pushes back on the device that causes it.
+    for n in 0..MAX_PENDING_CLEANUP as u32 {
+        cycle(&mut host, n).unwrap();
+    }
+    assert_eq!(cycle(&mut host, 1_000), Err(PolicyError::QuotaExceeded));
+    assert_eq!(
+        host.store().policy_work().unwrap().len() as i64,
+        MAX_PENDING_CLEANUP
+    );
+    // Another enrollment is unaffected.
+    host.request(&other, 1, tcp_route(Some(2100), 22), NOW)
+        .unwrap();
+    // Drained, the device continues, and ended rows stay bounded.
+    for n in MAX_PENDING_CLEANUP as u32..400 {
+        drain(&mut host);
+        cycle(&mut host, n).unwrap();
+    }
+    drain(&mut host);
+    host.state = None;
+    let ended = count(
+        &host.database(),
+        "SELECT count(*) FROM route_requests WHERE status = 'released'",
+    );
+    assert!(ended <= MAX_RETAINED_REQUESTS + 1, "{ended} ended rows");
+    assert_eq!(
+        count(&host.database(), "SELECT count(*) FROM policy_work"),
+        0
+    );
+}
+
+#[test]
+fn a_wrong_clock_cannot_end_policy_or_purge_history() {
+    let mut host = Host::new("clock");
+    let device = host.active_device(1);
+    host.grant(&device, &tcp_grant(2000, 2000, Consent::Automatic))
+        .unwrap();
+    let route = host
+        .request(&device, 1, tcp_route(Some(2000), 22), NOW)
+        .unwrap();
+    let reader = host.reader();
+    let history = host.store().policy_audit(reader.owner()).unwrap();
+    assert_eq!(history.len(), 3);
+
+    // One wildly wrong reading is refused by every write, with a typed error.
+    let wrong = NOW + 10 * 365 * DAY;
+    assert_eq!(
+        host.store().sweep_policy(wrong),
+        Err(PolicyError::ClockJump)
+    );
+    assert_eq!(
+        host.request(&device, 2, tcp_route(None, 23), wrong),
+        Err(PolicyError::ClockJump)
+    );
+    let late = host.enroll(9, wrong);
+    let command = host.command(
+        OwnerAction::ApproveEnrollment,
+        ObjectDigest::enrollment(&late.view),
+        0,
+        wrong,
+    );
+    assert_eq!(
+        host.store()
+            .approve_device(command, &late.enrollment, wrong),
+        Err(PolicyError::ClockJump)
+    );
+    // Once the clock is corrected nothing was ended or purged.
+    assert_eq!(
+        host.authorization(&route.id, NOW + 1).map(|a| *a.request()),
+        Ok(route.id)
+    );
+    assert_eq!(host.store().policy_audit(reader.owner()).unwrap(), history);
+
+    // The bound is inclusive.
+    assert_eq!(
+        host.store().sweep_policy(NOW + MAX_CLOCK_JUMP + 1),
+        Err(PolicyError::ClockJump)
+    );
+    host.store().sweep_policy(NOW + MAX_CLOCK_JUMP).unwrap();
+    assert_eq!(
+        host.authorization(&route.id, NOW + MAX_CLOCK_JUMP),
+        Err(PolicyError::Expired)
+    );
+    drain(&mut host);
+
+    // A larger real step needs the owner, and the transaction that first sees it
+    // never purges: retention runs from the previous high-water mark.
+    host.store()
+        .advance_policy_clock(reader.owner(), NOW + AUDIT_RETENTION - 10)
+        .unwrap();
+    host.store()
+        .sweep_policy(NOW + AUDIT_RETENTION + 10)
+        .unwrap();
+    assert_eq!(host.store().policy_audit(reader.owner()).unwrap(), history);
+    host.store()
+        .sweep_policy(NOW + AUDIT_RETENTION + 10)
+        .unwrap();
+    assert_eq!(host.store().policy_audit(reader.owner()).unwrap(), []);
+    host.state = None;
+    // The durable mark never moves back.
+    rejected(
+        raw(&host.database()).execute("UPDATE policy_clock SET high_water = 0", []),
+        "policy clock never moves back",
+    );
+}
+
+#[test]
+fn a_long_route_must_be_confirmed_within_the_confirmation_window() {
+    let mut host = Host::new("window");
+    let device = host.active_device(1);
+    host.grant(&device, &tcp_grant(2000, 2001, Consent::Confirm))
+        .unwrap();
+    let long = |public| RouteSpec {
+        lifetime: 3600,
+        ..tcp_route(Some(public), 22)
+    };
+    let late = host.request(&device, 1, long(2000), NOW).unwrap();
+    let timely = host.request(&device, 2, long(2001), NOW).unwrap();
+    const { assert!(3600 > CONFIRMATION_WINDOW) };
+    assert_eq!(late.confirm_by, Some(NOW + CONFIRMATION_WINDOW));
+    assert_eq!(late.expires_at, NOW + 3600);
+    assert_eq!(
+        host.confirm(&device, &late, NOW + CONFIRMATION_WINDOW),
+        Err(PolicyError::Expired)
+    );
+    let decision = host
+        .confirm(&device, &timely, NOW + CONFIRMATION_WINDOW - 1)
+        .unwrap();
+    // Confirmation does not shorten the route itself.
+    assert_eq!(decision.expires_at(), NOW + 3600);
+}
+
+#[test]
+fn the_periodic_sweep_queues_cleanup_without_any_other_write() {
+    let mut host = Host::new("sweep");
+    let device = host.active_device(1);
+    host.grant(&device, &tcp_grant(2000, 2000, Consent::Automatic))
+        .unwrap();
+    let route = host
+        .request(
+            &device,
+            1,
+            RouteSpec {
+                lifetime: 60,
+                ..tcp_route(Some(2000), 22)
+            },
+            NOW,
+        )
+        .unwrap();
+    assert!(host.store().policy_work().unwrap().is_empty());
+    host.store().sweep_policy(NOW + 59).unwrap();
+    assert!(host.store().policy_work().unwrap().is_empty());
+    host.store().sweep_policy(NOW + 60).unwrap();
+    let work = host.store().policy_work().unwrap();
+    assert_eq!(
+        work.iter().map(|w| (w.kind, w.request)).collect::<Vec<_>>(),
+        [(WorkKind::Cleanup, Some(route.id))]
+    );
+}
+
+#[test]
+fn ended_requests_are_purged_after_retention() {
+    let mut host = Host::new("purge");
+    let device = host.active_device(1);
+    host.grant(
+        &device,
+        &GrantSpec {
+            expires_at: NOW + 200 * DAY,
+            ..tcp_grant(2000, 2000, Consent::Automatic)
+        },
+    )
+    .unwrap();
+    let first = host
+        .request(&device, 1, tcp_route(Some(2000), 22), NOW)
+        .unwrap();
+    host.store()
+        .release_route(&device.public, &device.enrollment, &first.id, NOW)
+        .unwrap();
+    drain(&mut host);
+    // Within retention the operation is remembered.
+    assert_eq!(
+        host.request(&device, 1, tcp_route(Some(2000), 23), NOW + 10),
+        Err(PolicyError::Conflict)
+    );
+    let reader = host.reader();
+    let later = NOW + 600 + AUDIT_RETENTION + 10;
+    host.store()
+        .advance_policy_clock(reader.owner(), later)
+        .unwrap();
+    host.store().sweep_policy(later).unwrap();
+    host.state = None;
+    assert_eq!(
+        count(&host.database(), "SELECT count(*) FROM route_requests"),
+        0
+    );
+    host.restart();
+    // After the purge the operation ID makes a new request.
+    let again = host
+        .request(&device, 1, tcp_route(Some(2000), 23), later)
+        .unwrap();
+    assert_ne!(again.id, first.id);
+}
+
+#[test]
+fn a_tampered_stored_request_is_refused_on_read() {
+    let mut host = Host::new("tamper");
+    let device = host.active_device(1);
+    host.grant(&device, &tcp_grant(2000, 2000, Consent::Automatic))
+        .unwrap();
+    let route = host
+        .request(&device, 1, tcp_route(Some(2000), 22), NOW)
+        .unwrap();
+    host.state = None;
+    let conn = raw(&host.database());
+    conn.execute_batch("DROP TRIGGER route_requests_immutable")
+        .unwrap();
+    conn.execute(
+        "UPDATE route_requests SET port = 23 WHERE id = ?1",
+        [route.id.as_bytes().as_slice()],
+    )
+    .unwrap();
+    drop(conn);
+    host.restart();
+    assert!(matches!(
+        host.authorization(&route.id, NOW + 1),
+        Err(PolicyError::Store(_))
+    ));
+    assert!(matches!(
+        host.store()
+            .device_route_request(&device.public, &device.enrollment, &route.id, NOW + 1),
+        Err(PolicyError::Store(_))
+    ));
+}
+
+#[test]
+fn session_issuance_checks_the_enrollment_inside_its_transaction() {
+    let mut host = Host::new("session");
+    let device = host.active_device(1);
+    let pending = host.enroll(2, NOW);
+    let check = |host: &mut Host, enrollment: &EnrollmentId, key: &PublicKey| {
+        host.store()
+            .transaction(|tx| check_enrollment_active(tx, enrollment, key))
+    };
+    assert_eq!(check(&mut host, &device.enrollment, &device.public), Ok(1));
+    assert_eq!(
+        check(&mut host, &device.enrollment, &pending.public),
+        Err(PolicyError::NotFound)
+    );
+    assert_eq!(
+        check(&mut host, &pending.enrollment, &pending.public),
+        Err(PolicyError::NotActive)
+    );
+    host.revoke(&device, NOW + 1);
+    assert_eq!(
+        check(&mut host, &device.enrollment, &device.public),
+        Err(PolicyError::Revoked)
+    );
+
+    // Revoking again is refused and leaves no audit record.
+    let reader = host.reader();
+    let history = host.store().policy_audit(reader.owner()).unwrap();
+    let revision = host.revision(&device.enrollment);
+    let command = host.command(
+        OwnerAction::RevokeEnrollment,
+        ObjectDigest::enrollment(&device.view),
+        revision,
+        NOW + 2,
+    );
+    assert_eq!(
+        host.store()
+            .revoke_device(command, &device.enrollment, NOW + 2),
+        Err(PolicyError::Revoked)
+    );
+    assert_eq!(host.store().policy_audit(reader.owner()).unwrap(), history);
+    assert_eq!(host.revision(&device.enrollment), revision);
+}
+
+#[test]
+fn device_audit_is_capped_per_enrollment() {
+    let mut host = Host::new("device-audit");
+    let noisy = host.active_device(1);
+    let quiet = host.active_device(2);
+    host.grant(&noisy, &tcp_grant(2000, 2000, Consent::Automatic))
+        .unwrap();
+    host.grant(&quiet, &tcp_grant(2100, 2100, Consent::Automatic))
+        .unwrap();
+    host.request(&quiet, 1, tcp_route(Some(2100), 22), NOW)
+        .unwrap();
+    host.state = None;
+    let conn = raw(&host.database());
+    conn.execute_batch("BEGIN").unwrap();
+    for _ in 0..MAX_DEVICE_AUDIT {
+        conn.execute(
+            "INSERT INTO policy_audit (at, event, actor, enrollment, revision)
+             VALUES (?1, 'route-requested', 'device', ?2, 0)",
+            rusqlite::params![NOW as i64, noisy.enrollment.as_bytes().as_slice()],
+        )
+        .unwrap();
+    }
+    conn.execute_batch("COMMIT").unwrap();
+    drop(conn);
+    host.restart();
+    host.request(&noisy, 1, tcp_route(Some(2000), 22), NOW)
+        .unwrap();
+    let reader = host.reader();
+    let records = host.store().policy_audit(reader.owner()).unwrap();
+    let device_events = |enrollment: &EnrollmentId| {
+        records
+            .iter()
+            .filter(|r| r.actor == "device" && r.enrollment == *enrollment)
+            .count() as i64
+    };
+    assert_eq!(device_events(&noisy.enrollment), MAX_DEVICE_AUDIT);
+    assert_eq!(device_events(&quiet.enrollment), 1);
+}
+
+#[test]
+fn schema_enforces_limits_protocols_and_unique_open_bindings() {
+    let mut host = Host::new("schema-limits");
+    let device = host.active_device(1);
+    let web = host
+        .grant(&device, &http_grant("app.example.com", Consent::Automatic))
+        .unwrap();
+    host.grant(&device, &tcp_grant(2222, 2222, Consent::Automatic))
+        .unwrap();
+    let http = host
+        .request(&device, 1, http_route(Some("app.example.com"), 3000), NOW)
+        .unwrap();
+    let tcp = host
+        .request(&device, 2, tcp_route(Some(2222), 22), NOW)
+        .unwrap();
+    host.state = None;
+    let conn = raw(&host.database());
+    let copy = |id: &RequestId, grant: Option<&[u8]>, public_port: Option<i64>| {
+        conn.execute(
+            "INSERT INTO route_requests SELECT randomblob(16), randomblob(32), enrollment,
+                 coalesce(?2, grant_id), randomblob(16), intent, policy_revision, protocol,
+                 hostname, coalesce(?3, public_port), scheme, address, port, server_name,
+                 trust_root, private_network, persistent, lifetime, status, created_at,
+                 confirm_by, expires_at FROM route_requests WHERE id = ?1",
+            rusqlite::params![id.as_bytes().as_slice(), grant, public_port],
+        )
+    };
+    // One open request per hostname and per protocol and public port.
+    rejected(
+        copy(&http.id, None, None),
+        "UNIQUE constraint failed: route_requests.hostname",
+    );
+    rejected(
+        copy(&tcp.id, None, None),
+        "UNIQUE constraint failed: route_requests.protocol, route_requests.public_port",
+    );
+    // A request's protocol always matches its grant's.
+    rejected(
+        copy(&tcp.id, Some(web.id.as_bytes().as_slice()), Some(2223)),
+        "route requests require an active grant",
+    );
+    // Grants per enrollment are bounded below the code path too.
+    conn.execute_batch("BEGIN").unwrap();
+    let insert_grant = |n: u16| {
+        conn.execute(
+            "INSERT INTO grants (id, enrollment, revision, status, protocol, port_low,
+                 port_high, consent, private_network, persistent, max_lifetime, quota,
+                 created_at, expires_at)
+             VALUES (randomblob(16), ?1, 1, 'active', 'tcp', ?2, ?2, 'automatic', 0, 0, 60,
+                 1, 1, ?3)",
+            rusqlite::params![
+                device.enrollment.as_bytes().as_slice(),
+                10_000 + i64::from(n),
+                (NOW + DAY) as i64
+            ],
+        )
+    };
+    for n in 2..MAX_GRANTS as u16 {
+        insert_grant(n).unwrap();
+    }
+    rejected(insert_grant(500), "grant limit reached");
+    conn.execute_batch("COMMIT").unwrap();
+    // Queued work is never rewritten.
+    conn.execute(
+        "INSERT INTO policy_work (kind, enrollment, request, revision)
+         VALUES ('disconnect', ?1, NULL, 1)",
+        [device.enrollment.as_bytes().as_slice()],
+    )
+    .unwrap();
+    rejected(
+        conn.execute("UPDATE policy_work SET revision = 2", []),
+        "policy work is immutable",
+    );
+    // Cleanup is queued at most once per request.
+    let cleanup = || {
+        conn.execute(
+            "INSERT INTO policy_work (kind, enrollment, request, revision)
+             VALUES ('cleanup', ?1, ?2, 1)",
+            [
+                device.enrollment.as_bytes().as_slice(),
+                tcp.id.as_bytes().as_slice(),
+            ],
+        )
+    };
+    cleanup().unwrap();
+    rejected(cleanup(), "UNIQUE constraint failed: policy_work.request");
 }
