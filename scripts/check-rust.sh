@@ -677,7 +677,7 @@ cp src/wss/endpoint.rs "$work/src/wss/endpoint.rs"
 
 # R03 review fixes.
 # A QUIC peer's close reason decides the fallback: only Unavailable may select WSS.
-sed 's/QuicError::PeerClosed(reason) => classify_reason(\*reason),/QuicError::PeerClosed(_) => FailureClass::TransportUnavailable,/' \
+sed 's/QuicError::PeerClosed(reason) | QuicError::Cancelled(reason) => classify_reason(\*reason),/QuicError::PeerClosed(_) | QuicError::Cancelled(_) => FailureClass::TransportUnavailable,/' \
   src/wss/select.rs > "$work/src/wss/select.rs"
 require_failed_test a_peer_close_reason_decides_the_class_and_only_unavailable_falls_back --test wss
 cp src/wss/select.rs "$work/src/wss/select.rs"
