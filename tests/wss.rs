@@ -15,9 +15,9 @@ use bunny_hole::transport::{
 use bunny_hole::wss::{
     self, FailureClass, Identity, ManagementAuthority, PendingConnection, Selection, ServerTls,
     TrustRoot, WssConnector, WssError, WssListener, WssOptions, WssSession, WssStream,
-    classify_quic, classify_wss, effective_stream_cap, select_after_quic,
+    classify_quic, classify_stream, classify_wss, effective_stream_cap, select_after_quic,
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -240,12 +240,11 @@ struct Pair {
 }
 
 async fn establish(env: &Env) -> Pair {
-    establish_with(
-        env,
-        env.client_limits.max_streams_per_session(),
-        env.server_limits.max_streams_per_session(),
-    )
-    .await
+    // The negotiated cap is what each side can carry: the smaller of its configured
+    // cap and what its queue cap allows.
+    let cap = |l: &Limits| effective_stream_cap(l).unwrap();
+    let both = cap(&env.client_limits).min(cap(&env.server_limits));
+    establish_with(env, both, both).await
 }
 
 async fn establish_with(env: &Env, client_streams: u32, server_streams: u32) -> Pair {
@@ -852,8 +851,8 @@ fn every_quic_and_wss_failure_is_classified_and_only_unavailability_falls_back()
     let quic = [
         (QuicError::Bind, TransportUnavailable),
         (QuicError::HandshakeTimeout, TransportUnavailable),
-        (QuicError::Handshake, TransportUnavailable),
         (QuicError::Closed, TransportUnavailable),
+        (QuicError::Handshake, Protocol),
         (QuicError::Tls, Certificate),
         (QuicError::Expired, Authentication),
         (QuicError::BindingMismatch, Authentication),
@@ -892,6 +891,7 @@ fn every_quic_and_wss_failure_is_classified_and_only_unavailability_falls_back()
         (WssError::ControlTaken, Protocol),
         (WssError::TransportMismatch, Protocol),
         (WssError::Unbound, Protocol),
+        (WssError::StreamCap, Protocol),
     ];
     for (error, class) in wss_errors {
         assert_eq!(classify_wss(&error), class, "{error:?}");
@@ -949,6 +949,32 @@ async fn real_quic_failures_drive_the_selection() {
     assert_eq!(
         select_after_quic(Err(classify_quic(&error)), Identity::Valid),
         Selection::Stop(FailureClass::Certificate)
+    );
+
+    // A host that answered and closed with a decision is never routed around.
+    let trusted = connector(&p);
+    let (client, accepted) = tokio::join!(
+        trusted.connect(server.local_addr().unwrap(), "localhost"),
+        server.accept()
+    );
+    let client = client.unwrap();
+    let _accepted = accepted.unwrap();
+    server.close(CloseReason::Revoked).await.unwrap();
+    // Opening a stream is local until the close arrives; retry until it has.
+    let error = timeout(5 * SECOND, async {
+        loop {
+            match client.control().await {
+                Err(e) => break e,
+                Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(error, QuicError::PeerClosed(CloseReason::Revoked));
+    assert_eq!(
+        select_after_quic(Err(classify_quic(&error)), Identity::Valid),
+        Selection::Stop(FailureClass::Policy)
     );
 }
 
@@ -1852,5 +1878,455 @@ async fn accept_refuses_peer_streams_once_the_generation_is_stale() {
     assert_eq!(
         pair.server.accept().await.err(),
         Some(StreamError::SessionClosed(CloseReason::Superseded))
+    );
+}
+
+// ---------------------------------------------------------------------------------
+// Review fixes
+
+/// Every close reason a QUIC peer can send, and what it means for the fallback: only
+/// `Unavailable` says the transport is unavailable.
+#[test]
+fn a_peer_close_reason_decides_the_class_and_only_unavailable_falls_back() {
+    use FailureClass::*;
+    let table = [
+        (CloseReason::Unavailable, TransportUnavailable),
+        (CloseReason::Revoked, Policy),
+        (CloseReason::Superseded, Policy),
+        (CloseReason::RouteGone, Policy),
+        (CloseReason::Normal, Protocol),
+        (CloseReason::Cancelled, Protocol),
+        (CloseReason::Timeout, Protocol),
+        (CloseReason::LimitExceeded, Protocol),
+        (CloseReason::ProtocolError, Protocol),
+        (CloseReason::Internal, Protocol),
+    ];
+    for (reason, class) in table {
+        assert_eq!(
+            classify_quic(&QuicError::PeerClosed(reason)),
+            class,
+            "{reason:?}"
+        );
+        assert_eq!(
+            classify_stream(&StreamError::Reset(reason)),
+            class,
+            "{reason:?}"
+        );
+        assert_eq!(
+            classify_stream(&StreamError::SessionClosed(reason)),
+            class,
+            "{reason:?}"
+        );
+        let expected = if class == TransportUnavailable {
+            Selection::Wss
+        } else {
+            Selection::Stop(class)
+        };
+        assert_eq!(
+            select_after_quic(
+                Err(classify_quic(&QuicError::PeerClosed(reason))),
+                Identity::Valid
+            ),
+            expected
+        );
+    }
+    assert_eq!(classify_stream(&StreamError::Timeout), TransportUnavailable);
+    assert_eq!(classify_stream(&StreamError::LimitExceeded), Protocol);
+}
+
+#[tokio::test]
+async fn a_quic_host_close_with_a_decision_never_selects_the_fallback() {
+    let limits = Limits::default();
+    for (reason, expected) in [
+        (CloseReason::Revoked, Selection::Stop(FailureClass::Policy)),
+        (
+            CloseReason::ProtocolError,
+            Selection::Stop(FailureClass::Protocol),
+        ),
+        (
+            CloseReason::Superseded,
+            Selection::Stop(FailureClass::Policy),
+        ),
+        (CloseReason::Unavailable, Selection::Wss),
+    ] {
+        let p = pki();
+        let server = bunny_hole::quic::QuicListener::bind_loopback(
+            0,
+            &bunny_hole::quic::ServerTls::from_der(vec![p.cert.clone()], p.key.clone()).unwrap(),
+            limits,
+            StreamBudget::host(&limits),
+            QuicOptions::default(),
+        )
+        .unwrap();
+        let connector = QuicConnector::new(
+            &QuicTrustRoot::from_der(p.cert.clone()).unwrap(),
+            limits,
+            StreamBudget::host(&limits),
+            QuicOptions::default(),
+        )
+        .unwrap();
+        let (client, accepted) = tokio::join!(
+            connector.connect(server.local_addr().unwrap(), "localhost"),
+            server.accept()
+        );
+        let client = client.unwrap();
+        let _accepted = accepted.unwrap();
+        server.close(reason).await.unwrap();
+        let error = timeout(5 * SECOND, async {
+            loop {
+                match client.control().await {
+                    Err(e) => break e,
+                    Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(error, QuicError::PeerClosed(reason));
+        assert_eq!(
+            select_after_quic(Err(classify_quic(&error)), Identity::Valid),
+            expected,
+            "{reason:?}"
+        );
+    }
+}
+
+/// Frames sent after the sender's last frame boundary must not be readable as payload.
+#[tokio::test]
+async fn a_reset_in_the_middle_of_a_frame_injects_no_bytes() {
+    let l = limits(|c| {
+        c.max_queued_bytes = 1 << 20;
+        c.max_stream_frame_bytes = 16 * 1024;
+    });
+    let env = Env::new(l, l);
+    let pair = establish(&env).await;
+    let mut tx = pair.client.open().await.unwrap();
+    tx.write_all(b"!").await.unwrap();
+    let mut rx = pair.server.accept().await.unwrap();
+    // Fill the window so a frame is left partly written.
+    let chunk = vec![7u8; 16 * 1024];
+    let mut written = 1usize;
+    loop {
+        match timeout(Duration::from_millis(300), tx.write(&chunk)).await {
+            Ok(Ok(n)) => written += n,
+            Ok(Err(e)) => panic!("write error {e:?}"),
+            Err(_) => break,
+        }
+    }
+    // The reader frees credit, then the writer resets with the partial frame staged.
+    let mut got = vec![0u8; 200_000];
+    rx.read_exact(&mut got).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    tx.reset(CloseReason::Cancelled);
+    let mut rest = Vec::new();
+    let result = timeout(5 * SECOND, rx.read_to_end(&mut rest))
+        .await
+        .unwrap();
+    got.extend_from_slice(&rest);
+    assert!(got.len() <= written);
+    let foreign: Vec<u8> = got.iter().skip(1).copied().filter(|b| *b != 7).collect();
+    assert!(
+        foreign.is_empty(),
+        "bytes the sender never wrote: {foreign:?}"
+    );
+    // A reset that could not be framed still reads as a reset, never a clean end.
+    assert_eq!(
+        stream_error(&result.unwrap_err()),
+        StreamError::Reset(CloseReason::Cancelled)
+    );
+}
+
+#[tokio::test]
+async fn shutdown_and_flush_after_a_reset_are_errors() {
+    let env = Env::new(limits(|_| {}), limits(|_| {}));
+    let pair = establish(&env).await;
+    let mut s = pair.client.open().await.unwrap();
+    s.write_all(b"x").await.unwrap();
+    s.reset(CloseReason::RouteGone);
+    let expected = StreamError::Reset(CloseReason::RouteGone);
+    assert_eq!(stream_error(&s.shutdown().await.unwrap_err()), expected);
+    assert_eq!(stream_error(&s.flush().await.unwrap_err()), expected);
+    assert_eq!(stream_error(&s.write(b"y").await.unwrap_err()), expected);
+
+    // The same after a clean finish, then a reset: the finish is not undone, but a
+    // later shutdown still reports the abort.
+    let mut t = pair.client.open().await.unwrap();
+    t.write_all(b"x").await.unwrap();
+    t.shutdown().await.unwrap();
+    t.reset(CloseReason::Cancelled);
+    assert!(t.shutdown().await.is_err());
+}
+
+#[tokio::test]
+async fn a_closed_listener_delivers_no_connection_that_finished_late() {
+    let env = Env::new(limits(|_| {}), limits(|_| {}));
+    // TLS is done; the upgrade has not been sent yet.
+    let io = raw_tls(env.addr, &env.pki).await;
+    env.listener.close(CloseReason::Unavailable).await.unwrap();
+    let mut request = good_uri().into_client_request().unwrap();
+    request.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        HeaderValue::from_static(wss::SUBPROTOCOL),
+    );
+    let upgraded = timeout(2 * SECOND, client_async(request, io)).await;
+    // The in-flight handshake died with the listener: no upgrade, no connection.
+    assert!(
+        !matches!(upgraded, Ok(Ok(_))),
+        "upgrade completed after close"
+    );
+    assert_eq!(env.listener.accept().await.err(), Some(WssError::Closed));
+}
+
+async fn raw_head(env: &Env, request: String) -> String {
+    let mut io = raw_tls(env.addr, &env.pki).await;
+    io.write_all(request.as_bytes()).await.unwrap();
+    let mut buf = vec![0u8; 512];
+    let n = timeout(3 * SECOND, io.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap_or(0);
+    String::from_utf8_lossy(&buf[..n])
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn upgrade_request(target: &str, hosts: &[&str]) -> String {
+    let mut request = format!("GET {target} HTTP/1.1\r\n");
+    for host in hosts {
+        request.push_str(&format!("Host: {host}\r\n"));
+    }
+    request.push_str(&format!(
+        "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {}\r\n\r\n",
+        wss::SUBPROTOCOL
+    ));
+    request
+}
+
+#[tokio::test]
+async fn only_the_origin_form_target_with_one_host_and_no_query_is_upgraded() {
+    let env = Env::new(limits(|_| {}), limits(|_| {}));
+    // Control: the exact request upgrades.
+    let ok = raw_head(&env, upgrade_request(wss::PATH, &[AUTHORITY])).await;
+    assert!(ok.starts_with("HTTP/1.1 101"), "{ok}");
+    let _ = env.listener.accept().await.unwrap();
+
+    let bad = [
+        // Absolute form names its own authority; the Host check would not see it.
+        upgrade_request(&format!("https://evil.example{}", wss::PATH), &[AUTHORITY]),
+        upgrade_request(&format!("https://{AUTHORITY}{}", wss::PATH), &[AUTHORITY]),
+        upgrade_request(&format!("{}?x=1", wss::PATH), &[AUTHORITY]),
+        upgrade_request(wss::PATH, &[AUTHORITY, "evil.example"]),
+        upgrade_request(wss::PATH, &["evil.example", AUTHORITY]),
+    ];
+    for request in bad {
+        let head = raw_head(&env, request.clone()).await;
+        assert!(!head.starts_with("HTTP/1.1 101"), "upgraded: {request}");
+    }
+    assert!(
+        timeout(Duration::from_millis(300), env.listener.accept())
+            .await
+            .is_err(),
+        "a refused request produced a connection"
+    );
+}
+
+#[tokio::test]
+async fn the_client_pending_phase_refuses_any_peer_stream() {
+    let env = Env::new(limits(|_| {}), limits(|_| {}));
+    let (cp, sp) = env.pending().await;
+    let current = CurrentGeneration::new(generation(1));
+    let (sa, _st) = admission(&sp, &env.server_limits, 8, &current);
+    let server = sp.bind(sa).unwrap();
+    // The server is admitted and opens a stream towards the still-pending client.
+    let mut s = server.open().await.unwrap();
+    s.write_all(b"early").await.unwrap();
+    let mut buf = [0u8; 4];
+    let read = timeout(5 * SECOND, s.read(&mut buf)).await.unwrap();
+    assert_eq!(
+        stream_error(&read.unwrap_err()),
+        StreamError::Reset(CloseReason::ProtocolError)
+    );
+    let (ca, _ct) = admission(&cp, &env.client_limits, 8, &current);
+    let client = cp.bind(ca).unwrap();
+    assert_eq!(client.rejected_streams(), 1);
+    assert!(
+        timeout(Duration::from_millis(300), client.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn open_refuses_at_once_when_the_generation_is_stale() {
+    let env = Env::new(limits(|_| {}), limits(|_| {}));
+    let pair = establish(&env).await;
+    pair.current.advance(generation(2));
+    // Polled once, before any watcher task has run: the check itself must refuse.
+    let result = pair.client.open().now_or_never();
+    assert_eq!(
+        result.expect("open pended instead of refusing").err(),
+        Some(StreamError::SessionClosed(CloseReason::Superseded))
+    );
+}
+
+#[tokio::test]
+async fn binding_fails_on_an_ended_link_and_a_dropped_pending_connection_closes() {
+    let env = Env::new(limits(|_| {}), limits(|_| {}));
+    let current = CurrentGeneration::new(generation(1));
+    // A peer that went away: the server side ends, and binding is refused.
+    let (cp, sp) = env.pending().await;
+    drop(cp);
+    let control = timeout(3 * SECOND, sp.control()).await;
+    assert_eq!(
+        control
+            .expect("the peer's drop did not end the connection")
+            .err(),
+        Some(WssError::Closed)
+    );
+    let (adm, _t) = admission(&sp, &env.server_limits, 8, &current);
+    assert_eq!(sp.bind(adm).unwrap_err(), WssError::Closed);
+}
+
+#[tokio::test]
+async fn a_negotiated_cap_above_what_the_queue_cap_carries_is_refused_at_bind() {
+    let small = limits(|c| c.max_queued_bytes = 1 << 20); // carries 2 data streams
+    let big = limits(|_| {});
+    let env = Env::new(big, small);
+    assert_eq!(effective_stream_cap(&small), Ok(2));
+    let current = CurrentGeneration::new(generation(1));
+
+    let (cp, _sp) = env.pending().await;
+    let (adm, _t) = admission(&cp, &small, 3, &current);
+    assert_eq!(cp.bind(adm).unwrap_err(), WssError::StreamCap);
+
+    // The cap itself is fine.
+    let pair = establish_with(&env, 2, 2).await;
+    let _a = pair.client.open().await.unwrap();
+    let _b = pair.client.open().await.unwrap();
+    assert_eq!(
+        pair.client.open().await.unwrap_err(),
+        StreamError::LimitExceeded
+    );
+}
+
+#[tokio::test]
+async fn close_returns_only_after_the_connection_has_finished() {
+    let env = Env::new(limits(|_| {}), limits(|_| {}));
+    let pair = establish(&env).await;
+    assert_eq!(pair.server.close(CloseReason::Superseded).await, Ok(()));
+    // The close handshake completed before `close` returned, so the peer has already
+    // processed it: no waiting is needed to observe the reason.
+    assert_eq!(
+        pair.client.closed().now_or_never(),
+        Some(CloseReason::Superseded)
+    );
+}
+
+#[tokio::test]
+async fn client_and_server_derive_the_same_binding_and_no_other() {
+    let env = Env::new(limits(|_| {}), limits(|_| {}));
+    let (c1, s1) = env.pending().await;
+    let (c2, s2) = env.pending().await;
+    let other = SessionId::new([8; 16]).unwrap();
+    assert!(c1.channel_binding(session_id()).unwrap() == s1.channel_binding(session_id()).unwrap());
+    assert!(c2.channel_binding(session_id()).unwrap() == s2.channel_binding(session_id()).unwrap());
+    // Another connection and another session each bind to something else.
+    assert!(c1.channel_binding(session_id()).unwrap() != c2.channel_binding(session_id()).unwrap());
+    assert!(c1.channel_binding(session_id()).unwrap() != c1.channel_binding(other).unwrap());
+}
+
+/// After a long fast transfer lets the window auto-grow, a stalled stream still holds no
+/// more than the configured queue. The queue is the smallest one a session accepts
+/// (768 KiB), so growth past it would show.
+#[tokio::test]
+async fn a_grown_window_never_exceeds_the_queue_cap() {
+    let l = limits(|c| {
+        c.max_queued_bytes = 768 << 10;
+        c.max_streams_per_session = 1;
+    });
+    assert_eq!(effective_stream_cap(&l), Ok(1));
+    let env = Env::new(l, l);
+    let pair = establish(&env).await;
+    let mut a = pair.client.open().await.unwrap();
+    a.write_all(b"a").await.unwrap();
+    let mut ar = pair.server.accept().await.unwrap();
+    // Fast phase: the reader keeps up, so the stream's window grows.
+    let reader = tokio::spawn(async move {
+        let mut buf = vec![0u8; 1 << 16];
+        let mut total = 0usize;
+        while total < 64 << 20 {
+            total += ar.read(&mut buf).await.unwrap();
+        }
+        ar
+    });
+    let big = vec![1u8; 1 << 20];
+    for _ in 0..64 {
+        a.write_all(&big).await.unwrap();
+    }
+    let _ar = reader.await.unwrap();
+    // Stall phase: the reader stops; count what the sender can still push.
+    let mut stalled = 0usize;
+    while let Ok(Ok(n)) = timeout(Duration::from_millis(400), a.write(&big)).await {
+        stalled += n;
+        assert!(
+            stalled <= l.max_queued_bytes() as usize + 2 * 16 * 1024,
+            "unread bytes exceed the queue cap: {stalled}"
+        );
+    }
+    assert!(stalled > 0);
+}
+
+/// Complete the upgrade by hand and return the raw TLS stream for byte-level frames.
+async fn raw_upgraded(env: &Env) -> RawTls {
+    let mut io = raw_tls(env.addr, &env.pki).await;
+    io.write_all(upgrade_request(wss::PATH, &[AUTHORITY]).as_bytes())
+        .await
+        .unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0u8; 1];
+        timeout(3 * SECOND, io.read_exact(&mut byte))
+            .await
+            .unwrap()
+            .unwrap();
+        head.push(byte[0]);
+    }
+    assert!(head.starts_with(b"HTTP/1.1 101"));
+    io
+}
+
+async fn serve_raw_session(env: &Env) -> (RawTls, WssSession) {
+    let (io, pending) = tokio::join!(raw_upgraded(env), env.listener.accept());
+    let pending = pending.unwrap();
+    let current = CurrentGeneration::new(generation(1));
+    let (adm, trigger) = admission(&pending, &env.server_limits, 8, &current);
+    std::mem::forget(trigger);
+    (io, pending.bind(adm).unwrap())
+}
+
+#[tokio::test]
+async fn unmasked_client_frames_are_a_protocol_violation() {
+    let env = Env::new(limits(|_| {}), limits(|_| {}));
+    // Control: the same Yamux ping in a masked frame (a zero key leaves it unchanged).
+    let (mut io, session) = serve_raw_session(&env).await;
+    let mut masked = vec![0x82, 0x80 | 12, 0, 0, 0, 0];
+    masked.extend_from_slice(&YAMUX_PING);
+    io.write_all(&masked).await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(500), session.closed())
+            .await
+            .is_err()
+    );
+
+    // Without the mask bit it is refused, as RFC 6455 requires of a server.
+    let (mut io, session) = serve_raw_session(&env).await;
+    let mut unmasked = vec![0x82, 12];
+    unmasked.extend_from_slice(&YAMUX_PING);
+    io.write_all(&unmasked).await.unwrap();
+    assert_eq!(
+        timeout(5 * SECOND, session.closed()).await.unwrap(),
+        CloseReason::ProtocolError
     );
 }
