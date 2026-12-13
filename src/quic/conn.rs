@@ -1,6 +1,7 @@
 //! One QUIC connection: the pending (pre-admission) phase, the bound session and its
 //! streams.
 
+use super::endpoint::map_connection_error;
 use super::{
     AbortOnDrop, AdmittedSession, CancelToken, ChannelBinding, CurrentGeneration, QuicError,
     QuicOptions, StreamBudget, StreamPermit, reason_code, reason_from_code,
@@ -327,7 +328,7 @@ impl PendingConnection {
         })
         .await
         .map_err(|_| QuicError::HandshakeTimeout)?;
-        let (send, recv) = opened.map_err(|_| QuicError::Closed)?;
+        let (send, recv) = opened.map_err(|e| map_connection_error(&e))?;
         Ok(QuicStream::new(
             send,
             recv,

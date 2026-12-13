@@ -41,7 +41,7 @@ pub(super) struct Link {
 }
 
 impl Link {
-    fn new(limits: &Limits) -> Arc<Self> {
+    pub(super) fn new(limits: &Limits) -> Arc<Self> {
         let chunk_max = usize::try_from(limits.max_stream_frame_bytes())
             .unwrap_or(usize::MAX)
             .clamp(1, super::stream::MAX_CHUNK);
@@ -77,7 +77,7 @@ impl Link {
         self.chunk_max
     }
 
-    fn set_ended(&self, reason: CloseReason) {
+    pub(super) fn set_ended(&self, reason: CloseReason) {
         self.ended.send_if_modified(|current| {
             if current.is_none() {
                 *current = Some(reason);
@@ -102,8 +102,28 @@ impl Link {
     }
 }
 
-/// Every live link of a listener, so closing the listener can close them all.
-pub(super) type Registry = Arc<Mutex<Vec<Weak<Link>>>>;
+/// The links of one listener, and whether the listener has been closed. The flag and the
+/// list share one lock so no link can be registered after the closing sweep.
+pub(super) struct Links {
+    closed: bool,
+    links: Vec<Weak<Link>>,
+}
+
+pub(super) type Registry = Arc<Mutex<Links>>;
+
+pub(super) fn new_registry() -> Registry {
+    Arc::new(Mutex::new(Links {
+        closed: false,
+        links: Vec::new(),
+    }))
+}
+
+pub(super) fn registry_closed(registry: &Registry) -> bool {
+    registry
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .closed
+}
 
 // ---------------------------------------------------------------------------------
 // Pre-bind gate
@@ -422,9 +442,14 @@ impl PendingConnection {
         } = parts;
         let link = Link::new(&limits);
         if let Some(registry) = registry {
-            let mut links = registry.lock().unwrap_or_else(PoisonError::into_inner);
-            links.retain(|weak| weak.strong_count() > 0);
-            links.push(Arc::downgrade(&link));
+            let mut guard = registry.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.closed {
+                // The listener closed while this connection was finishing its handshake.
+                link.close_local(CloseReason::Unavailable);
+            } else {
+                guard.links.retain(|weak| weak.strong_count() > 0);
+                guard.links.push(Arc::downgrade(&link));
+            }
         }
         let gate = Arc::new(Gate {
             state: Mutex::new(GateState::Pending {
@@ -560,6 +585,12 @@ impl PendingConnection {
         let Some(negotiated_streams) = admitted.negotiated.max_streams() else {
             return Err(self.reject(CloseReason::ProtocolError, WssError::Unbound));
         };
+        // Both sides apply the same negotiated cap; one that this side's queue cap cannot
+        // carry would let the peer open more streams than Yamux allows here, which ends
+        // the connection instead of refusing one stream.
+        if negotiated_streams > self.plan.streams {
+            return Err(self.reject(CloseReason::ProtocolError, WssError::StreamCap));
+        }
         if !admitted.current_generation.is_current(admitted.generation) {
             return Err(self.reject(CloseReason::Superseded, WssError::StaleGeneration));
         }
@@ -581,7 +612,7 @@ impl PendingConnection {
 
         self.bound = true;
         drop(self.slot.take());
-        let cap = negotiated_streams.min(self.plan.streams);
+        let cap = negotiated_streams;
         let session_budget = StreamBudget::new(cap);
         let (accept_tx, accept_rx) = mpsc::channel(cap.max(1) as usize + 1);
         // Admission verified: open the gate. An unclaimed control stream is dropped.
@@ -809,12 +840,11 @@ impl std::fmt::Debug for WssSession {
 
 /// Close every link of a listener with `reason` and wait, bounded, for them to finish.
 pub(super) async fn close_all(registry: &Registry, reason: CloseReason, within: Duration) {
-    let links: Vec<Arc<Link>> = registry
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .filter_map(Weak::upgrade)
-        .collect();
+    let links: Vec<Arc<Link>> = {
+        let mut guard = registry.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.closed = true;
+        guard.links.iter().filter_map(Weak::upgrade).collect()
+    };
     for link in &links {
         link.close_local(reason);
     }

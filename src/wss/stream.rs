@@ -129,11 +129,16 @@ impl WssStream {
         }
         self.local_reset = Some(reason);
         self.done = true;
+        // A frame already partly written must not be followed by the marker: the peer
+        // would read the marker's bytes as the rest of that frame's payload.
+        let partial = self.out_pos > 0 && self.out_pos < self.out.len();
         self.out.clear();
         self.out_pos = 0;
-        // Best effort: the marker only goes out if the stream has credit right now. A
-        // peer that does not see it still sees the Yamux reset, as `Cancelled`.
+        // Best effort: the marker only goes out between frames and if the stream has
+        // credit right now. A peer that does not see it still sees the Yamux reset, as
+        // `Cancelled`.
         if self.write_state == WriteState::Open
+            && !partial
             && let Some(inner) = self.inner.as_mut()
         {
             let code = reason_code(reason) as u16;
@@ -321,6 +326,9 @@ impl TokioWrite for WssStream {
         if let Some(error) = this.session_error() {
             return Poll::Ready(Err(error.into_io()));
         }
+        if let Some(reason) = this.local_reset {
+            return Poll::Ready(Err(StreamError::Reset(reason).into_io()));
+        }
         match this.drain(cx) {
             Poll::Pending => return this.pending_write(cx),
             Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
@@ -339,14 +347,16 @@ impl TokioWrite for WssStream {
     /// Half close: END, then the Yamux half close. The receiving direction stays open.
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        if this.write_state == WriteState::Closed {
-            return Poll::Ready(Ok(()));
-        }
+        // A reset or a lost session is reported before the "already closed" shortcut:
+        // a shutdown after an abort is not a clean finish.
         if let Some(error) = this.session_error() {
             return Poll::Ready(Err(error.into_io()));
         }
         if let Some(reason) = this.local_reset {
             return Poll::Ready(Err(StreamError::Reset(reason).into_io()));
+        }
+        if this.write_state == WriteState::Closed {
+            return Poll::Ready(Ok(()));
         }
         match this.drain(cx) {
             Poll::Pending => return this.pending_write(cx),
@@ -381,5 +391,206 @@ impl TokioWrite for WssStream {
 impl ReliableStream for WssStream {
     fn reset(&mut self, reason: CloseReason) {
         self.abort(reason);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The framing against a raw Yamux peer: what a hostile or broken WSS peer could put
+    //! on a stream, which a real `WssStream` on the other end would never send.
+
+    use super::*;
+    use crate::transport::Limits;
+    use futures_util::io::AsyncWriteExt as _;
+    use std::future::poll_fn;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+    use tokio::sync::oneshot;
+
+    /// A tokio duplex pipe as a futures-io transport for Yamux.
+    struct Pipe(DuplexStream);
+
+    impl AsyncRead for Pipe {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            let mut read = ReadBuf::new(buf);
+            ready!(Pin::new(&mut self.0).poll_read(cx, &mut read))?;
+            Poll::Ready(Ok(read.filled().len()))
+        }
+    }
+
+    impl AsyncWrite for Pipe {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, buf)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+        fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+
+    /// Drive one Yamux connection forever, handing out the first stream it sees or
+    /// opens.
+    async fn drive(
+        mut conn: yamux::Connection<Pipe>,
+        open: bool,
+        first: oneshot::Sender<yamux::Stream>,
+    ) {
+        let mut first = Some(first);
+        let mut want_open = open;
+        loop {
+            enum Ev {
+                Opened(yamux::Result<yamux::Stream>),
+                Inbound(Option<yamux::Result<yamux::Stream>>),
+            }
+            let event = poll_fn(|cx| {
+                if want_open && let Poll::Ready(opened) = conn.poll_new_outbound(cx) {
+                    return Poll::Ready(Ev::Opened(opened));
+                }
+                conn.poll_next_inbound(cx).map(Ev::Inbound)
+            })
+            .await;
+            match event {
+                Ev::Opened(Ok(stream)) => {
+                    want_open = false;
+                    if let Some(tx) = first.take() {
+                        let _ = tx.send(stream);
+                    }
+                }
+                Ev::Inbound(Some(Ok(stream))) => {
+                    if let Some(tx) = first.take() {
+                        let _ = tx.send(stream);
+                    }
+                }
+                Ev::Opened(Err(_)) | Ev::Inbound(None | Some(Err(_))) => return,
+            }
+        }
+    }
+
+    /// A `WssStream` whose peer is a raw Yamux stream that has already written `first`
+    /// (a stream becomes visible to its peer with its first byte).
+    async fn pair(first: &[u8]) -> (WssStream, yamux::Stream, Arc<Link>) {
+        let (a, b) = tokio::io::duplex(1 << 20);
+        let client = yamux::Connection::new(Pipe(a), yamux::Config::default(), yamux::Mode::Client);
+        let server = yamux::Connection::new(Pipe(b), yamux::Config::default(), yamux::Mode::Server);
+        let (client_tx, client_rx) = oneshot::channel();
+        let (server_tx, server_rx) = oneshot::channel();
+        tokio::spawn(drive(client, true, client_tx));
+        tokio::spawn(drive(server, false, server_tx));
+        let mut raw = client_rx.await.unwrap();
+        raw.write_all(first).await.unwrap();
+        raw.flush().await.unwrap();
+        let theirs = server_rx.await.unwrap();
+        let link = Link::new(&Limits::default());
+        let stream = WssStream::new(theirs, Arc::clone(&link), Permits::none());
+        (stream, raw, link)
+    }
+
+    fn error_of(result: io::Result<impl Sized>) -> StreamError {
+        StreamError::from_io(&result.err().expect("expected an error")).expect("a stream error")
+    }
+
+    #[tokio::test]
+    async fn a_yamux_end_without_the_end_frame_is_a_reset_not_a_clean_end() {
+        let (mut stream, mut raw, _link) = pair(&[TAG_DATA, 0, 2, b'h', b'i']).await;
+        // The peer's half closes cleanly at the Yamux level, but never sent END.
+        raw.close().await.unwrap();
+        let mut got = [0u8; 2];
+        AsyncReadExt::read_exact(&mut stream, &mut got)
+            .await
+            .unwrap();
+        assert_eq!(&got, b"hi");
+        let mut rest = Vec::new();
+        let result = AsyncReadExt::read_to_end(&mut stream, &mut rest).await;
+        assert_eq!(error_of(result), StreamError::Reset(CloseReason::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn the_end_frame_is_a_clean_end_and_a_reset_frame_carries_its_reason() {
+        let (mut stream, raw, _link) = pair(&[TAG_DATA, 0, 1, b'x', TAG_END, 0, 0]).await;
+        let mut all = Vec::new();
+        AsyncReadExt::read_to_end(&mut stream, &mut all)
+            .await
+            .unwrap();
+        assert_eq!(all, b"x");
+        drop(raw);
+        let reason = reason_code(CloseReason::RouteGone) as u8;
+        let (mut stream, _raw, _link) = pair(&[TAG_RESET, 0, reason]).await;
+        let result = AsyncReadExt::read_to_end(&mut stream, &mut Vec::new()).await;
+        assert_eq!(error_of(result), StreamError::Reset(CloseReason::RouteGone));
+    }
+
+    #[tokio::test]
+    async fn data_frames_must_carry_between_one_and_max_chunk_bytes() {
+        // The largest legal frame is accepted whole.
+        let mut frame = vec![TAG_DATA, (MAX_CHUNK >> 8) as u8, MAX_CHUNK as u8];
+        frame.extend(std::iter::repeat_n(7u8, MAX_CHUNK));
+        frame.extend_from_slice(&[TAG_END, 0, 0]);
+        let (mut stream, _raw, _link) = pair(&frame).await;
+        let mut all = Vec::new();
+        AsyncReadExt::read_to_end(&mut stream, &mut all)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), MAX_CHUNK);
+
+        // Empty and oversized lengths are protocol errors, as are the other malformed
+        // headers below.
+        let too_big = (MAX_CHUNK + 1) as u16;
+        let malformed: [[u8; 3]; 5] = [
+            [TAG_DATA, 0, 0],
+            [TAG_DATA, (too_big >> 8) as u8, too_big as u8],
+            [TAG_END, 0, 1],
+            [9, 0, 0],
+            [0, 0, 0],
+        ];
+        for header in malformed {
+            let (mut stream, _raw, _link) = pair(&header).await;
+            let result = AsyncReadExt::read_to_end(&mut stream, &mut Vec::new()).await;
+            assert_eq!(
+                error_of(result),
+                StreamError::Reset(CloseReason::ProtocolError),
+                "{header:?}"
+            );
+            // The stream is dead afterwards: later reads and writes fail too.
+            let mut byte = [0u8; 1];
+            let again = AsyncReadExt::read(&mut stream, &mut byte).await;
+            assert_eq!(
+                error_of(again),
+                StreamError::Reset(CloseReason::ProtocolError)
+            );
+            let write = AsyncWriteExt::write(&mut stream, b"x").await;
+            assert_eq!(
+                error_of(write),
+                StreamError::Reset(CloseReason::ProtocolError)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_is_delivered_or_accepted_once_the_session_has_ended() {
+        let (mut stream, _raw, link) = pair(&[TAG_DATA, 0, 3, b'a', b'b', b'c']).await;
+        // Let the bytes arrive, then end the session: buffered data is not delivered.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        link.set_ended(CloseReason::Revoked);
+        let closed = StreamError::SessionClosed(CloseReason::Revoked);
+        let mut buf = [0u8; 8];
+        assert_eq!(
+            error_of(AsyncReadExt::read(&mut stream, &mut buf).await),
+            closed
+        );
+        assert_eq!(
+            error_of(AsyncWriteExt::write(&mut stream, b"x").await),
+            closed
+        );
+        assert_eq!(error_of(AsyncWriteExt::flush(&mut stream).await), closed);
+        assert_eq!(error_of(AsyncWriteExt::shutdown(&mut stream).await), closed);
     }
 }

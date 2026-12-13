@@ -1,7 +1,9 @@
 //! The loopback listener and the client connector.
 
 use super::conn::{PendingConnection, Role, transport_config};
-use super::{AbortOnDrop, QuicError, QuicOptions, ServerTls, StreamBudget, TrustRoot};
+use super::{
+    AbortOnDrop, QuicError, QuicOptions, ServerTls, StreamBudget, TrustRoot, reason_from_code,
+};
 use crate::session::PeerLimiter;
 use crate::transport::{CloseReason, Limits};
 use quinn::ConnectionError;
@@ -13,14 +15,22 @@ use tokio::time::{Instant, timeout};
 /// Handshaken connections waiting for the caller; further ones are closed, not queued.
 const ACCEPT_BACKLOG: usize = 32;
 
-fn map_connection_error(error: &ConnectionError) -> QuicError {
+pub(super) fn map_connection_error(error: &ConnectionError) -> QuicError {
     match error {
         ConnectionError::TimedOut => QuicError::HandshakeTimeout,
+        // The peer closed on purpose: keep its reason, so a policy refusal is never
+        // mistaken for an unavailable transport.
+        ConnectionError::ApplicationClosed(close) => {
+            QuicError::PeerClosed(reason_from_code(close.error_code.into_inner()))
+        }
+        // A reset or a local close says nothing about the peer's decision.
+        ConnectionError::Reset | ConnectionError::LocallyClosed => QuicError::Closed,
         // QUIC reports TLS alerts (an untrusted or mismatched certificate) as crypto
         // transport errors, codes 0x100..=0x1ff.
         ConnectionError::TransportError(e) if (0x100..=0x1ff).contains(&u64::from(e.code)) => {
             QuicError::Tls
         }
+        // Transport-level close, version mismatch and the rest are protocol failures.
         _ => QuicError::Handshake,
     }
 }

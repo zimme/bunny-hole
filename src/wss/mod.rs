@@ -98,7 +98,8 @@ mod tls;
 pub use conn::{PendingConnection, WssSession};
 pub use endpoint::{WssConnector, WssListener};
 pub use select::{
-    FailureClass, Identity, Selection, classify_quic, classify_wss, select_after_quic,
+    FailureClass, Identity, Selection, classify_quic, classify_stream, classify_wss,
+    select_after_quic,
 };
 pub use stream::WssStream;
 pub use tls::{ServerTls, TrustRoot};
@@ -277,6 +278,10 @@ pub enum WssError {
     TransportMismatch,
     /// `Negotiated::with_ack` was not applied.
     Unbound,
+    /// The negotiated stream cap exceeds what this side's queue cap can carry
+    /// ([`effective_stream_cap`]); the peer would be allowed more streams than Yamux
+    /// accepts, which ends the whole connection.
+    StreamCap,
     /// The lease set is inconsistent.
     Leases(AdmitError),
 }
@@ -298,6 +303,7 @@ impl fmt::Display for WssError {
             Self::BindingMismatch => f.write_str("admission does not match this connection"),
             Self::TransportMismatch => f.write_str("negotiated transport is not WSS"),
             Self::Unbound => f.write_str("negotiation lacks acknowledged limits"),
+            Self::StreamCap => f.write_str("negotiated stream cap exceeds this side's capacity"),
             Self::Leases(e) => write!(f, "invalid leases: {e}"),
         }
     }

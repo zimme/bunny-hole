@@ -1,7 +1,10 @@
 //! The loopback listener and the client connector: TCP, TLS 1.3, then one WebSocket
 //! upgrade, all inside the handshake deadline.
 
-use super::conn::{EXPORTER_LABEL, PendingConnection, PendingParts, Registry, Role, close_all};
+use super::conn::{
+    EXPORTER_LABEL, PendingConnection, PendingParts, Registry, Role, close_all, new_registry,
+    registry_closed,
+};
 use super::io::{Bounded, Ctl, TlsIo, Ws};
 use super::{
     MAX_HANDSHAKE_BYTES, MAX_MESSAGE_BYTES, ManagementAuthority, PATH, Plan, SUBPROTOCOL,
@@ -10,11 +13,11 @@ use super::{
 use crate::quic::{AbortOnDrop, StreamBudget};
 use crate::transport::{CloseReason, Limits};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc};
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, timeout};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_tungstenite::tungstenite::Error as WsError;
@@ -70,6 +73,11 @@ fn check_upgrade(
     mut response: Response,
 ) -> Result<Response, ErrorResponse> {
     let uri = request.uri();
+    // Origin-form only: an absolute-form target names its own scheme and authority,
+    // which the Host check below would not see.
+    if uri.scheme().is_some() || uri.authority().is_some() {
+        return Err(refuse(StatusCode::BAD_REQUEST));
+    }
     if uri.path() != PATH || uri.query().is_some() {
         return Err(refuse(StatusCode::NOT_FOUND));
     }
@@ -140,7 +148,7 @@ impl WssListener {
             .map_err(|_| WssError::Bind)?;
         let listener = TcpListener::from_std(std_listener).map_err(|_| WssError::Bind)?;
         let addr = listener.local_addr().map_err(|_| WssError::Bind)?;
-        let registry: Registry = Arc::new(Mutex::new(Vec::new()));
+        let registry = new_registry();
         let ctx = Arc::new(ServerCtx {
             acceptor,
             authority,
@@ -169,19 +177,35 @@ impl WssListener {
 
     /// The next connection to complete TLS and the upgrade within the handshake deadline.
     pub async fn accept(&self) -> Result<PendingConnection, WssError> {
-        self.accepted
+        let pending = self
+            .accepted
             .lock()
             .await
             .recv()
             .await
-            .ok_or(WssError::Closed)
+            .ok_or(WssError::Closed)?;
+        // A connection that finished its handshake while the listener was closing must
+        // not be delivered after `close`.
+        if registry_closed(&self.registry) {
+            return Err(WssError::Closed);
+        }
+        Ok(pending)
     }
 
     /// Stop accepting, close every connection with `reason` and wait, bounded by the
     /// operation deadline, for them to finish.
     pub async fn close(&self, reason: CloseReason) -> Result<(), WssError> {
+        // Stopping the accept task drops its handshake set, which aborts every
+        // in-flight handshake; `close_all` then marks the registry closed, so none that
+        // already finished can register or be delivered.
         self.abort.abort();
         close_all(&self.registry, reason, self.limits.operation_timeout()).await;
+        // Refuse further deliveries and drop queued ones (their links are already
+        // closed). A concurrent `accept` holds the lock; it sees the flag instead.
+        if let Ok(mut rx) = self.accepted.try_lock() {
+            rx.close();
+            while rx.try_recv().is_ok() {}
+        }
         Ok(())
     }
 }
@@ -198,7 +222,10 @@ async fn accept_loop(
     slots: Arc<Semaphore>,
     ctx: Arc<ServerCtx>,
 ) {
+    // Dropped with this task: closing the listener aborts every in-flight handshake.
+    let mut handshakes: JoinSet<()> = JoinSet::new();
     loop {
+        while handshakes.try_join_next().is_some() {}
         let Ok((tcp, _)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
@@ -209,7 +236,7 @@ async fn accept_loop(
         };
         let tx = tx.clone();
         let ctx = Arc::clone(&ctx);
-        tokio::spawn(async move {
+        handshakes.spawn(async move {
             let started = Instant::now();
             let _ = tcp.set_nodelay(true);
             let Ok(Ok((ws, ctl, exporter))) =
@@ -217,6 +244,9 @@ async fn accept_loop(
             else {
                 return;
             };
+            if registry_closed(&ctx.registry) {
+                return;
+            }
             // The slot moves into the pending connection and is held until it is bound
             // or dropped, so unauthenticated connections stay capped after the upgrade.
             let pending = PendingConnection::new(PendingParts {
@@ -232,7 +262,9 @@ async fn accept_loop(
                 registry: Some(Arc::clone(&ctx.registry)),
             });
             // A full backlog or a closed listener drops it, which closes the connection.
-            let _ = tx.try_send(pending);
+            if !registry_closed(&ctx.registry) {
+                let _ = tx.try_send(pending);
+            }
         });
     }
 }

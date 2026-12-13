@@ -121,10 +121,14 @@ pub enum QuicError {
     HandshakeTimeout,
     /// The peer certificate was rejected or TLS failed.
     Tls,
-    /// The QUIC handshake failed for another reason.
+    /// The QUIC handshake failed for another reason (a protocol-level failure).
     Handshake,
-    /// The listener or endpoint is closed.
+    /// The listener or endpoint is closed, or the peer's path reset the connection.
     Closed,
+    /// The peer closed the connection deliberately, with this reason. Only
+    /// [`CloseReason::Unavailable`] means the transport is unavailable; every other reason
+    /// is the peer's decision and must not be routed around.
+    PeerClosed(CloseReason),
     /// The admission expired before it was bound.
     Expired,
     /// The admitted generation is no longer current.
@@ -152,6 +156,7 @@ impl fmt::Display for QuicError {
             Self::Tls => f.write_str("TLS handshake failed"),
             Self::Handshake => f.write_str("QUIC handshake failed"),
             Self::Closed => f.write_str("endpoint closed"),
+            Self::PeerClosed(r) => write!(f, "peer closed the connection ({r:?})"),
             Self::Expired => f.write_str("admission expired"),
             Self::StaleGeneration => f.write_str("admission generation is stale"),
             Self::BindingMismatch => f.write_str("admission does not match this connection"),

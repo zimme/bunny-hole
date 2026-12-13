@@ -21,7 +21,7 @@ fn bind_error(error: QuicError) -> HandshakeError {
     match error {
         QuicError::HandshakeTimeout | QuicError::Expired => HandshakeError::Timeout,
         QuicError::StaleGeneration => HandshakeError::Superseded,
-        QuicError::Cancelled(reason) => reason_error(reason),
+        QuicError::Cancelled(reason) | QuicError::PeerClosed(reason) => reason_error(reason),
         QuicError::Closed => HandshakeError::Lost,
         QuicError::BindingMismatch
         | QuicError::TransportMismatch

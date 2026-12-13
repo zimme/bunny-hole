@@ -9,6 +9,8 @@
 
 use super::WssError;
 use crate::quic::QuicError;
+use crate::stream::StreamError;
+use crate::transport::CloseReason;
 
 /// What a failed connection attempt established about the failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,10 +61,15 @@ pub fn select_after_quic(quic: Result<(), FailureClass>, identity: Identity) -> 
 /// Classify a QUIC failure. Exhaustive, so a new variant must be classified here.
 pub fn classify_quic(error: &QuicError) -> FailureClass {
     match error {
-        QuicError::Bind
-        | QuicError::HandshakeTimeout
-        | QuicError::Handshake
-        | QuicError::Closed => FailureClass::TransportUnavailable,
+        // Nothing answered, the socket could not be used, or the path reset the
+        // connection: the only outcomes that say the transport is unavailable.
+        QuicError::Bind | QuicError::HandshakeTimeout | QuicError::Closed => {
+            FailureClass::TransportUnavailable
+        }
+        // The peer answered and decided: its reason is the classification.
+        QuicError::PeerClosed(reason) => classify_reason(*reason),
+        // A QUIC-level failure from a peer that did answer.
+        QuicError::Handshake => FailureClass::Protocol,
         QuicError::Tls => FailureClass::Certificate,
         QuicError::Expired | QuicError::BindingMismatch => FailureClass::Authentication,
         QuicError::StaleGeneration | QuicError::Leases(_) => FailureClass::Policy,
@@ -70,6 +77,34 @@ pub fn classify_quic(error: &QuicError) -> FailureClass {
         | QuicError::TransportMismatch
         | QuicError::Unbound
         | QuicError::DatagramsUnsupported => FailureClass::Protocol,
+    }
+}
+
+/// What a peer's close reason says. Only `Unavailable` means the transport is unavailable;
+/// every other reason is a decision of the peer, never to be routed around.
+fn classify_reason(reason: CloseReason) -> FailureClass {
+    match reason {
+        CloseReason::Unavailable => FailureClass::TransportUnavailable,
+        CloseReason::Revoked | CloseReason::Superseded | CloseReason::RouteGone => {
+            FailureClass::Policy
+        }
+        CloseReason::Normal
+        | CloseReason::Cancelled
+        | CloseReason::Timeout
+        | CloseReason::LimitExceeded
+        | CloseReason::ProtocolError
+        | CloseReason::Internal => FailureClass::Protocol,
+    }
+}
+
+/// Classify a stream failure (for example on the control stream) by the same rule as
+/// [`classify_quic`]: only a peer that reports `Unavailable` (or a deadline) is an
+/// unavailable transport.
+pub fn classify_stream(error: &StreamError) -> FailureClass {
+    match error {
+        StreamError::Reset(reason) | StreamError::SessionClosed(reason) => classify_reason(*reason),
+        StreamError::Timeout => FailureClass::TransportUnavailable,
+        StreamError::LimitExceeded => FailureClass::Protocol,
     }
 }
 
@@ -87,6 +122,7 @@ pub fn classify_wss(error: &WssError) -> FailureClass {
         WssError::Config(_)
         | WssError::ControlTaken
         | WssError::TransportMismatch
-        | WssError::Unbound => FailureClass::Protocol,
+        | WssError::Unbound
+        | WssError::StreamCap => FailureClass::Protocol,
     }
 }
