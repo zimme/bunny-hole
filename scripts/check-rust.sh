@@ -294,10 +294,119 @@ sed 's/PRAGMA synchronous = FULL;"/PRAGMA locking_mode = EXCLUSIVE; PRAGMA synch
 require_failed_test waiting_opener_does_not_block_the_current_writer_from_committing --test enrollment
 cp src/store/mod.rs "$work/src/store/mod.rs"
 
+# A04 grant and route approval witnesses. Start from pristine sources.
+rm -rf "$work/src"
+cp -R src "$work/"
+
+# The transactional status check: a revoked enrollment, grant or request never
+# authorizes a later session issuance or provisioning callback.
+sed "s/\"r.status = 'approved' AND g.status = 'active' AND e.status = 'active'\"/\"1\"/" \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test revocation_wins_against_delayed_confirmation_session_issuance_and_provisioning --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# An owner command authorizes only its own action (role confusion).
+sed 's/if command.action() != action {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test owner_actions_cannot_stand_in_for_each_other --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# A passkey revoked after verification no longer authorizes a mutation.
+sed 's/if !command.signer_is_active(tx).map_err(owner_error)? {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test a_passkey_revoked_after_verification_cannot_change_policy --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# A confirmation binds the exact request digest (target substitution).
+sed 's/if command.subject() != subject {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test a_confirmation_binds_exactly_one_request --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# The expected revision must be current (compare-and-set).
+sed 's/if command.expected_revision() != revision {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test stale_revisions_are_rejected_for_every_owner_mutation --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Overlapping grants are refused by the store and, independently, by the schema.
+sed 's/if active.iter().any(|g| g.spec.scope.overlaps(&spec.scope)) {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test overlapping_grants_are_rejected_across_enrollments --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+sed "s/SELECT RAISE(ABORT, 'overlapping grant');/SELECT 1;/" \
+  src/store/v3.sql > "$work/src/store/v3.sql"
+require_failed_test overlapping_grants_are_rejected_across_enrollments --test grants
+cp src/store/v3.sql "$work/src/store/v3.sql"
+
+# Grants per enrollment are bounded.
+sed 's/if held >= MAX_GRANTS as usize {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test grants_per_enrollment_are_bounded --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Management names, the apex and infrastructure ports are never granted.
+sed 's/if reserved.covers(&self.scope) {/if false {/' \
+  src/policy/mod.rs > "$work/src/policy/mod.rs"
+require_failed_test grant_terms_are_bounded_exact_and_never_cover_reserved_bindings --test grants
+cp src/policy/mod.rs "$work/src/policy/mod.rs"
+
+# A private-network destination needs request consent and a permitting grant.
+sed 's/(AddressClass::Private, false) => return Err(PolicyError::PrivateNetworkConsent),/(AddressClass::Private, false) => {}/' \
+  src/policy/mod.rs > "$work/src/policy/mod.rs"
+require_failed_test private_network_destinations_need_consent_and_a_permitting_grant --test grants
+cp src/policy/mod.rs "$work/src/policy/mod.rs"
+
+sed 's/if spec.private_network \&\& !grant.spec.private_network {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test private_network_destinations_need_consent_and_a_permitting_grant --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Open requests per grant are bounded by its quota.
+sed 's/if open >= grant.spec.quota {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test quotas_bound_open_requests_under_contention --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# A replayed operation with changed contents is a conflict, never a substitution.
+sed 's/if raw.intent != \*intent.as_bytes() {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test replayed_operations_are_idempotent_and_reject_changed_targets --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Only the enrollment's own key may request or release its routes.
+sed 's/if e.device != \*device {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test a_device_cannot_act_on_another_enrollment --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# An authorization ends exclusively at its expiry, even before a write sweeps it.
+sed 's/if now >= view.expires_at || now >= from_sql(grant_expires)? {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test expiry_is_exclusive_and_time_cannot_revive_anything --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# Schema: route request terminal states, grant cascade and revocation work queue.
+sed "s/SELECT RAISE(ABORT, 'route request state is terminal');/SELECT 1;/" \
+  src/store/v3.sql > "$work/src/store/v3.sql"
+require_failed_test schema_enforces_terminal_states_and_immutable_terms --test grants
+cp src/store/v3.sql "$work/src/store/v3.sql"
+
+sed "s/WHERE grant_id = NEW.id AND status IN ('awaiting', 'approved');/WHERE 0;/" \
+  src/store/v3.sql > "$work/src/store/v3.sql"
+require_failed_test revoking_a_grant_ends_only_its_own_requests --test grants
+cp src/store/v3.sql "$work/src/store/v3.sql"
+
+sed "s/SELECT 'disconnect', NEW.id, NULL, NEW.revision WHERE OLD.status = 'active';/SELECT 'disconnect', NEW.id, NULL, NEW.revision WHERE 0;/" \
+  src/store/v3.sql > "$work/src/store/v3.sql"
+require_failed_test revocation_wins_against_delayed_confirmation_session_issuance_and_provisioning --test grants
+cp src/store/v3.sql "$work/src/store/v3.sql"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 43 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 43), ran $rejected" >&2
+[ "$rejected" -ge 61 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 61), ran $rejected" >&2
   exit 1
 }
 
