@@ -3,7 +3,8 @@
 //! rejected explicitly.
 //!
 //! ```text
-//! host:       AwaitHello --Hello--> AwaitAuthenticate --Authenticate--> Admitted
+//! host:       AwaitHello --Hello--> AwaitAuthenticate --Authenticate--> AwaitConfirm
+//!               --Ping--> Admitted
 //! connector:  AwaitChallenge --Challenge--> AwaitAck --HelloAck--> AwaitAdmission
 //!               --Admission--> Admitted
 //! ```
@@ -79,14 +80,17 @@ pub enum Step<P> {
 pub enum HostPhase {
     AwaitHello,
     AwaitAuthenticate,
+    /// Admission sent; waiting for the connector's confirming `Ping`.
+    AwaitConfirm,
     Admitted,
     Failed,
 }
 
 impl HostPhase {
-    pub const ALL: [HostPhase; 4] = [
+    pub const ALL: [HostPhase; 5] = [
         HostPhase::AwaitHello,
         HostPhase::AwaitAuthenticate,
+        HostPhase::AwaitConfirm,
         HostPhase::Admitted,
         HostPhase::Failed,
     ];
@@ -96,8 +100,9 @@ impl HostPhase {
         use Kind as K;
         match (self, kind) {
             (AwaitHello, K::Hello) => Step::Next(AwaitAuthenticate),
-            (AwaitAuthenticate, K::Authenticate) => Step::Next(Admitted),
-            (AwaitHello | AwaitAuthenticate, K::Close) => Step::PeerClosed,
+            (AwaitAuthenticate, K::Authenticate) => Step::Next(AwaitConfirm),
+            (AwaitConfirm, K::Ping) => Step::Next(Admitted),
+            (AwaitHello | AwaitAuthenticate | AwaitConfirm, K::Close) => Step::PeerClosed,
             (
                 AwaitHello,
                 K::HelloAck
@@ -122,6 +127,19 @@ impl HostPhase {
                 | K::AssociationOpen
                 | K::AssociationClose
                 | K::Challenge
+                | K::Admission,
+            ) => Step::Reject,
+            (
+                AwaitConfirm,
+                K::Hello
+                | K::HelloAck
+                | K::Pong
+                | K::StreamOpen
+                | K::StreamClose
+                | K::AssociationOpen
+                | K::AssociationClose
+                | K::Challenge
+                | K::Authenticate
                 | K::Admission,
             ) => Step::Reject,
             (

@@ -9,7 +9,7 @@ use crate::stream::ReliableSession;
 use crate::transport::{CloseReason, Generation, SessionId};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -19,32 +19,69 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type Slots = Mutex<HashMap<EnrollmentId, Slot>>;
+type Slots = Mutex<State>;
 
-/// One enrollment's live generation and, while one exists, its session.
+#[derive(Default)]
+struct State {
+    /// Set by [`SessionOwner::shutdown`]; no session is issued or activated after it.
+    closed: bool,
+    slots: HashMap<EnrollmentId, Slot>,
+}
+
+/// One enrollment's live generation, its session and the issued sessions that have
+/// not bound yet.
 struct Slot {
     current: CurrentGeneration,
     active: Option<Active>,
+    /// Issued but unbound. They do not disturb `active` until one activates, so a
+    /// handshake that fails after issuance leaves the live session in place.
+    pending: HashMap<Generation, Active>,
+}
+
+impl Slot {
+    fn is_idle(&self) -> bool {
+        self.active.is_none() && self.pending.is_empty()
+    }
+
+    /// Cancel the active and every pending session with `reason`.
+    fn cancel_all(self, reason: CloseReason, released: &mut Vec<oneshot::Receiver<()>>) {
+        for entry in self.active.into_iter().chain(self.pending.into_values()) {
+            entry.trigger.cancel(reason);
+            released.push(entry.released);
+        }
+    }
 }
 
 struct Active {
-    generation: Generation,
     trigger: CancelTrigger,
     /// Resolves (with an error) once the session's handle is dropped.
     released: oneshot::Receiver<()>,
+    generation: Generation,
+}
+
+/// Why [`SessionOwner::issue`] issued nothing.
+#[derive(Debug)]
+pub(crate) enum IssueError {
+    Policy(PolicyError),
+    /// The owner was shut down.
+    Closed,
 }
 
 /// One active connector per enrollment, ordered by durable generations.
 ///
-/// Issuance runs the store transaction and installs the session while holding the
-/// store lock, and revocation work is read under the same lock, so a revocation is
-/// either seen by the issuance transaction or finds the issued session to cancel. The
-/// in-memory map starts empty: after a restart every enrollment is offline.
+/// Issuance runs the store transaction and registers the session as pending while
+/// holding the store lock, and revocation work is read under the same lock, so a
+/// revocation is either seen by the issuance transaction or finds the pending session
+/// to cancel. A pending session replaces the live one only when its transport binds
+/// ([`SessionHandle::activate`]); a handshake that fails or stalls after issuance
+/// leaves the live session untouched. The in-memory map starts empty: after a restart
+/// every enrollment is offline. After [`SessionOwner::shutdown`] nothing is issued or
+/// activated.
 pub struct SessionOwner {
     store: Arc<Mutex<Store>>,
     slots: Arc<Slots>,
     cleanup_timeout: Duration,
-    blocked: AtomicU64,
+    blocked: Arc<AtomicU64>,
     clock: Box<dyn Clock + Send + Sync>,
 }
 
@@ -67,106 +104,105 @@ impl SessionOwner {
     ) -> Self {
         Self {
             store,
-            slots: Arc::new(Mutex::new(HashMap::new())),
+            slots: Arc::new(Mutex::new(State::default())),
             cleanup_timeout,
-            blocked: AtomicU64::new(0),
+            blocked: Arc::new(AtomicU64::new(0)),
             clock,
         }
     }
 
-    /// Install a new session for an authenticated `device`. Runs the final
-    /// active-device check and takes the next generation in one transaction, makes it
-    /// the enrollment's current generation (the previous session's watcher closes it
-    /// with `Superseded`), cancels the previous session and waits, bounded, for its
-    /// owner to release it.
-    pub(crate) async fn issue(
+    /// Issue a pending session for an authenticated `device`: runs the final
+    /// active-device check and takes the next generation in one transaction, and
+    /// registers the session without touching the live one. Refused once the owner is
+    /// shut down, checked under the same locks.
+    pub(crate) fn issue(
         &self,
         enrollment: EnrollmentId,
         device: PublicKey,
         session: SessionId,
-    ) -> Result<Issued, PolicyError> {
-        let (issued, previous) = {
-            let mut store = lock(&self.store);
-            let issue = store.issue_session(&enrollment, &device, self.clock.now())?;
-            let (trigger, token) = cancel_pair();
-            let (release_tx, released) = oneshot::channel();
-            let mut slots = lock(&self.slots);
-            let slot = slots.entry(enrollment).or_insert_with(|| Slot {
-                current: CurrentGeneration::new(issue.generation),
-                active: None,
-            });
-            slot.current.advance(issue.generation);
-            let previous = slot.active.replace(Active {
-                generation: issue.generation,
+    ) -> Result<Issued, IssueError> {
+        let mut store = lock(&self.store);
+        let mut state = lock(&self.slots);
+        if state.closed {
+            return Err(IssueError::Closed);
+        }
+        let issue = store
+            .issue_session(&enrollment, &device, self.clock.now())
+            .map_err(IssueError::Policy)?;
+        let (trigger, token) = cancel_pair();
+        let (release_tx, released) = oneshot::channel();
+        let slot = state.slots.entry(enrollment).or_insert_with(|| Slot {
+            current: CurrentGeneration::new(issue.generation),
+            active: None,
+            pending: HashMap::new(),
+        });
+        slot.pending.insert(
+            issue.generation,
+            Active {
                 trigger,
                 released,
-            });
-            let handle = SessionHandle {
-                enrollment,
-                device,
-                session,
                 generation: issue.generation,
-                token: token.clone(),
-                current: slot.current.clone(),
-                _release: Release {
-                    slots: Arc::downgrade(&self.slots),
-                    enrollment,
-                    generation: issue.generation,
-                    _released: release_tx,
-                },
-            };
-            let issued = Issued {
-                issue,
-                current: slot.current.clone(),
-                token,
-                handle,
-            };
-            (issued, previous)
+            },
+        );
+        let handle = SessionHandle {
+            enrollment,
+            device,
+            session,
+            generation: issue.generation,
+            token: token.clone(),
+            current: slot.current.clone(),
+            activated: AtomicBool::new(false),
+            cleanup_timeout: self.cleanup_timeout,
+            blocked: Arc::clone(&self.blocked),
+            _release: Release {
+                slots: Arc::downgrade(&self.slots),
+                enrollment,
+                generation: issue.generation,
+                _released: release_tx,
+            },
         };
-        if let Some(previous) = previous {
-            previous.trigger.cancel(CloseReason::Superseded);
-            self.await_release(previous.released, Instant::now() + self.cleanup_timeout)
-                .await;
-        }
-        Ok(issued)
+        Ok(Issued {
+            issue,
+            current: slot.current.clone(),
+            token,
+            handle,
+        })
     }
 
-    async fn await_release(&self, released: oneshot::Receiver<()>, deadline: Instant) {
-        if timeout_at(deadline, released).await.is_err() {
-            self.blocked.fetch_add(1, Ordering::AcqRel);
-        }
+    /// Wait, until `deadline`, for a released session. Returns whether it timed out.
+    async fn await_release(&self, released: oneshot::Receiver<()>, deadline: Instant) -> bool {
+        await_release(&self.blocked, released, deadline).await
     }
 
-    /// Drain `WorkKind::Disconnect` work: cancel each revoked enrollment's session with
-    /// `Revoked`, wait (bounded) for its release, retire its generation so nothing
-    /// issued for it can bind, then acknowledge the work. Cleanup work is left for A06.
-    /// Returns the number of acknowledged items.
+    /// Drain `WorkKind::Disconnect` work: cancel each revoked enrollment's live and
+    /// pending sessions with `Revoked`, wait (bounded) for their release, retire its
+    /// generation so nothing issued for it can bind, then acknowledge the work. Cleanup
+    /// work is left for A06. Returns the number of acknowledged items.
     pub async fn process_disconnects(&self) -> Result<usize, PolicyError> {
         let mut ended = Vec::new();
+        let mut released = Vec::new();
         let mut done = Vec::new();
         {
             let store = lock(&self.store);
             let work = store.policy_work()?;
-            let mut slots = lock(&self.slots);
+            let mut state = lock(&self.slots);
             for item in work {
                 if item.kind != WorkKind::Disconnect {
                     continue;
                 }
-                if let Some(slot) = slots.remove(&item.enrollment) {
-                    if let Some(active) = &slot.active {
-                        active.trigger.cancel(CloseReason::Revoked);
-                    }
-                    ended.push(slot);
+                if let Some(slot) = state.slots.remove(&item.enrollment) {
+                    ended.push(slot.current.clone());
+                    slot.cancel_all(CloseReason::Revoked, &mut released);
                 }
                 done.push(item.seq);
             }
         }
         let deadline = Instant::now() + self.cleanup_timeout;
-        for slot in ended {
-            if let Some(active) = slot.active {
-                self.await_release(active.released, deadline).await;
-            }
-            slot.current.retire();
+        for released in released {
+            self.await_release(released, deadline).await;
+        }
+        for current in ended {
+            current.retire();
         }
         let mut store = lock(&self.store);
         for seq in &done {
@@ -175,38 +211,52 @@ impl SessionOwner {
         Ok(done.len())
     }
 
-    /// Cancel every session with `reason` and wait, sharing one bounded deadline, for
-    /// their release. Returns how many were still held when it passed.
+    /// Stop issuing and activating, cancel every live and pending session with
+    /// `reason` and wait, sharing one bounded deadline, for their release. Returns how
+    /// many of this call's sessions were still held when it passed.
     pub async fn shutdown(&self, reason: CloseReason) -> u64 {
-        let ended: Vec<Slot> = lock(&self.slots).drain().map(|(_, slot)| slot).collect();
-        let before = self.blocked_cleanups();
+        let mut released = Vec::new();
+        {
+            let mut state = lock(&self.slots);
+            state.closed = true;
+            for (_, slot) in state.slots.drain() {
+                slot.cancel_all(reason, &mut released);
+            }
+        }
         let deadline = Instant::now() + self.cleanup_timeout;
-        for slot in &ended {
-            if let Some(active) = &slot.active {
-                active.trigger.cancel(reason);
+        let mut blocked = 0;
+        for released in released {
+            if self.await_release(released, deadline).await {
+                blocked += 1;
             }
         }
-        for slot in ended {
-            if let Some(active) = slot.active {
-                self.await_release(active.released, deadline).await;
-            }
-        }
-        self.blocked_cleanups() - before
+        blocked
     }
 
     /// The enrollment's live generation, if a session is installed.
     pub fn active_generation(&self, enrollment: &EnrollmentId) -> Option<Generation> {
         lock(&self.slots)
+            .slots
             .get(enrollment)
             .and_then(|slot| slot.active.as_ref().map(|a| a.generation))
     }
 
-    /// Installed sessions.
+    /// Installed (bound) sessions.
     pub fn active_sessions(&self) -> usize {
         lock(&self.slots)
+            .slots
             .values()
             .filter(|slot| slot.active.is_some())
             .count()
+    }
+
+    /// Issued sessions that have not bound yet.
+    pub fn pending_sessions(&self) -> usize {
+        lock(&self.slots)
+            .slots
+            .values()
+            .map(|slot| slot.pending.len())
+            .sum()
     }
 
     /// Replaced, revoked or shut down sessions whose owner did not release them within
@@ -214,6 +264,18 @@ impl SessionOwner {
     pub fn blocked_cleanups(&self) -> u64 {
         self.blocked.load(Ordering::Acquire)
     }
+}
+
+async fn await_release(
+    blocked: &AtomicU64,
+    released: oneshot::Receiver<()>,
+    deadline: Instant,
+) -> bool {
+    let timed_out = timeout_at(deadline, released).await.is_err();
+    if timed_out {
+        blocked.fetch_add(1, Ordering::AcqRel);
+    }
+    timed_out
 }
 
 impl fmt::Debug for SessionOwner {
@@ -225,9 +287,10 @@ impl fmt::Debug for SessionOwner {
     }
 }
 
-/// Removes its session from the owner when dropped, but only while that session is
-/// still the enrollment's installed one: a late release of a replaced session never
-/// removes its successor.
+/// Removes its session from the owner when dropped: from the pending set if it never
+/// activated (the live session stays), or as the live session only while it is still
+/// the installed one, so a late release of a replaced session never removes its
+/// successor.
 struct Release {
     slots: Weak<Slots>,
     enrollment: EnrollmentId,
@@ -241,15 +304,37 @@ impl Drop for Release {
         let Some(slots) = self.slots.upgrade() else {
             return;
         };
-        let mut slots = lock(&slots);
-        let installed = slots.get(&self.enrollment).is_some_and(|slot| {
-            slot.active
-                .as_ref()
-                .is_some_and(|active| active.generation == self.generation)
-        });
-        if installed {
-            slots.remove(&self.enrollment);
+        let mut state = lock(&slots);
+        let Some(slot) = state.slots.get_mut(&self.enrollment) else {
+            return;
+        };
+        let removed = slot.pending.remove(&self.generation);
+        let installed = slot
+            .active
+            .as_ref()
+            .is_some_and(|active| active.generation == self.generation);
+        let removed_active = installed.then(|| slot.active.take());
+        if slot.is_idle() {
+            state.slots.remove(&self.enrollment);
         }
+        drop(state);
+        drop((removed, removed_active));
+    }
+}
+
+/// The session a successful [`SessionHandle::activate`] replaced, already cancelled
+/// with `Superseded`. [`Predecessor::settle`] waits, bounded, for its release.
+#[must_use]
+pub(crate) struct Predecessor {
+    released: oneshot::Receiver<()>,
+    deadline: Instant,
+    blocked: Arc<AtomicU64>,
+}
+
+impl Predecessor {
+    /// Returns whether the predecessor was still held when the cleanup bound passed.
+    pub(crate) async fn settle(self) -> bool {
+        await_release(&self.blocked, self.released, self.deadline).await
     }
 }
 
@@ -262,10 +347,77 @@ pub struct SessionHandle {
     generation: Generation,
     token: CancelToken,
     current: CurrentGeneration,
+    activated: AtomicBool,
+    cleanup_timeout: Duration,
+    blocked: Arc<AtomicU64>,
     _release: Release,
 }
 
 impl SessionHandle {
+    /// Make this issued session the enrollment's live one. The transport calls it as
+    /// the last step of its own bind, after every other check passed and before the
+    /// session carries data: it advances the current generation (the previous
+    /// session's watcher closes it with `Superseded`), cancels the previous session
+    /// and returns it to [`Predecessor::settle`]. Older pending sessions are cancelled.
+    ///
+    /// Refused with the session's cancel reason (or `Superseded`, or `Unavailable`
+    /// after shutdown) when it was revoked, shut down or replaced by a newer
+    /// activation meanwhile. Activating twice is refused.
+    pub(crate) fn activate(&self) -> Result<Option<Predecessor>, CloseReason> {
+        let refused = || self.token.reason().unwrap_or(CloseReason::Superseded);
+        let Some(slots) = self._release.slots.upgrade() else {
+            return Err(refused());
+        };
+        let mut state = lock(&slots);
+        if state.closed {
+            return Err(self.token.reason().unwrap_or(CloseReason::Unavailable));
+        }
+        if let Some(reason) = self.token.reason() {
+            return Err(reason);
+        }
+        let Some(slot) = state.slots.get_mut(&self.enrollment) else {
+            return Err(refused());
+        };
+        let Some(entry) = slot.pending.remove(&self.generation) else {
+            return Err(refused());
+        };
+        if slot
+            .active
+            .as_ref()
+            .is_some_and(|active| active.generation > self.generation)
+        {
+            entry.trigger.cancel(CloseReason::Superseded);
+            return Err(CloseReason::Superseded);
+        }
+        slot.current.advance(self.generation);
+        if !slot.current.is_current(self.generation) {
+            entry.trigger.cancel(CloseReason::Superseded);
+            return Err(CloseReason::Superseded);
+        }
+        let previous = slot.active.replace(entry);
+        let older: Vec<Generation> = slot
+            .pending
+            .keys()
+            .copied()
+            .filter(|g| *g < self.generation)
+            .collect();
+        for generation in older {
+            if let Some(stale) = slot.pending.remove(&generation) {
+                stale.trigger.cancel(CloseReason::Superseded);
+            }
+        }
+        self.activated.store(true, Ordering::Release);
+        drop(state);
+        Ok(previous.map(|previous| {
+            previous.trigger.cancel(CloseReason::Superseded);
+            Predecessor {
+                released: previous.released,
+                deadline: Instant::now() + self.cleanup_timeout,
+                blocked: Arc::clone(&self.blocked),
+            }
+        }))
+    }
+
     pub fn enrollment(&self) -> &EnrollmentId {
         &self.enrollment
     }
@@ -283,9 +435,12 @@ impl SessionHandle {
         self.generation
     }
 
-    /// Still the enrollment's generation and not cancelled. Check before every effect.
+    /// Activated, still the enrollment's generation and not cancelled. Check before
+    /// every effect.
     pub fn is_current(&self) -> bool {
-        !self.token.is_cancelled() && self.current.is_current(self.generation)
+        self.activated.load(Ordering::Acquire)
+            && !self.token.is_cancelled()
+            && self.current.is_current(self.generation)
     }
 
     /// This session's cancellation, for its child tasks.

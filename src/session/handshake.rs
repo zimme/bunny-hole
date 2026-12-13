@@ -1,7 +1,7 @@
 //! Both ends of the A05 handshake over a transport-neutral control stream.
 
 use super::machine::{ConnectorPhase, HostPhase, Kind, Step};
-use super::owner::SessionOwner;
+use super::owner::{IssueError, SessionOwner};
 use super::{
     AdmissionTerms, ChannelBinder, DeviceSigner, HandshakeConfig, HandshakeError, SessionHandle,
     Transcript, admission_message, device_proof_message, millis,
@@ -177,7 +177,11 @@ async fn send_close<S: AsyncWrite + Unpin + ?Sized>(
     .await;
 }
 
-fn issuance_error(error: PolicyError) -> HandshakeError {
+fn issuance_error(error: IssueError) -> HandshakeError {
+    let error = match error {
+        IssueError::Closed => return HandshakeError::ShuttingDown,
+        IssueError::Policy(error) => error,
+    };
     match error {
         PolicyError::NotFound => HandshakeError::NotEnrolled,
         PolicyError::NotActive => HandshakeError::PendingApproval,
@@ -388,11 +392,11 @@ impl HostAuthenticator {
             .with_ack(limits, streams, datagram_bytes)
             .map_err(|_| HandshakeError::Protocol)?;
 
-        // Final active-device check, generation and installation.
+        // Final active-device check and generation. The session stays pending, and the
+        // live one untouched, until the transport binds it (`SessionHandle::activate`).
         let issued = self
             .owner
             .issue(enrollment, device, session)
-            .await
             .map_err(issuance_error)?;
         if let Some(reason) = issued.token.reason() {
             return Err(reason_error(reason));
@@ -436,6 +440,24 @@ impl HostAuthenticator {
             Stage::AfterChallenge,
         )
         .await?;
+
+        // Phase 4: the connector confirms it verified this admission with a `Ping`
+        // carrying the admitted generation. Only a confirmed session may replace the
+        // live one, so a connector that authenticates and then goes away (or never
+        // receives the admission) leaves the live session in place.
+        let confirm = receive(
+            &mut phase,
+            step,
+            control,
+            limits,
+            Instant::now() + phase_timeout,
+            Stage::AfterChallenge,
+        )
+        .await?;
+        match confirm {
+            Message::Ping { nonce } if nonce == issued.issue.generation.get() => {}
+            _ => return Err(HandshakeError::Protocol),
+        }
         Ok(HostAdmission {
             admitted: AdmittedSession {
                 session,
@@ -665,6 +687,17 @@ impl<K: DeviceSigner> ConnectorAuthenticator<K> {
         if !signed_by_host {
             return Err(HandshakeError::AuthenticationFailed);
         }
+        // Confirm the verified admission; the host installs the session only then.
+        send(
+            control,
+            &Message::Ping {
+                nonce: generation.get(),
+            },
+            limits,
+            Instant::now() + phase_timeout,
+            Stage::AfterChallenge,
+        )
+        .await?;
         let (cancel, token) = cancel_pair();
         Ok(ConnectorAdmission {
             admitted: AdmittedSession {

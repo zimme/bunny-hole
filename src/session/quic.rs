@@ -1,6 +1,6 @@
 //! The A05 handshake over a pending R02 QUIC connection.
 
-use super::handshake::{ConnectorAuthenticator, HostAuthenticator, reason_error};
+use super::handshake::{ConnectorAuthenticator, HostAdmission, HostAuthenticator, reason_error};
 use super::{ChannelBinder, DeviceSigner, HandshakeError, SessionHandle};
 use crate::quic::{
     CancelTrigger, ChannelBinding, PendingConnection, QuicError, QuicSession, QuicStream,
@@ -59,8 +59,30 @@ pub async fn accept_quic(
             return Err(error);
         }
     };
-    let session = pending.bind(admission.admitted).map_err(bind_error)?;
-    Ok((session, control, admission.handle))
+    let (session, handle) = bind_quic(pending, admission).await?;
+    Ok((session, control, handle))
+}
+
+/// Host side, after [`HostAuthenticator::accept`]: bind the admission on its connection
+/// and only then make it the enrollment's live session, replacing (and waiting, bounded,
+/// for) the previous one. A handshake that fails or is abandoned before this point
+/// leaves the live session in place; its pending handle is released unbound.
+pub async fn bind_quic(
+    pending: PendingConnection,
+    admission: HostAdmission,
+) -> Result<(QuicSession, SessionHandle), HandshakeError> {
+    let HostAdmission { admitted, handle } = admission;
+    let mut predecessor = None;
+    let session = pending
+        .bind_committed(admitted, || {
+            predecessor = handle.activate()?;
+            Ok(())
+        })
+        .map_err(bind_error)?;
+    if let Some(predecessor) = predecessor {
+        predecessor.settle().await;
+    }
+    Ok((session, handle))
 }
 
 /// Connector side: open the control stream, prove the device key, verify the host

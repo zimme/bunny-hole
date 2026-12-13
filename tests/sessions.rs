@@ -23,7 +23,8 @@ use bunny_hole::session::machine::{ConnectorPhase, HostPhase, Kind, Step};
 use bunny_hole::session::{
     AdmissionTerms, ConnectorAuthenticator, DeviceSigner, HandshakeConfig, HandshakeError,
     HostAuthenticator, PeerLimiter, ReconnectPolicy, SessionHandle, SessionOwner, Transcript,
-    accept_quic, admission_message, connect_quic, device_proof_message, serve_until_closed,
+    accept_quic, admission_message, bind_quic, connect_quic, device_proof_message,
+    serve_until_closed,
 };
 use bunny_hole::store::{EnrollmentView, PENDING_LIFETIME, Store, open_host_state};
 use bunny_hole::stream::{ReliableSession, StreamError};
@@ -443,6 +444,16 @@ async fn read_msg(s: &mut QuicStream, limits: &Limits) -> Option<Message> {
 
 /// The reason a client connection was closed with, observed through its control stream.
 async fn closed_reason(s: &mut QuicStream, limits: &Limits) -> Option<CloseReason> {
+    closed_reason_confirming(s, limits, false).await
+}
+
+/// Like [`closed_reason`], but answers a received `Admission` with the connector's
+/// confirming `Ping` when `confirm` is set.
+async fn closed_reason_confirming(
+    s: &mut QuicStream,
+    limits: &Limits,
+    confirm: bool,
+) -> Option<CloseReason> {
     loop {
         let mut head = [0u8; HEADER_LEN];
         match timeout(2 * SECOND, s.read_exact(&mut head)).await.ok()? {
@@ -451,8 +462,17 @@ async fn closed_reason(s: &mut QuicStream, limits: &Limits) -> Option<CloseReaso
                 let mut frame = head.to_vec();
                 frame.resize(HEADER_LEN + len, 0);
                 s.read_exact(&mut frame[HEADER_LEN..]).await.ok()?;
-                if let Ok((Message::Close { reason }, _)) = decode_frame(&frame, limits) {
-                    return Some(reason);
+                match decode_frame(&frame, limits) {
+                    Ok((Message::Close { reason }, _)) => return Some(reason),
+                    Ok((Message::Admission { generation, .. }, _)) if confirm => {
+                        let ping = Message::Ping {
+                            nonce: generation.get(),
+                        };
+                        s.write_all(&encode_frame(&ping, limits).unwrap())
+                            .await
+                            .ok()?;
+                    }
+                    _ => {}
                 }
             }
             Err(e) => {
@@ -544,7 +564,9 @@ async fn unknown_foreign_pending_and_revoked_enrollments_are_refused_with_typed_
     assert!(c.permits_retry() && !c.permits_fallback());
 
     // Once the approval window has passed the outcome is terminal, not "pending".
-    w.clock.0.store(NOW + PENDING_LIFETIME - 1, Ordering::Release);
+    w.clock
+        .0
+        .store(NOW + PENDING_LIFETIME - 1, Ordering::Release);
     let (h, _) = refused(&w, &w.auth(&pending)).await;
     assert_eq!(h, HandshakeError::PendingApproval);
     w.clock.0.store(NOW + PENDING_LIFETIME, Ordering::Release);
@@ -697,6 +719,16 @@ async fn manual_client(
     answer: impl FnOnce(&QuicStreamContext) -> Message,
     delay: Duration,
 ) -> (Message, Option<CloseReason>, bool) {
+    manual_client_with(w, answer, delay, true).await
+}
+
+/// `confirm`: answer an admission with the confirming `Ping`, as a real connector does.
+async fn manual_client_with(
+    w: &World,
+    answer: impl FnOnce(&QuicStreamContext) -> Message,
+    delay: Duration,
+    confirm: bool,
+) -> (Message, Option<CloseReason>, bool) {
     let accept = async {
         let pending = w.listener.accept().await.unwrap();
         accept_quic(&w.host, pending).await
@@ -733,11 +765,11 @@ async fn manual_client(
         let _ = control
             .write_all(&encode_frame(&answer(&ctx), &w.limits).unwrap())
             .await;
-        let reason = closed_reason(&mut control, &w.limits).await;
+        let reason = closed_reason_confirming(&mut control, &w.limits, confirm).await;
         (challenge, reason, pending)
     };
     let (host, (challenge, reason, _pending)) = tokio::join!(accept, client);
-    if let Err(e) = &host {
+    if let (true, Err(e)) = (confirm, &host) {
         assert_eq!(Some(e.close_reason()), reason);
     }
     (challenge, reason, host.is_ok())
@@ -1196,34 +1228,129 @@ async fn out_of_order_completion_and_late_release_never_displace_the_newer_sessi
         (hp, ha, cp, ca, hc, cc)
     }
     let (old_pending, old, old_client_pending, old_client, _a, _b) = admit(&w, &auth).await;
-    let started = Instant::now();
-    // The older handle is still held: issuing the newer one waits only the bound.
     let (new_pending, new, new_client_pending, new_client, _c, _d) = admit(&w, &auth).await;
-    assert!(started.elapsed() < 2 * SECOND);
-    assert_eq!(w.sessions.blocked_cleanups(), 1);
+    // Issuance only registers pending sessions: nothing is live or displaced yet.
     assert!(new.handle.generation() > old.handle.generation());
-    assert!(!old.handle.is_current());
-    // The newer binds; the older, finishing later, cannot.
-    let new_session = new_pending.bind(new.admitted).unwrap();
+    assert_eq!(w.sessions.pending_sessions(), 2);
+    assert_eq!(w.sessions.active_sessions(), 0);
+    assert!(!old.handle.is_current() && !new.handle.is_current());
+    let (old_handle_generation, new_generation) =
+        (old.handle.generation(), new.handle.generation());
+    // The newer binds first and goes live; the older, finishing later, cannot.
+    let (new_session, new_handle) = bind_quic(new_pending, new).await.unwrap();
     let new_client = new_client_pending.bind(new_client.admitted).unwrap();
+    assert_eq!(w.sessions.pending_sessions(), 0);
+    let old_client = old_client_pending.bind(old_client.admitted).ok();
     assert_eq!(
-        old_pending.bind(old.admitted).err(),
-        Some(QuicError::StaleGeneration)
+        bind_quic(old_pending, old).await.err(),
+        Some(HandshakeError::Superseded)
     );
-    drop(old_client_pending.bind(old_client.admitted));
-    // The older handle's late release does not remove the newer session.
-    drop(old.handle);
+    drop(old_client);
+    assert!(old_handle_generation < new_generation);
     assert_eq!(
         w.sessions.active_generation(&device.enrollment),
-        Some(new.handle.generation())
+        Some(new_generation)
     );
-    assert!(new.handle.is_current());
+    assert!(new_handle.is_current());
+    assert_eq!(w.sessions.blocked_cleanups(), 0);
     assert!(carries_data(&new_session, &new_client).await);
     assert!(
         timeout(Duration::from_millis(200), new_session.closed())
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_newer_handshake_that_never_binds_leaves_the_live_session_in_place() {
+    let mut w = World::new("pending-supersede");
+    let device = w.active_device(1);
+    let auth = w.auth(&device);
+    let live = w.live(&device).await;
+    async fn authenticated(
+        w: &World,
+        auth: &ConnectorAuthenticator<SigningKey>,
+    ) -> (
+        bunny_hole::quic::PendingConnection,
+        bunny_hole::session::HostAdmission,
+        bunny_hole::quic::PendingConnection,
+        QuicStream,
+        QuicStream,
+    ) {
+        let accept = async {
+            let pending = w.listener.accept().await.unwrap();
+            let mut control = pending.control().await.unwrap();
+            let a = w.host.accept(&pending, &mut control).await.unwrap();
+            (pending, a, control)
+        };
+        let client = async {
+            let pending = w.connector.connect(w.addr, "localhost").await.unwrap();
+            let mut control = pending.control().await.unwrap();
+            auth.connect(&pending, &mut control).await.unwrap();
+            (pending, control)
+        };
+        let ((hp, ha, hc), (cp, cc)) = tokio::join!(accept, client);
+        (hp, ha, cp, hc, cc)
+    }
+    async fn still_live(w: &World, device: &Device, live: &Live, case: u8) {
+        let closed = timeout(Duration::from_millis(200), live.client.closed()).await;
+        assert!(closed.is_err(), "case {case}: {closed:?}");
+        assert!(!live.served.is_finished());
+        assert_eq!(
+            w.sessions.active_generation(&device.enrollment),
+            Some(live.generation)
+        );
+    }
+
+    // 1. Authenticated and issued, then abandoned before the host binds: the pending
+    //    handle drops unbound and the live session is untouched.
+    let (pending, admission, _client, _hc, _cc) = authenticated(&w, &auth).await;
+    assert!(admission.handle.generation() > live.generation);
+    assert_eq!(w.sessions.pending_sessions(), 1);
+    drop((pending, admission));
+    assert_eq!(w.sessions.pending_sessions(), 0);
+    still_live(&w, &device, &live, 1).await;
+
+    // 2. The connector goes away after authenticating; the host bind fails and the
+    //    live session is untouched.
+    let (pending, admission, client, mut hc, _cc) = authenticated(&w, &auth).await;
+    client.refuse(CloseReason::Normal);
+    // Wait until the host has seen the close.
+    let mut buf = [0u8; 1];
+    let _ = timeout(SECOND, hc.read(&mut buf)).await.unwrap();
+    assert_eq!(
+        bind_quic(pending, admission).await.err(),
+        Some(HandshakeError::Lost)
+    );
+    still_live(&w, &device, &live, 2).await;
+    assert_eq!(w.sessions.pending_sessions(), 0);
+
+    // 3. The reviewer probe: a client that authenticates and aborts never displaces it.
+    let dev = device.clone();
+    let host_key = w.host_key();
+    let (_, _, admitted) = manual_client_with(
+        &w,
+        move |ctx| authenticate_for(host_key, &dev, ctx),
+        Duration::ZERO,
+        false,
+    )
+    .await;
+    assert!(!admitted, "an unconfirmed admission is not installed");
+    still_live(&w, &device, &live, 3).await;
+
+    // 4. Only a newer session that binds replaces it, promptly and with `Superseded`.
+    let (pending, admission, client, _hc, _cc) = authenticated(&w, &auth).await;
+    let (_session, handle) = bind_quic(pending, admission).await.unwrap();
+    drop(client);
+    assert_eq!(
+        timeout(SECOND, live.client.closed()).await.unwrap(),
+        CloseReason::Superseded
+    );
+    assert_eq!(
+        w.sessions.active_generation(&device.enrollment),
+        Some(handle.generation())
+    );
+    assert!(handle.is_current());
 }
 
 #[tokio::test]
@@ -1401,7 +1528,11 @@ async fn issuance_rechecks_the_enrollment_inside_its_transaction() {
         Err(PolicyError::NotActive)
     );
     assert_eq!(
-        store.issue_session(&pending.enrollment, &pending.public(), NOW + PENDING_LIFETIME),
+        store.issue_session(
+            &pending.enrollment,
+            &pending.public(),
+            NOW + PENDING_LIFETIME
+        ),
         Err(PolicyError::Expired)
     );
     assert_eq!(
@@ -1502,7 +1633,14 @@ async fn shutdown_cancels_every_session_and_bounds_a_blocked_one() {
     let (_session, _control, held) = host.unwrap();
     let (blocked_client, _cc, _cancel) = client.unwrap();
     let started = Instant::now();
-    assert_eq!(w.sessions.shutdown(CloseReason::Normal).await, 1);
+    // Each call counts only its own timeouts: a concurrent second call that finds
+    // nothing left reports zero while the first waits out the blocked session.
+    let (first, second) = tokio::join!(
+        w.sessions.shutdown(CloseReason::Normal),
+        w.sessions.shutdown(CloseReason::Normal)
+    );
+    assert_eq!((first, second), (1, 0));
+    assert_eq!(w.sessions.blocked_cleanups(), 1);
     assert!(started.elapsed() < 2 * SECOND);
     assert_eq!(
         timeout(SECOND, live.client.closed()).await.unwrap(),
@@ -1514,6 +1652,110 @@ async fn shutdown_cancels_every_session_and_bounds_a_blocked_one() {
     );
     assert!(!held.is_current());
     assert_eq!(w.sessions.active_sessions(), 0);
+}
+
+#[tokio::test]
+async fn shutdown_fences_issuance_and_activation() {
+    let mut w = World::new("shutdown-fence");
+    let a = w.active_device(1);
+    let auth = w.auth(&a);
+    // Issued before shutdown, bound after it: refused, nothing installed.
+    let accept = async {
+        let pending = w.listener.accept().await.unwrap();
+        let mut control = pending.control().await.unwrap();
+        let admission = w.host.accept(&pending, &mut control).await.unwrap();
+        (pending, admission, control)
+    };
+    let client = async {
+        let pending = w.connector.connect(w.addr, "localhost").await.unwrap();
+        let mut control = pending.control().await.unwrap();
+        auth.connect(&pending, &mut control).await.unwrap();
+        (pending, control)
+    };
+    let ((pending, admission, _hc), _client) = tokio::join!(accept, client);
+    assert_eq!(w.sessions.pending_sessions(), 1);
+    // The pending handle is still held here, so its release times out.
+    assert_eq!(w.sessions.shutdown(CloseReason::Normal).await, 1);
+    assert_eq!(
+        bind_quic(pending, admission).await.err(),
+        Some(HandshakeError::Refused(CloseReason::Normal))
+    );
+    assert_eq!(w.sessions.active_sessions(), 0);
+
+    // A handshake after shutdown is refused with a typed, retryable reason.
+    let (h, c) = refused(&w, &auth).await;
+    assert_eq!(h, HandshakeError::ShuttingDown);
+    assert_eq!(h.close_reason(), CloseReason::Unavailable);
+    // The connector sees the Close frame or, if the connection close wins, a loss:
+    // either way it may retry later and never falls back.
+    assert!(
+        matches!(
+            c,
+            HandshakeError::Refused(CloseReason::Unavailable) | HandshakeError::Lost
+        ),
+        "{c:?}"
+    );
+    assert!(h.permits_retry() && c.permits_retry() && !c.permits_fallback());
+    assert_eq!(
+        w.sessions.active_sessions() + w.sessions.pending_sessions(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn shutdown_racing_in_flight_handshakes_leaves_nothing_installed() {
+    let mut w = World::new("shutdown-race");
+    let devices: Vec<Device> = (1..=6).map(|seed| w.active_device(seed)).collect();
+    let auths: Vec<_> = devices.iter().map(|d| w.auth(d)).collect();
+    let w = &w;
+    let handshakes = futures_join_all(auths.iter().map(|auth| async move {
+        let (host, client) = w.handshake(auth).await;
+        (host.ok(), client.ok())
+    }));
+    let shutdown = async {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        w.sessions.shutdown(CloseReason::Normal).await
+    };
+    let (results, _) = tokio::join!(handshakes, shutdown);
+    // Whatever was admitted before the fence was cancelled; nothing got in after it.
+    for (host, _client) in &results {
+        if let Some((session, _, handle)) = host {
+            assert!(!handle.is_current());
+            assert_eq!(
+                timeout(SECOND, session.closed()).await.unwrap(),
+                CloseReason::Normal
+            );
+        }
+    }
+    assert_eq!(w.sessions.active_sessions(), 0);
+    assert_eq!(w.sessions.pending_sessions(), 0);
+    drop(results);
+}
+
+/// Run futures concurrently on one task (no extra dependency).
+async fn futures_join_all<F: std::future::Future>(
+    futures: impl Iterator<Item = F>,
+) -> Vec<F::Output> {
+    let mut handles: Vec<std::pin::Pin<Box<F>>> = futures.map(Box::pin).collect();
+    let mut out: Vec<Option<F::Output>> = (0..handles.len()).map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut done = true;
+        for (i, f) in handles.iter_mut().enumerate() {
+            if out[i].is_none() {
+                match f.as_mut().poll(cx) {
+                    std::task::Poll::Ready(v) => out[i] = Some(v),
+                    std::task::Poll::Pending => done = false,
+                }
+            }
+        }
+        if done {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+    out.into_iter().map(Option::unwrap).collect()
 }
 
 // ---------------------------------------------------------------------------------
@@ -1592,8 +1834,11 @@ fn phase_machines_accept_only_the_transcript_order() {
         for kind in Kind::ALL {
             let expected = match (phase, kind) {
                 (H::AwaitHello, Kind::Hello) => Step::Next(H::AwaitAuthenticate),
-                (H::AwaitAuthenticate, Kind::Authenticate) => Step::Next(H::Admitted),
-                (H::AwaitHello | H::AwaitAuthenticate, Kind::Close) => Step::PeerClosed,
+                (H::AwaitAuthenticate, Kind::Authenticate) => Step::Next(H::AwaitConfirm),
+                (H::AwaitConfirm, Kind::Ping) => Step::Next(H::Admitted),
+                (H::AwaitHello | H::AwaitAuthenticate | H::AwaitConfirm, Kind::Close) => {
+                    Step::PeerClosed
+                }
                 _ => Step::Reject,
             };
             assert_eq!(phase.step(kind), expected, "{phase:?} {kind:?}");

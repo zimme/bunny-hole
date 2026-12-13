@@ -352,7 +352,19 @@ impl PendingConnection {
 
     /// Verify `admitted` against this connection and make it a session. Any failure
     /// closes the connection; the admission is consumed either way.
-    pub fn bind(mut self, admitted: AdmittedSession) -> Result<QuicSession, QuicError> {
+    pub fn bind(self, admitted: AdmittedSession) -> Result<QuicSession, QuicError> {
+        self.bind_committed(admitted, || Ok(()))
+    }
+
+    /// [`Self::bind`] with an owner commit: `commit` runs after every other admission
+    /// check passed and before the generation check and the session opening, so A05
+    /// replaces the live session only for one that will bind. A refusal closes the
+    /// connection with its reason (`Superseded` reports `StaleGeneration`).
+    pub fn bind_committed(
+        mut self,
+        admitted: AdmittedSession,
+        commit: impl FnOnce() -> Result<(), CloseReason>,
+    ) -> Result<QuicSession, QuicError> {
         if tokio::time::Instant::now() >= self.deadline {
             return Err(self.reject(CloseReason::Timeout, QuicError::HandshakeTimeout));
         }
@@ -367,9 +379,6 @@ impl PendingConnection {
         };
         if admitted.negotiated.udp_available() && !self.options.datagrams {
             return Err(self.reject(CloseReason::ProtocolError, QuicError::DatagramsUnsupported));
-        }
-        if !admitted.current_generation.is_current(admitted.generation) {
-            return Err(self.reject(CloseReason::Superseded, QuicError::StaleGeneration));
         }
         if let Some(reason) = admitted.cancel.reason() {
             return Err(self.reject(reason, QuicError::Cancelled(reason)));
@@ -391,6 +400,22 @@ impl PendingConnection {
             Ok(context) => context,
             Err(e) => return Err(self.reject(CloseReason::ProtocolError, QuicError::Leases(e))),
         };
+        if self.link.conn.close_reason().is_some() {
+            return Err(self.reject(CloseReason::Unavailable, QuicError::Closed));
+        }
+        if let Err(reason) = commit() {
+            let error = match reason {
+                CloseReason::Superseded => QuicError::StaleGeneration,
+                reason => QuicError::Cancelled(reason),
+            };
+            return Err(self.reject(reason, error));
+        }
+        if !admitted.current_generation.is_current(admitted.generation) {
+            return Err(self.reject(CloseReason::Superseded, QuicError::StaleGeneration));
+        }
+        if let Some(reason) = admitted.cancel.reason() {
+            return Err(self.reject(reason, QuicError::Cancelled(reason)));
+        }
 
         self.bound = true;
         drop(self.slot.take());

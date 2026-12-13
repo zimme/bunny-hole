@@ -1241,11 +1241,7 @@ fn put(buf: &mut Vec<u8>, t: u8, value: &[u8]) -> Result<(), FrameError> {
 }
 
 fn put_capabilities(buf: &mut Vec<u8>, c: &Capabilities) -> Result<(), FrameError> {
-    put(
-        buf,
-        tag::TRANSPORT,
-        &[c.transport().code()],
-    )?;
+    put(buf, tag::TRANSPORT, &[c.transport().code()])?;
     put(buf, tag::DATAGRAMS, &[u8::from(c.datagrams())])
 }
 

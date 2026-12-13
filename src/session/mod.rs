@@ -7,8 +7,8 @@
 //! The handshake runs on the single pre-admission control stream of a pending
 //! connection (R02 QUIC today, R03 WSS later) through the transport-neutral
 //! [`ChannelBinder`] and [`crate::stream::ReliableStream`] traits. Its frames are the R01
-//! kinds `Hello`, `Challenge`, `Authenticate`, `HelloAck`, `Admission` and `Close`, in
-//! exactly this order (see [`machine`]):
+//! kinds `Hello`, `Challenge`, `Authenticate`, `HelloAck`, `Admission`, `Ping` and
+//! `Close`, in exactly this order (see [`machine`]):
 //!
 //! 1. Connector → host `Hello`: the transport it actually connected with and whether it
 //!    offers datagrams. The transport must equal the connection's own.
@@ -34,6 +34,10 @@
 //!    substituted. The admission is consumed by value into the transport's `bind`, so it
 //!    is single use; it is never accepted for route administration, which takes the
 //!    authenticated device key through the A04 store methods instead.
+//! 6. Connector → host `Ping` whose nonce is the admitted generation: the connector
+//!    verified the admission. The host binds and installs the session only after it, so
+//!    a connector that authenticates and then disappears never displaces the live
+//!    session. The host consumes this `Ping` as part of the handshake (no `Pong`).
 //!
 //! Any failure ends the connection with a typed [`CloseReason`]: `ProtocolError`
 //! (malformed or out-of-order frame, transport or capability mismatch), `Timeout`
@@ -49,12 +53,16 @@
 //! # Ownership
 //!
 //! [`SessionOwner`] is the single owner of live sessions: one active connector per
-//! enrollment, ordered by a durable, strictly increasing generation. A newer
-//! authenticated session supersedes the older one, which is cancelled and closed with
+//! enrollment, ordered by a durable, strictly increasing generation. Issuance only
+//! registers a pending session; it replaces the live one when its transport binds
+//! ([`bind_quic`]), so a newer handshake that authenticates but never binds leaves the
+//! live session in place. On activation the older session is cancelled and closed with
 //! `Superseded` promptly (its `CurrentGeneration` moves on), and its cleanup is awaited
 //! up to a bound. Revocation work (`WorkKind::Disconnect`) cancels the enrollment's
-//! session with `Revoked` and retires its generation. Runtime workers receive a
-//! [`SessionHandle`] with per-session cancellation, never a global token.
+//! live and pending sessions with `Revoked` and retires its generation.
+//! [`SessionOwner::shutdown`] fences issuance and activation before cancelling, so no
+//! session is installed after it. Runtime workers receive a [`SessionHandle`] with
+//! per-session cancellation, never a global token.
 
 pub mod machine;
 
@@ -68,7 +76,7 @@ mod store;
 pub use handshake::{ConnectorAdmission, ConnectorAuthenticator, HostAdmission, HostAuthenticator};
 pub use owner::{SessionHandle, SessionOwner, serve_until_closed};
 pub use peers::{PeerLimiter, PeerPermit};
-pub use quic::{accept_quic, connect_quic};
+pub use quic::{accept_quic, bind_quic, connect_quic};
 pub use reconnect::{MAX_RECONNECT_DELAY, ReconnectPolicy};
 pub use store::SessionIssue;
 
@@ -194,6 +202,8 @@ pub enum HandshakeError {
     Unreachable,
     /// The connection was lost after the challenge.
     Lost,
+    /// The host's session owner is shut down and issues no session.
+    ShuttingDown,
     /// Entropy, channel binding or store failure.
     Internal,
 }
@@ -212,6 +222,7 @@ impl HandshakeError {
             Self::Superseded => CloseReason::Superseded,
             Self::Refused(reason) => *reason,
             Self::Unreachable | Self::Lost => CloseReason::Unavailable,
+            Self::ShuttingDown => CloseReason::Unavailable,
             Self::Internal => CloseReason::Internal,
         }
     }
@@ -227,7 +238,11 @@ impl HandshakeError {
     /// fighting its replacement.
     pub fn permits_retry(&self) -> bool {
         match self {
-            Self::Timeout | Self::Unreachable | Self::Lost | Self::Internal => true,
+            Self::Timeout
+            | Self::Unreachable
+            | Self::Lost
+            | Self::ShuttingDown
+            | Self::Internal => true,
             Self::PendingApproval => true,
             Self::Protocol
             | Self::AuthenticationFailed
@@ -273,6 +288,7 @@ impl fmt::Display for HandshakeError {
             Self::Refused(reason) => write!(f, "refused by peer ({reason:?})"),
             Self::Unreachable => f.write_str("connection lost before the challenge"),
             Self::Lost => f.write_str("connection lost during the handshake"),
+            Self::ShuttingDown => f.write_str("host is shutting down"),
             Self::Internal => f.write_str("internal handshake failure"),
         }
     }
