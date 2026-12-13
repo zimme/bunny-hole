@@ -490,6 +490,32 @@ fn regenerate_descriptor_fixtures() {
     }
 }
 
+/// The descriptor, the R01 `Hello` and the A05 transcript share one transport type
+/// and one byte code: QUIC is 1 and WSS is 2.
+#[test]
+fn descriptor_endpoints_use_the_shared_transport_code() {
+    let shared: bunny_hole::transport::Transport = Transport::Quic;
+    assert_eq!(shared.code(), 1);
+    assert_eq!(Transport::Wss.code(), 2);
+    for t in [Transport::Quic, Transport::Wss] {
+        assert_eq!(Transport::from_code(t.code()), Some(t));
+    }
+    assert_eq!(Transport::from_code(0), None);
+    assert_eq!(Transport::from_code(3), None);
+    let (_, bytes) = fixture_descriptor(7, ORIGIN);
+    for (endpoint, authority) in [
+        (Transport::Wss, &b"bunny-hole.example.com"[..]),
+        (Transport::Quic, &b"quic.example.com:8443"[..]),
+    ] {
+        let at = bytes
+            .windows(authority.len())
+            .rposition(|w| w == authority)
+            .unwrap();
+        // code, u16 length, authority
+        assert_eq!(bytes[at - 3], endpoint.code());
+    }
+}
+
 #[test]
 fn committed_descriptor_fixtures_match_the_signer() {
     let (_, valid) = fixture_descriptor(7, ORIGIN);

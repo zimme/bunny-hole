@@ -295,13 +295,6 @@ impl fmt::Debug for Transcript {
     }
 }
 
-fn transport_code(transport: Transport) -> u8 {
-    match transport {
-        Transport::Quic => 1,
-        Transport::Wss => 2,
-    }
-}
-
 fn transcript_bytes(tag: &[u8], t: &Transcript) -> Vec<u8> {
     let mut m = Vec::with_capacity(256);
     push_bytes(&mut m, tag);
@@ -312,7 +305,7 @@ fn transcript_bytes(tag: &[u8], t: &Transcript) -> Vec<u8> {
     m.extend_from_slice(&t.nonce);
     m.extend_from_slice(t.binding.as_bytes());
     m.push(WIRE_VERSION);
-    m.push(transport_code(t.transport));
+    m.push(t.transport.code());
     m.push(u8::from(t.offer_datagrams));
     m.extend_from_slice(&t.connector_max_streams.to_be_bytes());
     m.extend_from_slice(&t.connector_max_datagram_bytes.to_be_bytes());

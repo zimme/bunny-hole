@@ -13,7 +13,7 @@
 //! payload    = str("bunny-hole/descriptor/v1") u16(protocol_version)
 //!              str(management_origin) host_key[32]
 //!              u8(endpoint_count) endpoint*
-//! endpoint   = u8(transport: 1 = WSS, 2 = QUIC) str(authority)
+//! endpoint   = u8(transport: 1 = QUIC, 2 = WSS) str(authority)
 //! signature  = Ed25519(host_key, payload)
 //! ```
 //!
@@ -39,11 +39,9 @@ pub const CONTENT_TYPE: &str = "application/vnd.bunny-hole.descriptor";
 const TAG: &[u8] = b"bunny-hole/descriptor/v1";
 const WELL_KNOWN: &str = "/.well-known/bunny-hole";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Transport {
-    Wss,
-    Quic,
-}
+/// The shared [`crate::transport::Transport`]; its [`Transport::code`] is the
+/// endpoint byte.
+pub use crate::transport::Transport;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorEndpoint {
@@ -111,10 +109,7 @@ impl Descriptor {
         out.extend_from_slice(self.host_key.as_bytes());
         out.push(self.endpoints.len() as u8);
         for endpoint in &self.endpoints {
-            out.push(match endpoint.transport {
-                Transport::Wss => 1,
-                Transport::Quic => 2,
-            });
+            out.push(endpoint.transport.code());
             push_bytes(&mut out, endpoint.authority.as_bytes());
         }
         out
@@ -177,11 +172,8 @@ fn decode(payload: &[u8]) -> Result<Descriptor, DescriptorError> {
     let count = r.take(1)?[0] as usize;
     let mut endpoints = Vec::with_capacity(count.min(MAX_ENDPOINTS));
     for _ in 0..count {
-        let transport = match r.take(1)?[0] {
-            1 => Transport::Wss,
-            2 => Transport::Quic,
-            _ => return Err(DescriptorError::InvalidEndpoint),
-        };
+        let transport =
+            Transport::from_code(r.take(1)?[0]).ok_or(DescriptorError::InvalidEndpoint)?;
         endpoints.push(ConnectorEndpoint {
             transport,
             authority: r.text()?.to_owned(),

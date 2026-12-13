@@ -200,6 +200,25 @@ pub enum Transport {
     Wss,
 }
 
+impl Transport {
+    /// The one byte encoding every signed or framed structure uses: the R01 `Hello`
+    /// capability, the A05 session transcript and the C02 discovery descriptor.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Quic => 1,
+            Self::Wss => 2,
+        }
+    }
+
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::Quic),
+            2 => Some(Self::Wss),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CapabilityError {
     /// WSS cannot carry datagrams.
@@ -980,11 +999,8 @@ impl<'a> Fields<'a> {
     }
 
     fn capabilities(&self) -> Result<Capabilities, FrameError> {
-        let transport = match self.u8(tag::TRANSPORT)? {
-            1 => Transport::Quic,
-            2 => Transport::Wss,
-            _ => return Err(FrameError::InvalidValue(tag::TRANSPORT)),
-        };
+        let transport = Transport::from_code(self.u8(tag::TRANSPORT)?)
+            .ok_or(FrameError::InvalidValue(tag::TRANSPORT))?;
         let datagrams = match self.u8(tag::DATAGRAMS)? {
             0 => false,
             1 => true,
@@ -1224,10 +1240,7 @@ fn put_capabilities(buf: &mut Vec<u8>, c: &Capabilities) -> Result<(), FrameErro
     put(
         buf,
         tag::TRANSPORT,
-        &[match c.transport() {
-            Transport::Quic => 1,
-            Transport::Wss => 2,
-        }],
+        &[c.transport().code()],
     )?;
     put(buf, tag::DATAGRAMS, &[u8::from(c.datagrams())])
 }
