@@ -33,8 +33,8 @@ pub use proof::{
     webauthn_challenge,
 };
 pub use service::{
-    AUDIT_RETENTION, AuditRecord, Bootstrap, CHALLENGE_LIFETIME, CredentialView, MAX_AUDIT_RECORDS,
-    MAX_UNBOUND_CHALLENGES, NewSession, OwnerAuthority, SessionCheck,
+    AUDIT_RETENTION, AuditRecord, Bootstrap, CHALLENGE_LIFETIME, CredentialView,
+    MAX_AUDIT_FAILURES, MAX_UNBOUND_CHALLENGES, NewSession, OwnerAuthority, SessionCheck,
 };
 pub use session::{
     CsrfToken, ReadSession, SESSION_ABSOLUTE, SESSION_COOKIE, SESSION_IDLE, SESSION_ROTATE,
@@ -77,7 +77,8 @@ impl VerifiedOwner {
 /// revision the owner saw. The consumer (A04) must, inside its mutation transaction,
 /// look up the object, recompute its canonical digest, require equality with
 /// [`subject`](Self::subject), require [`expected_revision`](Self::expected_revision)
-/// to be current, and then consume the command by value. Not `Clone`, not
+/// to be current, require the [`signer`](Self::signer) passkey (when one signed) to
+/// still be active, and then consume the command by value. Not `Clone`, not
 /// serializable, constructible only here.
 #[derive(Debug)]
 pub struct VerifiedOwnerCommand {
@@ -85,6 +86,18 @@ pub struct VerifiedOwnerCommand {
     subject: ObjectDigest,
     action: OwnerAction,
     expected_revision: u64,
+    signer: CommandSigner,
+    /// The owner session the passkey proof was made in, if any.
+    session: Option<[u8; 16]>,
+}
+
+/// Which owner proof authorized a [`VerifiedOwnerCommand`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandSigner {
+    /// The offline owner key bound at bootstrap.
+    OwnerKey,
+    /// The passkey with this credential digest (as in `CredentialView::digest`).
+    Passkey(ObjectDigest),
 }
 
 impl VerifiedOwnerCommand {
@@ -92,13 +105,29 @@ impl VerifiedOwnerCommand {
         subject: ObjectDigest,
         action: OwnerAction,
         expected_revision: u64,
+        signer: CommandSigner,
+        session: Option<[u8; 16]>,
     ) -> Self {
         Self {
             owner: VerifiedOwner::after_owner_verification(),
             subject,
             action,
             expected_revision,
+            signer,
+            session,
         }
+    }
+
+    /// The proof that authorized this command. For a passkey, the consumer must
+    /// recheck inside its own transaction that the credential is still active (see
+    /// `OwnerAuthority::signer_is_active`): a passkey revoked after verification must
+    /// not authorize a later mutation.
+    pub fn signer(&self) -> CommandSigner {
+        self.signer
+    }
+
+    pub(in crate::owner) fn session(&self) -> Option<[u8; 16]> {
+        self.session
     }
 
     pub fn subject(&self) -> &ObjectDigest {
@@ -151,6 +180,9 @@ pub enum OwnerError {
     Malformed,
     /// The command's expected revision or object digest is no longer current.
     StaleRevision,
+    /// The per-purpose pool of pending unauthenticated challenges is full. Nothing
+    /// was evicted; retry after a pending challenge expires or is used.
+    Busy,
     NoSession,
     Csrf,
     EntropyUnavailable,
@@ -182,6 +214,7 @@ impl OwnerError {
             Self::UnsupportedAlgorithm => "unsupported-algorithm",
             Self::Malformed => "malformed",
             Self::StaleRevision => "stale-revision",
+            Self::Busy => "busy",
             Self::NoSession => "no-session",
             Self::Csrf => "csrf",
             Self::EntropyUnavailable => "entropy-unavailable",

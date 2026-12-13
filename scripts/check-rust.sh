@@ -220,10 +220,76 @@ sed 's/DELETE FROM owner_sessions WHERE credential = NEW.id;/SELECT 1;/' \
 require_failed_test revoked_credential_cannot_sign_in_and_its_sessions_end --test owner
 cp src/store/v2.sql "$work/src/store/v2.sql"
 
+# A03 review witnesses. Failure events are capped on their own: pruning never removes
+# success or state-change history.
+sed "s/WHERE event LIKE 'failed:%' AND seq <= (/WHERE seq <= (/" \
+  src/owner/service.rs > "$work/src/owner/service.rs"
+require_failed_test audit_failures_cannot_erase_success_history --test owner
+cp src/owner/service.rs "$work/src/owner/service.rs"
+
+# Unknown or expired ceremonies are counted in memory, never written to the audit log.
+sed 's/self.unknown_ceremonies.fetch_add(1, Ordering::Relaxed);/audit(conn, now, "failed:unknown-ceremony", None, None, None, None)?;/' \
+  src/owner/service.rs > "$work/src/owner/service.rs"
+require_failed_test audit_failures_cannot_erase_success_history --test owner
+cp src/owner/service.rs "$work/src/owner/service.rs"
+
+# A full unbound challenge pool refuses new challenges instead of evicting.
+sed 's/if pending >= MAX_UNBOUND_CHALLENGES {/if false {/' \
+  src/owner/service.rs > "$work/src/owner/service.rs"
+require_failed_test challenges_expire_and_unbound_ones_are_bounded --test owner
+cp src/owner/service.rs "$work/src/owner/service.rs"
+
+# Each purpose has its own pool: a sign-in flood cannot block recovery.
+sed 's/WHERE session IS NULL AND purpose = ?1/WHERE session IS NULL AND ?1 = ?1/' \
+  src/owner/service.rs > "$work/src/owner/service.rs"
+require_failed_test challenges_expire_and_unbound_ones_are_bounded --test owner
+cp src/owner/service.rs "$work/src/owner/service.rs"
+
+# A registration ceremony is finished only in the session that opened it.
+sed 's/if challenge.session != session.map(|s| \*s.id()) {/if false {/' \
+  src/owner/service.rs > "$work/src/owner/service.rs"
+require_failed_test registration_ceremony_is_bound_to_the_commands_session --test owner
+cp src/owner/service.rs "$work/src/owner/service.rs"
+
+# Only a RemovePasskey command removes a passkey.
+sed 's/if command.action() != OwnerAction::RemovePasskey {/if false {/' \
+  src/owner/service.rs > "$work/src/owner/service.rs"
+require_failed_test stale_revisions_are_rejected --test owner
+cp src/owner/service.rs "$work/src/owner/service.rs"
+
+# authenticatorData must end after its attested data and extensions.
+sed 's/if !rest.is_empty() {/if false {/' \
+  src/owner/webauthn.rs > "$work/src/owner/webauthn.rs"
+require_failed_test authenticator_data_with_trailing_bytes_is_rejected --test owner
+cp src/owner/webauthn.rs "$work/src/owner/webauthn.rs"
+
+# An ES256 COSE key must name the P-256 curve.
+sed 's/(Some(2), Some(COSE_ES256), Some(1))/(Some(2), Some(COSE_ES256), Some(_))/' \
+  src/owner/webauthn.rs > "$work/src/owner/webauthn.rs"
+require_failed_test cose_key_curve_must_match_the_algorithm --test owner
+cp src/owner/webauthn.rs "$work/src/owner/webauthn.rs"
+
+# clientDataJSON may continue only with further members and must end with its brace.
+sed 's/if !(rest == "}" ||/if false \&\& (rest == "}" ||/' \
+  src/owner/webauthn.rs > "$work/src/owner/webauthn.rs"
+require_failed_test client_data_json_must_end_after_its_members --test owner
+cp src/owner/webauthn.rs "$work/src/owner/webauthn.rs"
+
+# Schema triggers: counters never decrease and revocation is terminal.
+sed "s/SELECT RAISE(ABORT, 'signature counter must not decrease');/SELECT 1;/" \
+  src/store/v2.sql > "$work/src/store/v2.sql"
+require_failed_test schema_keeps_counters_monotonic_and_revocation_terminal --test owner
+cp src/store/v2.sql "$work/src/store/v2.sql"
+
+sed "s/SELECT RAISE(ABORT, 'credential revocation is terminal');/SELECT 1;/" \
+  src/store/v2.sql > "$work/src/store/v2.sql"
+require_failed_test schema_keeps_counters_monotonic_and_revocation_terminal --test owner
+cp src/store/v2.sql "$work/src/store/v2.sql"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 31 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 31), ran $rejected" >&2
+[ "$rejected" -ge 42 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 42), ran $rejected" >&2
   exit 1
 }
 

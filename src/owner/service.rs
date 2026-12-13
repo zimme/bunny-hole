@@ -6,6 +6,7 @@
 //! only after verification succeeds; a storage failure rolls everything back.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -22,19 +23,31 @@ use super::webauthn::{
     Assertion, Attestation, COSE_EDDSA, COSE_ES256, CreationOptions, CredentialKey,
     MAX_CREDENTIAL_ID, RelyingParty, RequestOptions, verify_assertion, verify_registration,
 };
-use super::{OwnerError, VerifiedOwnerCommand};
+use super::{CommandSigner, OwnerError, VerifiedOwnerCommand};
 use crate::identity::{Entropy, PublicKey, push_bytes};
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, Tx};
 
 /// Seconds a ceremony challenge stays valid.
 pub const CHALLENGE_LIFETIME: u64 = 300;
-/// Pending challenges not bound to a session, per purpose. The oldest is evicted.
+/// Pending challenges not bound to a session, per purpose. Each purpose (sign-in,
+/// recovery, owner key command, registration) is its own pool. A full pool refuses
+/// new challenges with [`OwnerError::Busy`] after expired ones are reaped; nothing is
+/// evicted, so a flood can neither displace a challenge the owner already holds nor
+/// exhaust another purpose's pool. Per-client rate limits belong to the HTTP layer.
 pub const MAX_UNBOUND_CHALLENGES: i64 = 32;
 /// Audit records older than this are removed on the next audit write.
 pub const AUDIT_RETENTION: u64 = 90 * 24 * 60 * 60;
-pub const MAX_AUDIT_RECORDS: i64 = 10_000;
+/// Failure events (`failed:*`) kept by count; the oldest beyond this are removed.
+/// Success and state-change events are never removed by count, only by age, so
+/// failures cannot push them out.
+pub const MAX_AUDIT_FAILURES: i64 = 10_000;
 
 const USER_HANDLE_TAG: &[u8] = b"bunny-hole/owner-user/v1";
+/// Removes the oldest failure events beyond [`MAX_AUDIT_FAILURES`]. Only `failed:*`
+/// rows match; success and state-change events are never pruned by count.
+const PRUNE_FAILURES: &str = "DELETE FROM owner_audit WHERE event LIKE 'failed:%' AND seq <= (
+       SELECT seq FROM owner_audit WHERE event LIKE 'failed:%'
+       ORDER BY seq DESC LIMIT 1 OFFSET ?1)";
 /// Single statement that consumes a challenge. Kept as one constant so the
 /// mutation witness in `scripts/check-rust.sh` targets exactly this control.
 const CONSUME_CHALLENGE: &str = "DELETE FROM owner_challenges WHERE id = ?1";
@@ -132,6 +145,10 @@ pub struct OwnerAuthority {
     owner_key: PublicKey,
     rp: RelyingParty,
     user_id: [u8; 16],
+    /// Finishes presenting an unknown, expired or consumed ceremony. Counted in
+    /// memory instead of audited: they need no authentication and would otherwise
+    /// let anyone grow or churn the audit log.
+    unknown_ceremonies: AtomicU64,
 }
 
 impl fmt::Debug for OwnerAuthority {
@@ -198,6 +215,7 @@ impl OwnerAuthority {
                 owner_key,
                 rp,
                 user_id,
+                unknown_ceremonies: AtomicU64::new(0),
             },
             outcome,
         ))
@@ -205,6 +223,12 @@ impl OwnerAuthority {
 
     pub fn relying_party(&self) -> &RelyingParty {
         &self.rp
+    }
+
+    /// Ceremony finishes rejected as unknown, expired or already consumed since this
+    /// authority was created. Not persisted; export it as a metric.
+    pub fn unknown_ceremonies(&self) -> u64 {
+        self.unknown_ceremonies.load(Ordering::Relaxed)
     }
 
     /// The WebAuthn user handle of the single owner.
@@ -323,7 +347,7 @@ impl OwnerAuthority {
     ) -> Result<NewSession, OwnerError> {
         self.finish(store, ceremony, now, |conn, challenge| {
             expect(challenge, Purpose::SignIn, Verifier::Passkey)?;
-            let count = self.verify_passkey(conn, challenge, assertion)?;
+            let (count, _) = self.verify_passkey(conn, challenge, assertion)?;
             Ok(move |conn: &Connection| {
                 record_use(conn, &assertion.credential_id, count, now)?;
                 let session = create_session(conn, entropy, &assertion.credential_id, now)?;
@@ -351,7 +375,7 @@ impl OwnerAuthority {
     ) -> Result<SessionCheck<ReadSession>, OwnerError> {
         let (_, expires_at, rotated) = self.lookup(store, cookie, None, now, entropy)?;
         Ok(SessionCheck {
-            session: ReadSession { expires_at },
+            session: ReadSession::after_authentication(expires_at),
             rotated,
         })
     }
@@ -370,7 +394,7 @@ impl OwnerAuthority {
         check_origin(origin, &self.rp)?;
         let (id, expires_at, rotated) = self.lookup(store, cookie, Some(csrf), now, entropy)?;
         Ok(SessionCheck {
-            session: WriteSession { id, expires_at },
+            session: WriteSession::after_authentication(id, expires_at),
             rotated,
         })
     }
@@ -385,7 +409,7 @@ impl OwnerAuthority {
             let conn = tx.connection();
             conn.execute(
                 "DELETE FROM owner_sessions WHERE id = ?1",
-                [session.id.as_slice()],
+                [session.id().as_slice()],
             )?;
             audit(conn, now, "signed-out", None, None, None, None)
         })
@@ -409,7 +433,7 @@ impl OwnerAuthority {
         let scope = command_scope(action, subject, expected_revision)?;
         store.transaction(|tx| {
             let conn = tx.connection();
-            self.request_options(conn, entropy, now, scope, Some(&session.id))
+            self.request_options(conn, entropy, now, scope, Some(session.id()))
         })
     }
 
@@ -423,15 +447,23 @@ impl OwnerAuthority {
         now: u64,
     ) -> Result<VerifiedOwnerCommand, OwnerError> {
         self.finish(store, ceremony, now, |conn, challenge| {
-            if challenge.session != Some(session.id) {
+            if challenge.session != Some(*session.id()) {
                 return Err(OwnerError::UnknownCeremony);
             }
             expect(challenge, Purpose::Command, Verifier::Passkey)?;
-            let count = self.verify_passkey(conn, challenge, assertion)?;
+            let (count, digest) = self.verify_passkey(conn, challenge, assertion)?;
             let scope = challenge.scope;
+            let session = challenge.session;
             Ok(move |conn: &Connection| {
                 record_use(conn, &assertion.credential_id, count, now)?;
-                command_verified(conn, now, Some(&assertion.credential_id), &scope)
+                command_verified(
+                    conn,
+                    now,
+                    Some(&assertion.credential_id),
+                    &scope,
+                    CommandSigner::Passkey(digest),
+                    session,
+                )
             })
         })
     }
@@ -464,14 +496,18 @@ impl OwnerAuthority {
             expect(challenge, Purpose::Command, Verifier::OwnerKey)?;
             self.verify_owner_key(challenge, signature)?;
             let scope = challenge.scope;
-            Ok(move |conn: &Connection| command_verified(conn, now, None, &scope))
+            Ok(move |conn: &Connection| {
+                command_verified(conn, now, None, &scope, CommandSigner::OwnerKey, None)
+            })
         })
     }
 
     // ---- Passkey registration, removal and recovery ----
 
     /// Start registering another passkey, authorized by a verified
-    /// `RegisterPasskey` command over the current credential set.
+    /// `RegisterPasskey` command over the current credential set. A command proven
+    /// with a passkey binds the registration ceremony to that command's session;
+    /// `finish_registration` then requires the same session.
     pub fn begin_registration(
         &self,
         store: &mut Store,
@@ -488,19 +524,36 @@ impl OwnerAuthority {
             if digest != *command.subject() || revision != command.expected_revision() {
                 return Err(OwnerError::StaleRevision);
             }
-            self.creation_options(conn, entropy, now, digest, revision)
+            let session = command.session();
+            if let Some(id) = &session {
+                let live: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM owner_sessions WHERE id = ?1)",
+                    [id.as_slice()],
+                    |r| r.get(0),
+                )?;
+                if !live {
+                    return Err(OwnerError::NoSession);
+                }
+            }
+            self.creation_options(conn, entropy, now, digest, revision, session.as_ref())
         })
     }
 
+    /// Finish a registration ceremony. `session` must be the session the ceremony
+    /// was bound to (`None` for recovery or an owner key command).
     pub fn finish_registration(
         &self,
         store: &mut Store,
+        session: Option<&WriteSession>,
         ceremony: &CeremonyId,
         attestation: &Attestation,
         now: u64,
     ) -> Result<CredentialView, OwnerError> {
         let now_sql = sql_time(now)?;
         self.finish(store, ceremony, now, |conn, challenge| {
+            if challenge.session != session.map(|s| *s.id()) {
+                return Err(OwnerError::UnknownCeremony);
+            }
             expect(challenge, Purpose::Register, Verifier::Passkey)?;
             let challenge_bytes = webauthn_challenge(&challenge.message(&self.host));
             let credential = verify_registration(attestation, &challenge_bytes, &self.rp)?;
@@ -661,7 +714,7 @@ impl OwnerAuthority {
                     None,
                     Some(revision),
                 )?;
-                self.creation_options(conn, entropy, now, digest, revision)
+                self.creation_options(conn, entropy, now, digest, revision, None)
             })
         })
     }
@@ -670,7 +723,8 @@ impl OwnerAuthority {
 
     /// Consume the challenge, run `verify` (reads only), and apply its effect. A
     /// verification failure commits the consumption and an audit event; a storage
-    /// failure rolls back everything.
+    /// failure rolls back everything. An unknown or expired ceremony is only counted
+    /// in memory: it writes no audit row.
     fn finish<T, F, V>(
         &self,
         store: &mut Store,
@@ -685,7 +739,7 @@ impl OwnerAuthority {
         store.transaction(|tx| -> Result<Result<T, OwnerError>, OwnerError> {
             let conn = tx.connection();
             let Some(challenge) = consume(conn, ceremony, now)? else {
-                audit(conn, now, "failed:unknown-ceremony", None, None, None, None)?;
+                self.unknown_ceremonies.fetch_add(1, Ordering::Relaxed);
                 return Ok(Err(OwnerError::UnknownCeremony));
             };
             match verify(conn, &challenge) {
@@ -722,13 +776,14 @@ impl OwnerAuthority {
         Ok(())
     }
 
-    /// Verify an assertion over this challenge; returns the new counter.
+    /// Verify an assertion over this challenge; returns the new counter and the
+    /// credential digest.
     fn verify_passkey(
         &self,
         conn: &Connection,
         challenge: &Challenge,
         assertion: &Assertion,
-    ) -> Result<u32, OwnerError> {
+    ) -> Result<(u32, ObjectDigest), OwnerError> {
         if assertion.credential_id.is_empty() || assertion.credential_id.len() > MAX_CREDENTIAL_ID {
             return Err(OwnerError::Malformed);
         }
@@ -756,6 +811,7 @@ impl OwnerAuthority {
         if status != "active" {
             return Err(OwnerError::RevokedCredential);
         }
+        let digest = credential_digest(&assertion.credential_id, algorithm, &key);
         let key = CredentialKey::from_stored(algorithm, key)?;
         let challenge_bytes = webauthn_challenge(&challenge.message(&self.host));
         let count = verify_assertion(assertion, &challenge_bytes, &self.rp, &key)?;
@@ -763,7 +819,7 @@ impl OwnerAuthority {
         if !counter_advances(stored, count) {
             return Err(OwnerError::CounterRegression);
         }
-        Ok(count)
+        Ok((count, digest))
     }
 
     fn lookup(
@@ -863,13 +919,10 @@ impl OwnerAuthority {
                     [purpose],
                     |r| r.get(0),
                 )?;
+                // Refuse rather than evict: evicting would let anyone displace the
+                // owner's own pending sign-in or recovery challenge.
                 if pending >= MAX_UNBOUND_CHALLENGES {
-                    conn.execute(
-                        "DELETE FROM owner_challenges WHERE id = (
-                           SELECT id FROM owner_challenges WHERE session IS NULL AND purpose = ?1
-                           ORDER BY created_at, rowid LIMIT 1)",
-                        [purpose],
-                    )?;
+                    return Err(OwnerError::Busy);
                 }
             }
         }
@@ -944,6 +997,7 @@ impl OwnerAuthority {
         now: u64,
         digest: ObjectDigest,
         revision: u64,
+        session: Option<&[u8; 16]>,
     ) -> Result<CreationOptions, OwnerError> {
         let scope = ProofScope {
             purpose: Purpose::Register,
@@ -952,7 +1006,7 @@ impl OwnerAuthority {
             revision,
         };
         let (ceremony, nonce, expires_at) =
-            self.issue(conn, entropy, now, scope, Verifier::Passkey, None)?;
+            self.issue(conn, entropy, now, scope, Verifier::Passkey, session)?;
         let message = owner_proof_message(&self.host, &scope, &nonce, expires_at);
         Ok(CreationOptions {
             ceremony,
@@ -1003,6 +1057,8 @@ fn command_verified(
     now: u64,
     credential: Option<&[u8]>,
     scope: &ProofScope,
+    signer: CommandSigner,
+    session: Option<[u8; 16]>,
 ) -> Result<VerifiedOwnerCommand, OwnerError> {
     let (Some(action), Some(subject)) = (scope.action, scope.subject) else {
         return Err(corrupt());
@@ -1020,7 +1076,35 @@ fn command_verified(
         subject,
         action,
         scope.revision,
+        signer,
+        session,
     ))
+}
+
+impl VerifiedOwnerCommand {
+    /// Inside the consumer's own transaction: whether the proof that authorized this
+    /// command still holds. The offline owner key is fixed for the process lifetime
+    /// (a changed key is applied only at bootstrap); a passkey must still be active.
+    pub fn signer_is_active(&self, tx: &Tx<'_>) -> Result<bool, OwnerError> {
+        let CommandSigner::Passkey(digest) = self.signer() else {
+            return Ok(true);
+        };
+        let conn = tx.connection();
+        let mut statement = conn.prepare(
+            "SELECT id, algorithm, public_key FROM owner_credentials WHERE status = 'active'",
+        )?;
+        let mut rows = statement.query_map([], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
+        rows.try_fold(false, |found, row| {
+            let (id, algorithm, key) = row?;
+            Ok(found || credential_digest(&id, algorithm, &key) == digest)
+        })
+    }
 }
 
 fn consume(
@@ -1181,8 +1265,8 @@ fn credential_digest(id: &[u8], algorithm: i64, key: &[u8]) -> ObjectDigest {
     ObjectDigest::of("owner-credential", &canonical)
 }
 
-/// Append an audit record and apply retention (age, then count). Credential IDs are
-/// stored as digests.
+/// Append an audit record and apply retention: age for every event, and a count
+/// cap for failure events only. Credential IDs are stored as digests.
 fn audit(
     conn: &Connection,
     now: u64,
@@ -1209,10 +1293,9 @@ fn audit(
             revision.map(sql_time).transpose()?
         ],
     )?;
-    conn.execute(
-        "DELETE FROM owner_audit WHERE seq <= (SELECT max(seq) FROM owner_audit) - ?1",
-        [MAX_AUDIT_RECORDS],
-    )?;
+    if event.starts_with("failed:") {
+        conn.execute(PRUNE_FAILURES, [MAX_AUDIT_FAILURES])?;
+    }
     Ok(())
 }
 

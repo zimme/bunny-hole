@@ -104,13 +104,19 @@ pub fn check_origin(presented: Option<&str>, rp: &RelyingParty) -> Result<(), Ow
     Ok(())
 }
 
-/// A session authenticated by its cookie. Sufficient for reads only.
+/// A session authenticated by its cookie. Sufficient for reads only. Its fields are
+/// private and only the owner module constructs it, so holding one proves the
+/// cookie was checked.
 #[derive(Debug)]
 pub struct ReadSession {
-    pub(crate) expires_at: u64,
+    expires_at: u64,
 }
 
 impl ReadSession {
+    pub(in crate::owner) fn after_authentication(expires_at: u64) -> Self {
+        Self { expires_at }
+    }
+
     pub fn expires_at(&self) -> u64 {
         self.expires_at
     }
@@ -118,13 +124,22 @@ impl ReadSession {
 
 /// A session whose cookie, CSRF token and exact `Origin` were checked for this
 /// request. Writes additionally need a fresh proof (see `OwnerAuthority::begin_command`).
+/// Constructible only inside the owner module; not `Clone`.
 #[derive(Debug)]
 pub struct WriteSession {
-    pub(crate) id: [u8; 16],
-    pub(crate) expires_at: u64,
+    id: [u8; 16],
+    expires_at: u64,
 }
 
 impl WriteSession {
+    pub(in crate::owner) fn after_authentication(id: [u8; 16], expires_at: u64) -> Self {
+        Self { id, expires_at }
+    }
+
+    pub(in crate::owner) fn id(&self) -> &[u8; 16] {
+        &self.id
+    }
+
     pub fn expires_at(&self) -> u64 {
         self.expires_at
     }

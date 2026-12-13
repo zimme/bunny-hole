@@ -128,6 +128,8 @@ CREATE TABLE owner_audit (
 ) STRICT;
 
 CREATE INDEX owner_audit_at ON owner_audit (at);
+-- Failure events are capped by count separately; this index keeps that cheap.
+CREATE INDEX owner_audit_failures ON owner_audit (seq) WHERE event LIKE 'failed:%';
 
 CREATE TRIGGER owner_audit_append_only BEFORE UPDATE ON owner_audit
 BEGIN

@@ -140,7 +140,10 @@ and temporary databases in tests. No real identities or deployments.
    discovery, pending enrollment, device-signed commands and owner-only approval, grant,
    revocation and audit endpoints. Include typed errors, expected revision, operation ID
    and paginated snapshots. Require request size, time and concurrency ceilings. Do not
-   copy the Deno wire contract.
+   copy the Deno wire contract. Rate-limit unauthenticated owner ceremony starts and
+   finishes per client: A03 answers a full per-purpose challenge pool with `Busy`
+   instead of evicting, so without rate limits one client can still delay sign-in or
+   recovery until its challenges expire.
 2. Wire listeners, SQLite owner, runtime adapter and shutdown. Keep health separate from
    readiness. Mark ready only after identity, migrations, listener binding and session
    owner initialization. Drain on shutdown, reject new work, close every child and
