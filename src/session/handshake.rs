@@ -180,7 +180,8 @@ async fn send_close<S: AsyncWrite + Unpin + ?Sized>(
 fn issuance_error(error: PolicyError) -> HandshakeError {
     match error {
         PolicyError::NotFound => HandshakeError::NotEnrolled,
-        PolicyError::NotActive | PolicyError::Expired => HandshakeError::PendingApproval,
+        PolicyError::NotActive => HandshakeError::PendingApproval,
+        PolicyError::Expired => HandshakeError::ApprovalExpired,
         PolicyError::Revoked => HandshakeError::Revoked,
         _ => HandshakeError::Internal,
     }

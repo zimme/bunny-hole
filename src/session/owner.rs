@@ -1,7 +1,7 @@
 //! The single owner of live connector sessions.
 
 use super::store::SessionIssue;
-use crate::identity::{EnrollmentId, PublicKey};
+use crate::identity::{Clock, EnrollmentId, PublicKey};
 use crate::policy::{PolicyError, WorkKind};
 use crate::quic::{CancelToken, CancelTrigger, CurrentGeneration, cancel_pair};
 use crate::store::Store;
@@ -45,6 +45,7 @@ pub struct SessionOwner {
     slots: Arc<Slots>,
     cleanup_timeout: Duration,
     blocked: AtomicU64,
+    clock: Box<dyn Clock + Send + Sync>,
 }
 
 /// What [`SessionOwner::issue`] hands the handshake.
@@ -57,13 +58,19 @@ pub(crate) struct Issued {
 
 impl SessionOwner {
     /// `cleanup_timeout` bounds the wait for a replaced or revoked session's owner to
-    /// release it.
-    pub fn new(store: Arc<Mutex<Store>>, cleanup_timeout: Duration) -> Self {
+    /// release it. `clock` (Unix seconds) decides whether a pending enrollment's
+    /// approval window has passed.
+    pub fn new(
+        store: Arc<Mutex<Store>>,
+        cleanup_timeout: Duration,
+        clock: Box<dyn Clock + Send + Sync>,
+    ) -> Self {
         Self {
             store,
             slots: Arc::new(Mutex::new(HashMap::new())),
             cleanup_timeout,
             blocked: AtomicU64::new(0),
+            clock,
         }
     }
 
@@ -80,7 +87,7 @@ impl SessionOwner {
     ) -> Result<Issued, PolicyError> {
         let (issued, previous) = {
             let mut store = lock(&self.store);
-            let issue = store.issue_session(&enrollment, &device)?;
+            let issue = store.issue_session(&enrollment, &device, self.clock.now())?;
             let (trigger, token) = cancel_pair();
             let (release_tx, released) = oneshot::channel();
             let mut slots = lock(&self.slots);

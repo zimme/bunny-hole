@@ -184,6 +184,7 @@ pub(crate) fn reason_code(reason: CloseReason) -> u32 {
         CloseReason::AuthenticationFailed => 11,
         CloseReason::NotEnrolled => 12,
         CloseReason::PendingApproval => 13,
+        CloseReason::ApprovalExpired => 14,
     }
 }
 
@@ -202,6 +203,7 @@ pub(crate) fn reason_from_code(code: u64) -> CloseReason {
         11 => CloseReason::AuthenticationFailed,
         12 => CloseReason::NotEnrolled,
         13 => CloseReason::PendingApproval,
+        14 => CloseReason::ApprovalExpired,
         _ => CloseReason::ProtocolError,
     }
 }

@@ -542,13 +542,16 @@ pub enum CloseReason {
     /// No enrollment with that ID is held by the proven key. Unknown and foreign
     /// enrollments are deliberately identical.
     NotEnrolled,
-    /// The proven key's enrollment awaits owner approval (or its approval window
-    /// passed). Only the key's holder can learn this, as in A02.
+    /// The proven key's enrollment awaits owner approval. Only the key's holder can
+    /// learn this, as in A02.
     PendingApproval,
+    /// The proven key's enrollment was never approved and its approval window passed.
+    /// Terminal: the device must enroll again.
+    ApprovalExpired,
 }
 
 impl CloseReason {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Normal,
         Self::Cancelled,
         Self::Timeout,
@@ -562,6 +565,7 @@ impl CloseReason {
         Self::AuthenticationFailed,
         Self::NotEnrolled,
         Self::PendingApproval,
+        Self::ApprovalExpired,
     ];
 
     fn code(self) -> u8 {

@@ -40,7 +40,8 @@
 //! (a phase deadline or an expired challenge or admission), `AuthenticationFailed`
 //! (malformed key or bad proof; on the connector, a bad admission),
 //! `NotEnrolled` (no such enrollment for the proven key: unknown and foreign are
-//! identical), `PendingApproval`, `Revoked`, `Superseded` or `Internal`. A connector
+//! identical), `PendingApproval` (retried), `ApprovalExpired` (terminal: the
+//! approval window passed), `Revoked`, `Superseded` or `Internal`. A connector
 //! learns an enrollment's status only after proving its key, as A02 allows. No
 //! authentication or policy failure permits transport fallback
 //! ([`HandshakeError::permits_fallback`]).
@@ -180,7 +181,10 @@ pub enum HandshakeError {
     AuthenticationFailed,
     /// No enrollment with that ID belongs to the proven key.
     NotEnrolled,
+    /// The enrollment is still awaiting owner approval; retry later.
     PendingApproval,
+    /// The approval window passed without approval. Terminal: enroll again.
+    ApprovalExpired,
     Revoked,
     /// A newer session for the enrollment exists.
     Superseded,
@@ -203,6 +207,7 @@ impl HandshakeError {
             Self::AuthenticationFailed => CloseReason::AuthenticationFailed,
             Self::NotEnrolled => CloseReason::NotEnrolled,
             Self::PendingApproval => CloseReason::PendingApproval,
+            Self::ApprovalExpired => CloseReason::ApprovalExpired,
             Self::Revoked => CloseReason::Revoked,
             Self::Superseded => CloseReason::Superseded,
             Self::Refused(reason) => *reason,
@@ -227,6 +232,7 @@ impl HandshakeError {
             Self::Protocol
             | Self::AuthenticationFailed
             | Self::NotEnrolled
+            | Self::ApprovalExpired
             | Self::Revoked
             | Self::Superseded => false,
             Self::Refused(reason) => reason_permits_retry(*reason),
@@ -248,7 +254,8 @@ fn reason_permits_retry(reason: CloseReason) -> bool {
         | CloseReason::RouteGone
         | CloseReason::ProtocolError
         | CloseReason::AuthenticationFailed
-        | CloseReason::NotEnrolled => false,
+        | CloseReason::NotEnrolled
+        | CloseReason::ApprovalExpired => false,
     }
 }
 
@@ -260,6 +267,7 @@ impl fmt::Display for HandshakeError {
             Self::AuthenticationFailed => f.write_str("authentication failed"),
             Self::NotEnrolled => f.write_str("not enrolled"),
             Self::PendingApproval => f.write_str("enrollment awaits approval"),
+            Self::ApprovalExpired => f.write_str("enrollment approval window expired"),
             Self::Revoked => f.write_str("enrollment revoked"),
             Self::Superseded => f.write_str("superseded by a newer session"),
             Self::Refused(reason) => write!(f, "refused by peer ({reason:?})"),

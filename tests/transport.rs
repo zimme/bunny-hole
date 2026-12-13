@@ -324,7 +324,7 @@ fn zero_and_out_of_range_ids_are_rejected() {
 
 #[test]
 fn unknown_close_reason_is_rejected() {
-    for code in [0u8, 14, 255] {
+    for code in [0u8, 15, 255] {
         assert_eq!(
             decode_frame(&frame(WIRE_VERSION, 9, &field(0x0A, &[code])), &limits()).unwrap_err(),
             FrameError::InvalidValue(0x0A)
@@ -1243,12 +1243,13 @@ fn handshake_frames_round_trip_fit_their_caps_and_are_not_admitted_once_establis
         CloseReason::AuthenticationFailed,
         CloseReason::NotEnrolled,
         CloseReason::PendingApproval,
+        CloseReason::ApprovalExpired,
     ] {
         let m = Message::Close { reason };
         let bytes = encode_frame(&m, &limits()).unwrap();
         assert_eq!(decode_frame(&bytes, &limits()).unwrap().0, m);
     }
-    assert_eq!(CloseReason::ALL.len(), 13);
+    assert_eq!(CloseReason::ALL.len(), 14);
 }
 
 #[test]

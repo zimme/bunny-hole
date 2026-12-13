@@ -5,12 +5,12 @@
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bunny_hole::identity::{
-    EnrollmentId, Entropy, EntropyUnavailable, HostIdentity, OsEntropy, PublicKey,
+    Clock, EnrollmentId, Entropy, EntropyUnavailable, HostIdentity, OsEntropy, PublicKey,
     VerifiedEnrollmentRequest, enrollment_request_message,
 };
 use bunny_hole::owner::{ObjectDigest, OwnerAction, OwnerAuthority, RelyingParty};
@@ -25,7 +25,7 @@ use bunny_hole::session::{
     HostAuthenticator, PeerLimiter, ReconnectPolicy, SessionHandle, SessionOwner, Transcript,
     accept_quic, admission_message, connect_quic, device_proof_message, serve_until_closed,
 };
-use bunny_hole::store::{EnrollmentView, Store, open_host_state};
+use bunny_hole::store::{EnrollmentView, PENDING_LIFETIME, Store, open_host_state};
 use bunny_hole::stream::{ReliableSession, StreamError};
 use bunny_hole::transport::{
     Capabilities, CloseReason, Generation, HEADER_LEN, Limits, LimitsConfig, Message, Opaque,
@@ -65,6 +65,16 @@ impl Entropy for Constant {
     fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
         buf.fill(self.0);
         Ok(())
+    }
+}
+
+/// The policy clock the owner reads, in Unix seconds; tests move it.
+#[derive(Clone)]
+struct FakeClock(Arc<AtomicU64>);
+
+impl Clock for FakeClock {
+    fn now(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
     }
 }
 
@@ -160,6 +170,7 @@ struct World {
     addr: SocketAddr,
     limits: Limits,
     config: HandshakeConfig,
+    clock: FakeClock,
 }
 
 impl World {
@@ -176,7 +187,12 @@ impl World {
             OwnerAuthority::bootstrap(&mut state.store, public(&owner_key()), rp, NOW).unwrap();
         let store = Arc::new(Mutex::new(state.store));
         let identity = Arc::new(state.identity);
-        let sessions = Arc::new(SessionOwner::new(Arc::clone(&store), setup.cleanup));
+        let clock = FakeClock(Arc::new(AtomicU64::new(NOW)));
+        let sessions = Arc::new(SessionOwner::new(
+            Arc::clone(&store),
+            setup.cleanup,
+            Box::new(clock.clone()),
+        ));
         let host = HostAuthenticator::new(
             Arc::clone(&identity),
             Arc::clone(&sessions),
@@ -218,6 +234,7 @@ impl World {
             addr,
             limits: setup.limits,
             config: setup.config,
+            clock,
         }
     }
 
@@ -525,6 +542,17 @@ async fn unknown_foreign_pending_and_revoked_enrollments_are_refused_with_typed_
     assert_eq!(h, HandshakeError::PendingApproval);
     assert_eq!(c, HandshakeError::Refused(CloseReason::PendingApproval));
     assert!(c.permits_retry() && !c.permits_fallback());
+
+    // Once the approval window has passed the outcome is terminal, not "pending".
+    w.clock.0.store(NOW + PENDING_LIFETIME - 1, Ordering::Release);
+    let (h, _) = refused(&w, &w.auth(&pending)).await;
+    assert_eq!(h, HandshakeError::PendingApproval);
+    w.clock.0.store(NOW + PENDING_LIFETIME, Ordering::Release);
+    let (h, c) = refused(&w, &w.auth(&pending)).await;
+    assert_eq!(h, HandshakeError::ApprovalExpired);
+    assert_eq!(c, HandshakeError::Refused(CloseReason::ApprovalExpired));
+    assert!(!h.permits_retry() && !c.permits_retry() && !c.permits_fallback());
+    w.clock.0.store(NOW, Ordering::Release);
 
     let (h, c) = refused(&w, &w.auth(&revoked)).await;
     assert_eq!(h, HandshakeError::Revoked);
@@ -1357,28 +1385,32 @@ async fn issuance_rechecks_the_enrollment_inside_its_transaction() {
     w.revoke(&revoked);
     let mut store = w.store.lock().unwrap();
     let first = store
-        .issue_session(&active.enrollment, &active.public())
+        .issue_session(&active.enrollment, &active.public(), NOW)
         .unwrap();
     let second = store
-        .issue_session(&active.enrollment, &active.public())
+        .issue_session(&active.enrollment, &active.public(), NOW)
         .unwrap();
     assert!(second.generation > first.generation);
     assert_eq!(first.revision, 1);
     assert_eq!(
-        store.issue_session(&active.enrollment, &pending.public()),
+        store.issue_session(&active.enrollment, &pending.public(), NOW),
         Err(PolicyError::NotFound)
     );
     assert_eq!(
-        store.issue_session(&pending.enrollment, &pending.public()),
+        store.issue_session(&pending.enrollment, &pending.public(), NOW),
         Err(PolicyError::NotActive)
     );
     assert_eq!(
-        store.issue_session(&revoked.enrollment, &revoked.public()),
+        store.issue_session(&pending.enrollment, &pending.public(), NOW + PENDING_LIFETIME),
+        Err(PolicyError::Expired)
+    );
+    assert_eq!(
+        store.issue_session(&revoked.enrollment, &revoked.public(), NOW),
         Err(PolicyError::Revoked)
     );
     // A refused issuance takes no generation.
     let third = store
-        .issue_session(&active.enrollment, &active.public())
+        .issue_session(&active.enrollment, &active.public(), NOW)
         .unwrap();
     assert_eq!(third.generation.get(), second.generation.get() + 1);
 }
@@ -1404,10 +1436,14 @@ async fn generations_survive_restart_and_restart_starts_offline() {
     let mut reopened = open_host_state(&state_dir, &mut Constant(7), BUSY).unwrap();
     let after = reopened
         .store
-        .issue_session(&device.enrollment, &device.public())
+        .issue_session(&device.enrollment, &device.public(), NOW)
         .unwrap();
     assert!(after.generation > before);
-    let owner = SessionOwner::new(Arc::new(Mutex::new(reopened.store)), SECOND);
+    let owner = SessionOwner::new(
+        Arc::new(Mutex::new(reopened.store)),
+        SECOND,
+        Box::new(FakeClock(Arc::new(AtomicU64::new(NOW)))),
+    );
     assert_eq!(owner.active_sessions(), 0);
     assert_eq!(owner.active_generation(&device.enrollment), None);
     drop(dir);
@@ -1630,6 +1666,9 @@ fn retry_and_fallback_follow_the_failure_kind_and_backoff_is_bounded() {
         (E::Lost, true),
         (E::Internal, true),
         (E::PendingApproval, true),
+        (E::Refused(CloseReason::PendingApproval), true),
+        (E::ApprovalExpired, false),
+        (E::Refused(CloseReason::ApprovalExpired), false),
         (E::Protocol, false),
         (E::AuthenticationFailed, false),
         (E::NotEnrolled, false),
