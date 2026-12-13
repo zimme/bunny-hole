@@ -1,0 +1,76 @@
+# Coordinator handoff
+
+State at the end of the first coordination session (2026-12-13). Read this with the
+[queue](README.md). The queue rows carry the evidence links; this page carries what the
+rows do not: decisions, open risks, human steps and working practice.
+
+## Landed on main
+
+| Item          | Evidence                                                                                                                                                         | Residual limits                                                                                                                                                                                                         |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| O01, O02, O04 | [check-rust](../../scripts/check-rust.sh), [supply chain](../../scripts/check-supply-chain.sh), [provisioning](../../templates/bunny-deployment/PROVISIONING.md) | O04 permission rows updated from a live probe; template bootstrap and Pull Zone import with scoped keys still unverified.                                                                                               |
+| A01, C01      | [discovery tests](../../tests/discovery.rs)                                                                                                                      | No DNS or CLI execution.                                                                                                                                                                                                |
+| A02           | [enrollment tests](../../tests/enrollment.rs)                                                                                                                    | Descriptor HTTPS serving moved to A07; pending-enrollment cap needs A07 rate limits.                                                                                                                                    |
+| A03           | [owner tests](../../tests/owner.rs)                                                                                                                              | Hand-written WebAuthn verifier (owner decision, see [development](../development.md)); needs an independent security review before the dashboard is exposed. A07 must rate-limit unauthenticated ceremonies per client. |
+| A04           | [grant tests](../../tests/grants.rs)                                                                                                                             | A revoked grant's port can be re-granted before A06 drains cleanup; A06 must quarantine. Owner audit bounded only by age.                                                                                               |
+| R01           | [transport tests](../../tests/transport.rs)                                                                                                                      |                                                                                                                                                                                                                         |
+| R02           | [QUIC tests](../../tests/quic.rs)                                                                                                                                | ring provider has no post-quantum key exchange (operator decision).                                                                                                                                                     |
+| R03           | [WSS tests](../../tests/wss.rs)                                                                                                                                  | Channel binding must move to the inner TLS session ([decision](../decisions/wss-inner-tls.md)).                                                                                                                         |
+| A05           | [session tests](../../tests/sessions.rs)                                                                                                                         | See A05 evidence in [control](control.md). Issuance runs SQLite under a std mutex on the async runtime (A07 moves it to `spawn_blocking`). Session issuance is not audited.                                             |
+
+The mutation witness count in `scripts/check-rust.sh` is the source of truth for covered
+security guards; the O02 block fails if any witness is skipped.
+
+## Decisions taken
+
+- Keep the narrow hand-written WebAuthn verifier (attestation "none", ES256 and EdDSA
+  only, frozen scope); no webauthn-rs, no OpenSSL, no MPL-2.0 exception.
+- WSS fallback runs an inner TLS 1.3 session with the pinned host certificate
+  ([decision](../decisions/wss-inner-tls.md)).
+- Supersession is signalled by closing with `Superseded`; no separate frame.
+- A04 enforces a durable clock high-water mark; writes more than 30 days ahead are
+  refused and need `advance_policy_clock` by the owner.
+
+## Next ready assignments
+
+1. **WSS inner TLS** (follow-up to R03 and A05): run TLS 1.3 over the WebSocket stream
+   with the QUIC `TrustRoot`, implement A05's `ChannelBinder` for the WSS pending
+   connection from the inner exporter, run the A05 handshake over WSS, and select WSS
+   only when `HandshakeError::permits_fallback` is true. Unify the duplicated TLS setup
+   in `src/wss/tls.rs` and `src/quic/tls.rs`. Security review required.
+2. **A06** route leases and provisioning: lease-update frame, reservations, cleanup
+   drain, `sweep_policy` on a timer, port quarantine after revocation.
+3. **R04** TCP forwarding, then R05 HTTP (three changes: bridge, SSE, WebSocket
+   upgrade).
+4. **A07** host process: owns `Store` and `SessionOwner`, descriptor serving, owner API,
+   per-client rate limits for unauthenticated owner ceremonies and failed device
+   authentications, `spawn_blocking` for SQLite.
+5. **C02** connector CLI pairing against a temporary host (after A07).
+
+The first live end-to-end test on the owner's Bunny account waits for A07, C02–C04 and
+O03 so that only new code is tested.
+
+## Human steps outstanding
+
+- Require the CI checks `rust`, `supply-chain`, `workflow-policy`, `secret-scan` and
+  `review` in branch protection. None has been confirmed to run on GitHub yet.
+- Decide the Pull Zone topology (O06): the worker key can detach the management hostname
+  while it shares a Pull Zone with application hostnames.
+- Decide ring versus a post-quantum key exchange provider before public endpoints.
+- Approve the hosted report (G2) and the stable release (G3) in GitHub Actions.
+- Update `docs/threat-model.md`; it still describes the Deno and FRP design.
+
+## Working practice that paid off
+
+- No local Rust toolchain is required: `sh scripts/rust-docker.sh '<cmd>'` runs any
+  command in the pinned CI container.
+- Every security ticket got an independent adversarial review with probes and extra
+  mutants; each review found real defects. Keep doing this for A06, A07, R04–R06 and the
+  inner TLS change.
+- Serialize edits to `Cargo.toml`, `Cargo.lock`, `scripts/check-rust.sh`, schema
+  migrations and this queue. Witness-count conflicts are resolved by keeping all
+  witnesses and setting the minimum to the declared count.
+- A witness whose test awaits a peer must bound the wait with a timeout, or a broken
+  guard hangs the whole check instead of failing it.
+- When stopping an agent, also stop any Docker container it started; the container keeps
+  running otherwise.
