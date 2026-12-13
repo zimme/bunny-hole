@@ -139,35 +139,47 @@ enrollment, owner audit only by age.
    with cancellation, never a global token.
 
 **A05 evidence.** `src/session/` drives the transcript (Hello, Challenge, Authenticate,
-HelloAck, Admission) on the pending control stream through the transport-neutral
-`ChannelBinder` and stream traits; R01 gained the three frames additively, `HelloAck`
-now means the negotiated result (`Capabilities::bind_ack`), and three typed close
-reasons (`AuthenticationFailed`, `NotEnrolled`, `PendingApproval`). The device signs a
-purpose-tagged transcript of host key, device key, enrollment, session ID, fresh 32-byte
-host nonce (at most 60 seconds), TLS-exporter channel binding, wire version, transport,
-datagram offer and limits; the host signs the same transcript plus generation and
-negotiated terms. Explicit phase machines with per-phase deadlines reject every
-out-of-order frame. `SessionOwner` runs `check_enrollment_active` and takes the next
-durable generation (schema v4, `src/store/v4.sql`) in one transaction while holding the
-store lock, supersedes the previous session (`Superseded`, bounded awaited release), and
-drains `Disconnect` work (`Revoked`, then retire). A late release never removes a newer
-session; restart starts offline with generations still increasing. The listener caps
-unadmitted connections per peer (IPv4 address or IPv6 /64) after address validation.
-Behavior tests: [`tests/sessions.rs`](../../tests/sessions.rs) over real loopback QUIC,
-plus the R01 frame tests in [`tests/transport.rs`](../../tests/transport.rs). Mutation
-witnesses: the A05 block of [`scripts/check-rust.sh`](../../scripts/check-rust.sh).
-Handoff: R03 binds the same `AdmittedSession` after `HostAuthenticator::accept` or
-`ConnectorAuthenticator::connect` on its WSS control stream (implement `ChannelBinder`
-from its TLS exporter, report `Transport::Wss`, refuse with `close_reason()`, and fall
-back only when `permits_fallback()`). A06 supplies leases (still a static list in the
-session context; a lease-update frame is A06's), passes `SessionHandle::device()` to
-`request_route`/`release_route`, and checks `SessionHandle::is_current()` before
-dispatch. A07 owns `Arc<Mutex<Store>>`, calls `SessionOwner::process_disconnects` at
-startup and after every revocation, and `shutdown` on drain. C02 supplies the pinned
-host key, enrollment ID and a `DeviceSigner`, and loops with `ReconnectPolicy`.
-Residual: SQLite runs on the async caller under a blocking mutex; issuance supersedes
-the older session before the newer one binds; session issuance is not audited; the
-connector's admission expiry is measured from receipt.
+HelloAck, Admission, then the connector's confirming Ping) on the pending control stream
+through the transport-neutral `ChannelBinder` and stream traits; R01 gained the three
+frames additively, `HelloAck` now means the negotiated result
+(`Capabilities::bind_ack`), and four typed close reasons (`AuthenticationFailed`,
+`NotEnrolled`, `PendingApproval`, and the terminal `ApprovalExpired`). One transport
+code (QUIC 1, WSS 2) is shared by the R01 `Hello`, the transcript and the C02
+descriptor. The device signs a purpose-tagged transcript of host key, device key,
+enrollment, session ID, fresh 32-byte host nonce (at most 60 seconds), TLS-exporter
+channel binding, wire version, transport, datagram offer and limits; the host signs the
+same transcript plus generation and negotiated terms. Explicit phase machines with
+per-phase deadlines reject every out-of-order frame. `SessionOwner` runs
+`check_enrollment_active` and takes the next durable generation (schema v4,
+`src/store/v4.sql`) in one transaction while holding the store lock, but only registers
+a pending session: the predecessor is superseded (`Superseded`, bounded awaited release)
+when the connector has confirmed the admission and the host-side bind succeeds
+(`bind_quic`), so an abandoned or failed handshake leaves the live session in place.
+`shutdown` fences issuance and activation under the slots lock; `Disconnect` work
+cancels live and pending sessions (`Revoked`, then retire). A late release never removes
+a newer session; restart starts offline with generations still increasing. The listener
+answers first packets with a stateless Retry and counts each peer (IPv4 address or IPv6
+/64) before taking a global pending slot. Behavior tests:
+[`tests/sessions.rs`](../../tests/sessions.rs) over real loopback QUIC, plus the R01
+frame tests in [`tests/transport.rs`](../../tests/transport.rs). Mutation witnesses: the
+A05 blocks of [`scripts/check-rust.sh`](../../scripts/check-rust.sh). Handoff: R03 runs
+`HostAuthenticator::accept` or `ConnectorAuthenticator::connect` on its WSS control
+stream, reports `Transport::Wss`, refuses with `close_reason()`, falls back only when
+`permits_fallback()`, and on the host calls `SessionHandle::activate` as the last step
+of its bind, as `bind_quic` does. WSS channel binding: the connector runs an inner TLS
+1.3 session inside the WebSocket, authenticated with the same pinned host
+certificate/TrustRoot as QUIC; the A05 transcript binds to the inner TLS exporter. The
+CDN terminates only the outer TLS. Implemented as a follow-up to R03. A06 supplies
+leases (still a static list in the session context; a lease-update frame is A06's),
+passes `SessionHandle::device()` to `request_route`/`release_route`, and checks
+`SessionHandle::is_current()` before dispatch. A07 owns `Arc<Mutex<Store>>` and the
+policy `Clock`, calls `SessionOwner::process_disconnects` at startup and after every
+revocation, and `shutdown` on drain. C02 supplies the pinned host key, enrollment ID and
+a `DeviceSigner`, and loops with `ReconnectPolicy`. Residual: SQLite runs on the async
+caller under a blocking mutex; a connector that confirms the admission and then fails to
+bind still supersedes its predecessor (it holds the device key and retries); session
+issuance is not audited; the connector's admission expiry is measured from receipt;
+`tests/sessions.rs` needs the whole 127.0.0.0/8 on loopback (Linux, as in CI).
 
 ## A06 — Reservations, leases and dispatch
 

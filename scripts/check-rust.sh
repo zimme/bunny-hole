@@ -535,13 +535,13 @@ require_failed_test retry_and_fallback_follow_the_failure_kind_and_backoff_is_bo
 cp src/session/mod.rs "$work/src/session/mod.rs"
 
 # Issuance runs the final active-device check inside its transaction.
-sed 's/let revision = check_enrollment_active(tx, enrollment, device)?;/let revision = 1;/' \
+sed 's/                other => other?,/                _ => 1,/' \
   src/session/store.rs > "$work/src/session/store.rs"
 require_failed_test unknown_foreign_pending_and_revoked_enrollments_are_refused_with_typed_reasons --test sessions
 cp src/session/store.rs "$work/src/session/store.rs"
 
-# A new generation becomes the enrollment's current one, so the older cannot bind.
-sed 's/            slot.current.advance(issue.generation);//' \
+# Activation makes the new generation current, so the older cannot bind.
+sed 's/        slot.current.advance(self.generation);//' \
   src/session/owner.rs > "$work/src/session/owner.rs"
 require_failed_test out_of_order_completion_and_late_release_never_displace_the_newer_session --test sessions
 cp src/session/owner.rs "$work/src/session/owner.rs"
@@ -554,7 +554,7 @@ require_failed_test out_of_order_completion_and_late_release_never_displace_the_
 cp src/session/owner.rs "$work/src/session/owner.rs"
 
 # Revocation work cancels the live session with Revoked.
-sed 's/active.trigger.cancel(CloseReason::Revoked);/();/' \
+sed 's/slot.cancel_all(CloseReason::Revoked, &mut released);/std::mem::forget(slot);/' \
   src/session/owner.rs > "$work/src/session/owner.rs"
 require_failed_test revocation_closes_the_live_session_and_acknowledges_its_work --test sessions
 cp src/session/owner.rs "$work/src/session/owner.rs"
@@ -571,10 +571,57 @@ sed 's/if \*count >= self.max {/if false {/' \
 require_failed_test per_peer_pending_cap_refuses_excess_and_frees_on_bind_or_drop --test sessions
 cp src/session/peers.rs "$work/src/session/peers.rs"
 
+# A05 review: shutdown fences issuance and activation under the slots lock.
+sed 's/if state.closed {/if false {/' \
+  src/session/owner.rs > "$work/src/session/owner.rs"
+require_failed_test shutdown_fences_issuance_and_activation --test sessions
+cp src/session/owner.rs "$work/src/session/owner.rs"
+
+# A pending session that drops unbound leaves the live one in place.
+sed 's/let removed = slot.pending.remove(&self.generation);/let removed = slot.active.take();/' \
+  src/session/owner.rs > "$work/src/session/owner.rs"
+require_failed_test a_newer_handshake_that_never_binds_leaves_the_live_session_in_place --test sessions
+cp src/session/owner.rs "$work/src/session/owner.rs"
+
+# The host installs a session only after the connector confirmed the admission.
+sed '/Phase 4: the connector confirms/,/^        }$/d' \
+  src/session/handshake.rs > "$work/src/session/handshake.rs"
+require_failed_test a_newer_handshake_that_never_binds_leaves_the_live_session_in_place --test sessions
+cp src/session/handshake.rs "$work/src/session/handshake.rs"
+
+# Shutdown reports only its own cleanup timeouts.
+sed 's/                blocked += 1;/                blocked = self.blocked_cleanups();/' \
+  src/session/owner.rs > "$work/src/session/owner.rs"
+require_failed_test shutdown_counts_only_its_own_blocked_cleanups --test sessions
+cp src/session/owner.rs "$work/src/session/owner.rs"
+
+# An expired approval window is terminal, not "pending".
+sed 's/PolicyError::Expired => HandshakeError::ApprovalExpired,/PolicyError::Expired => HandshakeError::PendingApproval,/' \
+  src/session/handshake.rs > "$work/src/session/handshake.rs"
+require_failed_test unknown_foreign_pending_and_revoked_enrollments_are_refused_with_typed_reasons --test sessions
+cp src/session/handshake.rs "$work/src/session/handshake.rs"
+
+# One peer cannot hold every global pending slot.
+sed 's/PeerLimiter::new(options.max_pending_per_peer)/PeerLimiter::new(u32::MAX)/' \
+  src/quic/endpoint.rs > "$work/src/quic/endpoint.rs"
+require_failed_test one_peer_cannot_exhaust_the_global_pending_slots --test sessions
+cp src/quic/endpoint.rs "$work/src/quic/endpoint.rs"
+
+# The v4 triggers keep the durable generation from moving back or being deleted.
+sed 's/^WHEN NEW.high_water <= OLD.high_water$/WHEN 0/' \
+  src/store/v4.sql > "$work/src/store/v4.sql"
+require_failed_test the_durable_generation_never_moves_back_or_disappears --test sessions
+cp src/store/v4.sql "$work/src/store/v4.sql"
+
+sed "s/    SELECT RAISE(ABORT, 'session generation cannot be deleted');/    SELECT 1;/" \
+  src/store/v4.sql > "$work/src/store/v4.sql"
+require_failed_test the_durable_generation_never_moves_back_or_disappears --test sessions
+cp src/store/v4.sql "$work/src/store/v4.sql"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 87 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 87), ran $rejected" >&2
+[ "$rejected" -ge 95 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 95), ran $rejected" >&2
   exit 1
 }
 
