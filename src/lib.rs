@@ -8,6 +8,7 @@ pub mod cli;
 pub mod client;
 pub mod config;
 pub mod discovery;
+pub mod http_bridge;
 pub mod identity;
 pub mod owner;
 pub mod policy;
@@ -18,6 +19,7 @@ pub mod store;
 pub mod stream;
 pub mod tcp;
 pub mod transport;
+pub mod udp;
 pub mod wss;
 
 mod tls_config;

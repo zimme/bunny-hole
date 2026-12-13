@@ -141,6 +141,12 @@ pub enum QuicError {
     Unbound,
     /// The admission needs datagrams but the endpoint has them disabled.
     DatagramsUnsupported,
+    /// One datagram exceeds the negotiated size.
+    DatagramTooLarge,
+    /// The bounded QUIC datagram queue is full or did not make progress in time.
+    DatagramQueueFull,
+    /// No inbound QUIC datagram arrived before the operation deadline.
+    DatagramTimeout,
     /// The lease set is inconsistent.
     Leases(AdmitError),
     /// The session was cancelled (for example revoked) before it was bound.
@@ -163,6 +169,9 @@ impl fmt::Display for QuicError {
             Self::TransportMismatch => f.write_str("negotiated transport is not QUIC"),
             Self::Unbound => f.write_str("negotiation lacks acknowledged limits"),
             Self::DatagramsUnsupported => f.write_str("datagrams are not enabled on this endpoint"),
+            Self::DatagramTooLarge => f.write_str("datagram exceeds the negotiated size"),
+            Self::DatagramQueueFull => f.write_str("datagram queue is full"),
+            Self::DatagramTimeout => f.write_str("datagram receive deadline exceeded"),
             Self::Leases(e) => write!(f, "invalid leases: {e}"),
             Self::Cancelled(r) => write!(f, "session cancelled before bind ({r:?})"),
         }

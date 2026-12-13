@@ -928,6 +928,9 @@ fn every_quic_and_wss_failure_is_classified_and_only_unavailability_falls_back()
         (QuicError::TransportMismatch, Protocol),
         (QuicError::Unbound, Protocol),
         (QuicError::DatagramsUnsupported, Protocol),
+        (QuicError::DatagramTooLarge, Protocol),
+        (QuicError::DatagramQueueFull, Protocol),
+        (QuicError::DatagramTimeout, Protocol),
     ];
     for (error, class) in quic {
         assert_eq!(classify_quic(&error), class, "{error:?}");

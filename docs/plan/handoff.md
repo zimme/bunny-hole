@@ -4,6 +4,25 @@ State at the end of the first coordination session (2026-12-13). Read this with 
 [queue](README.md). The queue rows carry the evidence links; this page carries what the
 rows do not: decisions, open risks, human steps and working practice.
 
+## Current integration checkpoint
+
+The [Rust image check](../../scripts/check-rust-image.sh) runs discovery and health on
+separate management and application sockets with a non-root host. The
+[client TLS test](../../src/client/tests.rs) covers pinning and pending enrollment, and
+the [process test](../../tests/control.rs) exercises signed enrollment status.
+[TCP](../../tests/tcp.rs), [HTTP](../../tests/http_bridge.rs) and
+[UDP](../../tests/udp.rs) forwarding are library components. The host still returns 404
+for application traffic. Do not publish this as a working tunnel.
+
+Next, mount the owner API against the same SQLite owner, connect the dashboard to real
+approval and grant actions, and bind the authenticated session transport. Tie lease
+changes and revocation to dispatch and cancellation before exposing a public listener.
+Then exercise the packaged host and connector together on Compose. The release workflow
+still targets the reference images. The Release environment has one required reviewer
+and permits stable and evaluation tags. Recheck those protections before tagging.
+
+The sections below record earlier checkpoints and their original assignments.
+
 ## Follow-up after the first handoff
 
 The [authenticated session test](../../tests/sessions.rs) connects through independent
@@ -65,23 +84,4 @@ O03 so that only new code is tested.
 
 - Require the CI checks `rust`, `supply-chain`, `workflow-policy`, `secret-scan` and
   `review` in branch protection. None has been confirmed to run on GitHub yet.
-- Decide the Pull Zone topology (O06): the worker key can detach the management hostname
-  while it shares a Pull Zone with application hostnames.
-- Decide ring versus a post-quantum key exchange provider before public endpoints.
-- Approve the hosted report (G2) and the stable release (G3) in GitHub Actions.
-- Update `docs/threat-model.md`; it still describes the Deno and FRP design.
-
-## Working practice that paid off
-
-- No local Rust toolchain is required: `sh scripts/rust-docker.sh '<cmd>'` runs any
-  command in the pinned CI container.
-- Every security ticket got an independent adversarial review with probes and extra
-  mutants; each review found real defects. Keep doing this for A06, A07, R04–R06 and the
-  inner TLS change.
-- Serialize edits to `Cargo.toml`, `Cargo.lock`, `scripts/check-rust.sh`, schema
-  migrations and this queue. Witness-count conflicts are resolved by keeping all
-  witnesses and setting the minimum to the declared count.
-- A witness whose test awaits a peer must bound the wait with a timeout, or a broken
-  guard hangs the whole check instead of failing it.
-- When stopping an agent, also stop any Docker container it started; the container keeps
-  running otherwise.
+- Decide the Pull Zone topology (O0

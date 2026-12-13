@@ -101,7 +101,10 @@ pub fn classify_quic(error: &QuicError) -> FailureClass {
         QuicError::Config(_)
         | QuicError::TransportMismatch
         | QuicError::Unbound
-        | QuicError::DatagramsUnsupported => FailureClass::Protocol,
+        | QuicError::DatagramsUnsupported
+        | QuicError::DatagramTooLarge
+        | QuicError::DatagramQueueFull
+        | QuicError::DatagramTimeout => FailureClass::Protocol,
     }
 }
 

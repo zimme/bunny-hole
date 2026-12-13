@@ -820,10 +820,22 @@ sed 's/if !confirm(origin, \&host_fingerprint(host)) {/if false {/' src/client/m
 require_failed_test client::tests::pairing_requires_tls_confirmation_and_persistent_host_identity --lib
 cp src/client/mod.rs "$work/src/client/mod.rs"
 
+sed 's/if !host.eq_ignore_ascii_case(\&route.public_host) {/if false {/' src/http_bridge.rs > "$work/src/http_bridge.rs"
+require_failed_test malformed_or_mismatched_host_authorities_fail_before_origin_connect --test http_bridge
+sed 's/name.starts_with("x-bunny-hole-")/false/' src/http_bridge.rs > "$work/src/http_bridge.rs"
+require_failed_test streams_sse_and_preserves_application_headers_while_stripping_spoofing --test http_bridge
+cp src/http_bridge.rs "$work/src/http_bridge.rs"
+
+sed 's/if !datagrams_negotiated {/if false {/' src/udp.rs > "$work/src/udp.rs"
+require_failed_test udp_requires_negotiated_datagrams --test udp
+sed 's/if dispatch.generation != self.generation || self.cancel.is_cancelled() {/if self.cancel.is_cancelled() {/' src/udp.rs > "$work/src/udp.rs"
+require_failed_test malformed_unknown_oversized_and_stale_packets_are_rejected --test udp
+cp src/udp.rs "$work/src/udp.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 134 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 134), ran $rejected" >&2
+[ "$rejected" -ge 138 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 138), ran $rejected" >&2
   exit 1
 }
 

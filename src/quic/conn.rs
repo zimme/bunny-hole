@@ -59,6 +59,8 @@ pub(super) struct Link {
     local_reason: AtomicU8,
     operation_timeout: Duration,
     max_write: usize,
+    datagrams: std::sync::atomic::AtomicBool,
+    max_datagram_bytes: std::sync::atomic::AtomicUsize,
 }
 
 impl Link {
@@ -68,6 +70,8 @@ impl Link {
             local_reason: AtomicU8::new(0),
             operation_timeout: limits.operation_timeout(),
             max_write: limits.max_stream_frame_bytes() as usize,
+            datagrams: std::sync::atomic::AtomicBool::new(false),
+            max_datagram_bytes: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -384,6 +388,7 @@ impl PendingConnection {
         if let Some(reason) = admitted.cancel.reason() {
             return Err(self.reject(reason, QuicError::Cancelled(reason)));
         }
+
         let expected = match self.link.export_binding(admitted.session) {
             Ok(binding) => binding,
             Err(e) => return Err(self.reject(CloseReason::Internal, e)),
@@ -418,6 +423,13 @@ impl PendingConnection {
             return Err(self.reject(reason, QuicError::Cancelled(reason)));
         }
 
+        self.link
+            .datagrams
+            .store(admitted.negotiated.udp_available(), Ordering::Release);
+        self.link.max_datagram_bytes.store(
+            admitted.negotiated.max_datagram_bytes().unwrap_or(0) as usize,
+            Ordering::Release,
+        );
         self.bound = true;
         drop(self.slot.take());
         drop(self.peer.take());
@@ -557,6 +569,33 @@ impl QuicSession {
             .context
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Send one bounded QUIC datagram after R01 negotiated UDP for this session.
+    pub fn send_datagram(&self, datagram: Vec<u8>) -> Result<(), QuicError> {
+        let link = &self.shared.link;
+        if !link.datagrams.load(Ordering::Acquire) {
+            return Err(QuicError::DatagramsUnsupported);
+        }
+        if datagram.len() > link.max_datagram_bytes.load(Ordering::Acquire) {
+            return Err(QuicError::DatagramTooLarge);
+        }
+        link.conn
+            .send_datagram(datagram.into())
+            .map_err(|_| QuicError::DatagramQueueFull)
+    }
+
+    /// Receive one QUIC datagram; callers must validate its association envelope.
+    pub async fn recv_datagram(&self) -> Result<Vec<u8>, QuicError> {
+        let link = &self.shared.link;
+        if !link.datagrams.load(Ordering::Acquire) {
+            return Err(QuicError::DatagramsUnsupported);
+        }
+        timeout(link.operation_timeout, link.conn.read_datagram())
+            .await
+            .map_err(|_| QuicError::DatagramTimeout)?
+            .map(|bytes| bytes.to_vec())
+            .map_err(|_| QuicError::Closed)
     }
 
     async fn accept_stream(&self) -> Result<QuicStream, StreamError> {

@@ -223,3 +223,17 @@ environment and method.
 `R01 → R02 → (R04, R05, R06)` and `R01 → R03`; then `R07 → R08`. R03 can proceed
 alongside R02 after R01. R04–R06 may proceed independently after R02 and A06; R05/R06
 must keep their protocol-specific authorization and exposure tests with their behavior.
+
+## Local bridge evidence
+
+The [HTTP bridge tests](../../tests/http_bridge.rs) cover an event delivered before the
+origin finishes, application headers, internal header removal, exact authority, method
+restrictions, header saturation and oversized declared responses. The caller must supply
+a verified origin connection and revalidate the lease. Public WebSocket upgrades, a
+production HTTPS origin adapter and live listener dispatch remain open.
+
+The [UDP bridge tests](../../tests/udp.rs) include loopback QUIC datagrams and a
+connected local UDP origin. Association admission still belongs to the session owner. It
+must recheck the route and generation before opening a socket and cancel workers on
+revocation. The public UDP listener, viewer tuple mapping and hosted packet delivery
+remain open. These tests make no claim about Bunny network support.

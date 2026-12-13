@@ -30,8 +30,8 @@ lists the exact finished portion. Treat the examples as design targets.
 | [x]  | O01 → O02, O04                       | Clean reproducible build, dependency gates and offline ownership inventory. [Delivery check](../../scripts/check-delivery.sh), [supply chain](../../scripts/check-supply-chain.sh), [workflow policy](../../scripts/check-workflows.sh), [provisioning inventory](../../templates/bunny-deployment/PROVISIONING.md); permission rows marked UNVERIFIED await a human dashboard check. |
 | [x]  | A02 → A03 → A04                      | A new device can be verified and granted exact rights. Approval races fail closed. A02 [enrollment](../../tests/enrollment.rs), A03 [owner](../../tests/owner.rs) and A04 [grant](../../tests/grants.rs) tests pass with review fixes; descriptor HTTPS serving moved to A07. Open: see [handoff](handoff.md).                                                                        |
 | [ ]  | R01 → A05 → A06                      | Versioned frames, one authenticated session owner, conditional route leases. Partial: R01 done ([transport tests](../../tests/transport.rs)); A05 done ([session tests](../../tests/sessions.rs)) over QUIC and WSS. A06 durable reservations and lease/quarantine sweep implemented ([lease test](../../tests/grants.rs)), runtime provisioning and dispatch integration remain.     |
-| [ ]  | A07, C02                             | [Proposed API](../rfcs/control.openapi.yaml), [contract tests](../../tests/rust_control_contract_test.ts) and [admission limits](../../src/api/mod.rs) exist. [Local pairing](../../src/client/tests.rs) and [host process](../../tests/control.rs) tests cover pending registration. Owner commands, device status and session integration remain open.                              |
-| [ ]  | R02, R03 → R04, R05, R06 → R07 → R08 | [QUIC](../../tests/quic.rs) and [inner TLS over WSS](../../tests/wss.rs) have local transport tests. [TCP forwarding](../../tests/tcp.rs) still needs live lease cancellation and dispatch integration. HTTP, UDP, load and hosted validation remain open.                                                                                                                            |
+| [ ]  | A07, C02                             | [Proposed API](../rfcs/control.openapi.yaml), [contract tests](../../tests/rust_control_contract_test.ts) and [admission limits](../../src/api/mod.rs) exist. [Local pairing](../../src/client/tests.rs) and [host process](../../tests/control.rs) tests cover pending registration. Signed status reads are available. Owner commands and session integration remain open.          |
+| [ ]  | R02, R03 → R04, R05, R06 → R07 → R08 | [QUIC](../../tests/quic.rs) and [inner TLS over WSS](../../tests/wss.rs) have local transport tests. [TCP forwarding](../../tests/tcp.rs) still needs live lease cancellation and dispatch integration. [HTTP and SSE](../../tests/http_bridge.rs) and [UDP](../../tests/udp.rs) have isolated bridge tests. Live dispatch, load and hosted validation remain open.                   |
 | [ ]  | C03 → C04, C05 → C06                 | Two CLI callers share a session. An owner sees and controls actual exposure.                                                                                                                                                                                                                                                                                                          |
 | [ ]  | C07 → C08                            | Compose and Kubernetes apply independent deltas and survive discovery failures.                                                                                                                                                                                                                                                                                                       |
 | [ ]  | O03 → O05, O06, O07 → G1             | Offline packaged deployment and recovery pass without live credentials.                                                                                                                                                                                                                                                                                                               |
@@ -41,9 +41,10 @@ lists the exact finished portion. Treat the examples as design targets.
 **Next parallel assignments.** The control owner can freeze the A07 OpenAPI contract
 while the route owner connects A06 to session cancellation and the provisioning worker.
 The forwarding owner can exercise the R04 stream pump against real lease events and
-begin the R05 HTTP bridge. An independent reviewer should check the inner TLS and lease
-boundaries before public traffic. Keep C09 behind the executable and local control
-protocol. See the [coordination handoff](handoff.md) for deployment gates.
+connect the HTTP and UDP bridges to admitted sessions. An independent reviewer should
+check the inner TLS and lease boundaries before public traffic. Keep C09 behind the
+executable and local control protocol. See the [coordination handoff](handoff.md) for
+deployment gates.
 
 **First demonstration.** After A07, C02–C06, R02 and the HTTP portion of R05, use local
 certificates, a fake provisioner and SQLite. Pair with a test owner, grant a single
@@ -108,6 +109,4 @@ Stop on a conflicting contract and identify the conflicting clauses.
 
 For Rust run `sh scripts/check-rust.sh` with the CI toolchain. Until O08, retain the
 existing Compose validation described in [AGENTS.md](../../AGENTS.md). Test the exact
-integrated tree including new files. Confirm the security witness fails for the intended
-reason and never weaken a check. Record a skipped platform or missing capability
-explicitly. For each ga
+integrated tree including new files. Conf

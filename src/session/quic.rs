@@ -27,6 +27,9 @@ fn bind_error(error: QuicError) -> HandshakeError {
         | QuicError::TransportMismatch
         | QuicError::Unbound
         | QuicError::DatagramsUnsupported
+        | QuicError::DatagramTooLarge
+        | QuicError::DatagramQueueFull
+        | QuicError::DatagramTimeout
         | QuicError::Leases(_) => HandshakeError::Protocol,
         QuicError::Config(_) | QuicError::Bind | QuicError::Tls | QuicError::Handshake => {
             HandshakeError::Internal
