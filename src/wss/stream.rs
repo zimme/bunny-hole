@@ -485,13 +485,21 @@ mod tests {
         let (server_tx, server_rx) = oneshot::channel();
         tokio::spawn(drive(client, true, client_tx));
         tokio::spawn(drive(server, false, server_tx));
-        let mut raw = client_rx.await.unwrap();
-        raw.write_all(first).await.unwrap();
-        raw.flush().await.unwrap();
-        let theirs = server_rx.await.unwrap();
+        let mut raw = within(client_rx).await.unwrap();
+        within(raw.write_all(first)).await.unwrap();
+        within(raw.flush()).await.unwrap();
+        let theirs = within(server_rx).await.unwrap();
         let link = Link::new(&Limits::default());
         let stream = WssStream::new(theirs, Arc::clone(&link), Permits::none());
         (stream, raw, link)
+    }
+
+    /// Every wait on the peer is bounded, so a broken guard fails the test instead of
+    /// hanging it.
+    async fn within<F: std::future::Future>(f: F) -> F::Output {
+        tokio::time::timeout(std::time::Duration::from_secs(5), f)
+            .await
+            .expect("timed out waiting on the peer")
     }
 
     fn error_of(result: io::Result<impl Sized>) -> StreamError {
@@ -502,14 +510,14 @@ mod tests {
     async fn a_yamux_end_without_the_end_frame_is_a_reset_not_a_clean_end() {
         let (mut stream, mut raw, _link) = pair(&[TAG_DATA, 0, 2, b'h', b'i']).await;
         // The peer's half closes cleanly at the Yamux level, but never sent END.
-        raw.close().await.unwrap();
+        within(raw.close()).await.unwrap();
         let mut got = [0u8; 2];
-        AsyncReadExt::read_exact(&mut stream, &mut got)
+        within(AsyncReadExt::read_exact(&mut stream, &mut got))
             .await
             .unwrap();
         assert_eq!(&got, b"hi");
         let mut rest = Vec::new();
-        let result = AsyncReadExt::read_to_end(&mut stream, &mut rest).await;
+        let result = within(AsyncReadExt::read_to_end(&mut stream, &mut rest)).await;
         assert_eq!(error_of(result), StreamError::Reset(CloseReason::Cancelled));
     }
 
@@ -517,14 +525,14 @@ mod tests {
     async fn the_end_frame_is_a_clean_end_and_a_reset_frame_carries_its_reason() {
         let (mut stream, raw, _link) = pair(&[TAG_DATA, 0, 1, b'x', TAG_END, 0, 0]).await;
         let mut all = Vec::new();
-        AsyncReadExt::read_to_end(&mut stream, &mut all)
+        within(AsyncReadExt::read_to_end(&mut stream, &mut all))
             .await
             .unwrap();
         assert_eq!(all, b"x");
         drop(raw);
         let reason = reason_code(CloseReason::RouteGone) as u8;
         let (mut stream, _raw, _link) = pair(&[TAG_RESET, 0, reason]).await;
-        let result = AsyncReadExt::read_to_end(&mut stream, &mut Vec::new()).await;
+        let result = within(AsyncReadExt::read_to_end(&mut stream, &mut Vec::new())).await;
         assert_eq!(error_of(result), StreamError::Reset(CloseReason::RouteGone));
     }
 
@@ -536,7 +544,7 @@ mod tests {
         frame.extend_from_slice(&[TAG_END, 0, 0]);
         let (mut stream, _raw, _link) = pair(&frame).await;
         let mut all = Vec::new();
-        AsyncReadExt::read_to_end(&mut stream, &mut all)
+        within(AsyncReadExt::read_to_end(&mut stream, &mut all))
             .await
             .unwrap();
         assert_eq!(all.len(), MAX_CHUNK);
@@ -553,7 +561,7 @@ mod tests {
         ];
         for header in malformed {
             let (mut stream, _raw, _link) = pair(&header).await;
-            let result = AsyncReadExt::read_to_end(&mut stream, &mut Vec::new()).await;
+            let result = within(AsyncReadExt::read_to_end(&mut stream, &mut Vec::new())).await;
             assert_eq!(
                 error_of(result),
                 StreamError::Reset(CloseReason::ProtocolError),
@@ -561,12 +569,12 @@ mod tests {
             );
             // The stream is dead afterwards: later reads and writes fail too.
             let mut byte = [0u8; 1];
-            let again = AsyncReadExt::read(&mut stream, &mut byte).await;
+            let again = within(AsyncReadExt::read(&mut stream, &mut byte)).await;
             assert_eq!(
                 error_of(again),
                 StreamError::Reset(CloseReason::ProtocolError)
             );
-            let write = AsyncWriteExt::write(&mut stream, b"x").await;
+            let write = within(AsyncWriteExt::write(&mut stream, b"x")).await;
             assert_eq!(
                 error_of(write),
                 StreamError::Reset(CloseReason::ProtocolError)
@@ -583,14 +591,20 @@ mod tests {
         let closed = StreamError::SessionClosed(CloseReason::Revoked);
         let mut buf = [0u8; 8];
         assert_eq!(
-            error_of(AsyncReadExt::read(&mut stream, &mut buf).await),
+            error_of(within(AsyncReadExt::read(&mut stream, &mut buf)).await),
             closed
         );
         assert_eq!(
-            error_of(AsyncWriteExt::write(&mut stream, b"x").await),
+            error_of(within(AsyncWriteExt::write(&mut stream, b"x")).await),
             closed
         );
-        assert_eq!(error_of(AsyncWriteExt::flush(&mut stream).await), closed);
-        assert_eq!(error_of(AsyncWriteExt::shutdown(&mut stream).await), closed);
+        assert_eq!(
+            error_of(within(AsyncWriteExt::flush(&mut stream)).await),
+            closed
+        );
+        assert_eq!(
+            error_of(within(AsyncWriteExt::shutdown(&mut stream)).await),
+            closed
+        );
     }
 }

@@ -2074,7 +2074,10 @@ async fn a_closed_listener_delivers_no_connection_that_finished_late() {
         !matches!(upgraded, Ok(Ok(_))),
         "upgrade completed after close"
     );
-    assert_eq!(env.listener.accept().await.err(), Some(WssError::Closed));
+    let accepted = timeout(2 * SECOND, env.listener.accept())
+        .await
+        .expect("accept hung after close");
+    assert_eq!(accepted.err(), Some(WssError::Closed));
 }
 
 async fn raw_head(env: &Env, request: String) -> String {
