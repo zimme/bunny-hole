@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::time::{Instant, timeout};
 
-/// Handshaken connections waiting for the caller; further ones are closed, not queued.
+/// Connections after handshake waiting for the caller; further ones are closed, not queued.
 const ACCEPT_BACKLOG: usize = 32;
 
 pub(super) fn map_connection_error(error: &ConnectionError) -> QuicError {

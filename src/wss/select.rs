@@ -9,6 +9,7 @@
 
 use super::WssError;
 use crate::quic::QuicError;
+use crate::session::HandshakeError;
 use crate::stream::StreamError;
 use crate::transport::CloseReason;
 
@@ -56,6 +57,30 @@ pub fn select_after_quic(quic: Result<(), FailureClass>, identity: Identity) -> 
         }
         (Err(class), _) => Selection::Stop(class),
     }
+}
+
+/// Select WSS after a completed QUIC attempt only when A05 explicitly allows fallback.
+pub fn select_after_quic_handshake(error: &HandshakeError) -> Selection {
+    if error.permits_fallback() {
+        return Selection::Wss;
+    }
+    let class = match error {
+        HandshakeError::AuthenticationFailed | HandshakeError::NotEnrolled => {
+            FailureClass::Authentication
+        }
+        HandshakeError::PendingApproval
+        | HandshakeError::ApprovalExpired
+        | HandshakeError::Revoked
+        | HandshakeError::Superseded
+        | HandshakeError::Refused(CloseReason::PendingApproval)
+        | HandshakeError::Refused(CloseReason::ApprovalExpired)
+        | HandshakeError::Refused(CloseReason::Revoked)
+        | HandshakeError::Refused(CloseReason::Superseded)
+        | HandshakeError::Refused(CloseReason::RouteGone) => FailureClass::Policy,
+        HandshakeError::Refused(reason) => classify_reason(*reason),
+        _ => FailureClass::Protocol,
+    };
+    Selection::Stop(class)
 }
 
 /// Classify a QUIC failure. Exhaustive, so a new variant must be classified here.

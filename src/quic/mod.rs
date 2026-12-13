@@ -12,7 +12,7 @@
 //!    `Limits::handshake_timeout`. Until it is bound the peer may open exactly one
 //!    bidirectional stream (the control stream), the connection receive window is one
 //!    stream window. The listener answers every first packet with a stateless QUIC
-//!    Retry, so no state is kept for an unvalidated source address; a validated
+//!    Retry, so no state is kept for a source address before validation; a validated
 //!    connection then takes one of its peer's `max_pending_per_peer` slots and, only
 //!    after that, one of the global `max_pending_handshakes` slots, and holds both until
 //!    bind or drop. Excess is refused at the first validated packet, so one peer cannot
@@ -92,10 +92,10 @@ pub struct QuicOptions {
     /// Enable QUIC datagrams (R06). Off by default; a negotiation that needs datagrams
     /// is refused when off.
     pub datagrams: bool,
-    /// Upper bound on unadmitted connections (address-validated, until bind or drop).
+    /// Upper bound on pending connections (address-validated, until bind or drop).
     /// Excess is refused.
     pub max_pending_handshakes: u32,
-    /// Upper bound on unadmitted connections from one peer (an IPv4 address or an IPv6
+    /// Upper bound on pending connections from one peer (an IPv4 address or an IPv6
     /// /64), counted from the Retry-validated first packet, before the global slot,
     /// until bind or drop. Excess is refused.
     pub max_pending_per_peer: u32,

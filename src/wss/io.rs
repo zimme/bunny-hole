@@ -115,6 +115,12 @@ pub(super) struct Bounded<S> {
 pub(super) struct Disarm(Arc<AtomicUsize>);
 
 impl Disarm {
+    /// Keep a separate aggregate budget across every WebSocket frame, including
+    /// control frames, until the pinned inner TLS handshake has succeeded.
+    pub(super) fn begin_inner_tls(&self) {
+        self.0.store(64 * 1024, Ordering::Release);
+    }
+
     pub(super) fn disarm(&self) {
         self.0.store(usize::MAX, Ordering::Release);
     }
@@ -201,6 +207,157 @@ pub(super) struct WsIo {
     rbuf: Bytes,
     wbuf: Vec<u8>,
     close_sent: bool,
+}
+
+/// Adapts the futures-IO WebSocket adapter to tokio-IO for rustls.
+pub(super) struct FuturesToTokio<T>(pub(super) T);
+
+impl<T: AsyncRead + Unpin> TokioRead for FuturesToTokio<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        // Fill the caller's buffer directly, preserving already-filled bytes.
+        match Pin::new(&mut self.0).poll_read(cx, buf.initialize_unfilled()) {
+            Poll::Ready(Ok(n)) => {
+                buf.advance(n);
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<T: AsyncWrite + Unpin> TokioWrite for FuturesToTokio<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_close(cx)
+    }
+}
+
+/// rustls uses tokio-IO but Yamux uses futures-IO; bridge only at this boundary.
+pub(super) struct TokioToFutures<T>(pub(super) T);
+
+impl<T: TokioRead + Unpin> AsyncRead for TokioToFutures<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        let mut read_buf = ReadBuf::new(buf);
+        match Pin::new(&mut self.0).poll_read(cx, &mut read_buf) {
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(read_buf.filled().len())),
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<T: TokioWrite + Unpin> AsyncWrite for TokioToFutures<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+type InnerClient = tokio_rustls::client::TlsStream<FuturesToTokio<WsIo>>;
+type InnerServer = tokio_rustls::server::TlsStream<FuturesToTokio<WsIo>>;
+
+/// TLS 1.3 layered over the WebSocket byte stream. Yamux carries only this protected IO.
+pub(super) enum InnerTlsIo {
+    Client(InnerClient),
+    Server(InnerServer),
+}
+
+impl InnerTlsIo {
+    pub(super) fn alpn_protocol(&self) -> Option<&[u8]> {
+        match self {
+            Self::Client(stream) => stream.get_ref().1.alpn_protocol(),
+            Self::Server(stream) => stream.get_ref().1.alpn_protocol(),
+        }
+    }
+
+    pub(super) fn export(&self, out: &mut [u8], label: &[u8]) -> Result<(), rustls::Error> {
+        match self {
+            Self::Client(stream) => stream
+                .get_ref()
+                .1
+                .export_keying_material(out, label, None)
+                .map(|_| ()),
+            Self::Server(stream) => stream
+                .get_ref()
+                .1
+                .export_keying_material(out, label, None)
+                .map(|_| ()),
+        }
+    }
+}
+
+impl TokioRead for InnerTlsIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Client(stream) => Pin::new(stream).poll_read(cx, buf),
+            Self::Server(stream) => Pin::new(stream).poll_read(cx, buf),
+        }
+    }
+}
+
+impl TokioWrite for InnerTlsIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match &mut *self {
+            Self::Client(stream) => Pin::new(stream).poll_write(cx, buf),
+            Self::Server(stream) => Pin::new(stream).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Client(stream) => Pin::new(stream).poll_flush(cx),
+            Self::Server(stream) => Pin::new(stream).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Client(stream) => Pin::new(stream).poll_shutdown(cx),
+            Self::Server(stream) => Pin::new(stream).poll_shutdown(cx),
+        }
+    }
 }
 
 impl WsIo {

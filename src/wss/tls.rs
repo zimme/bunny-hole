@@ -1,18 +1,17 @@
-//! TLS material for WSS: an explicit trust root on the client and a certificate chain
-//! with a PKCS#8 key on the server. TLS 1.3 only, ring crypto provider, no client
-//! certificates (the device is authenticated by A05), no tickets, no early data, and
-//! ALPN `http/1.1` for the WebSocket upgrade.
+//! TLS material for WSS: separately configured outer CDN trust and the pinned inner host
+//! identity. The inner TLS 1.3 session uses the QUIC trust root and a dedicated ALPN;
+//! the outer TLS 1.3 session uses HTTP/1.1 for the WebSocket upgrade.
 //!
-//! These mirror the R02 types of the same names; they are separate so neither transport
-//! module depends on the other's TLS framing.
+//! Configuration construction is shared with QUIC; its ALPN and framing remain separate.
 
 use super::WssError;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::CertificateDer;
 use std::fmt;
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
-const ALPN_HTTP1: &[u8] = b"http/1.1";
+pub(super) const ALPN_HTTP1: &[u8] = b"http/1.1";
+pub(super) const ALPN_INNER: &[u8] = b"bunny-hole-inner.v1";
 
 /// The one certificate (or issuing CA) a client accepts. There are no other roots.
 #[derive(Clone)]
@@ -29,20 +28,23 @@ impl TrustRoot {
     }
 
     pub(super) fn client_config(&self) -> Result<Arc<rustls::ClientConfig>, WssError> {
-        let mut roots = rustls::RootCertStore::empty();
-        roots
-            .add(self.0.clone())
-            .map_err(|_| WssError::Config("trust root is not a valid certificate"))?;
-        let mut config = rustls::ClientConfig::builder_with_provider(provider())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|_| WssError::Config("TLS 1.3 unavailable"))?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        config.alpn_protocols = vec![ALPN_HTTP1.to_vec()];
-        config.resumption = rustls::client::Resumption::disabled();
-        config.enable_early_data = false;
-        Ok(Arc::new(config))
+        self.client_config_for(ALPN_HTTP1)
     }
+
+    fn client_config_for(&self, alpn: &[u8]) -> Result<Arc<rustls::ClientConfig>, WssError> {
+        crate::tls_config::client(&self.0, alpn)
+            .map(Arc::new)
+            .map_err(WssError::Config)
+    }
+}
+
+pub(super) fn client_config_for_certificate(
+    certificate: &CertificateDer<'static>,
+    alpn: &[u8],
+) -> Result<Arc<rustls::ClientConfig>, WssError> {
+    crate::tls_config::client(certificate, alpn)
+        .map(Arc::new)
+        .map_err(WssError::Config)
 }
 
 impl fmt::Debug for TrustRoot {
@@ -71,17 +73,17 @@ impl ServerTls {
     }
 
     pub(super) fn server_config(&self) -> Result<Arc<rustls::ServerConfig>, WssError> {
-        let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(self.key.to_vec()));
-        let mut config = rustls::ServerConfig::builder_with_provider(provider())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|_| WssError::Config("TLS 1.3 unavailable"))?
-            .with_no_client_auth()
-            .with_single_cert(self.chain.clone(), key)
-            .map_err(|_| WssError::Config("certificate and key do not form a valid identity"))?;
-        config.alpn_protocols = vec![ALPN_HTTP1.to_vec()];
-        config.send_tls13_tickets = 0;
-        config.max_early_data_size = 0;
-        Ok(Arc::new(config))
+        self.server_config_for(ALPN_HTTP1)
+    }
+
+    pub(super) fn inner_server_config(&self) -> Result<Arc<rustls::ServerConfig>, WssError> {
+        self.server_config_for(ALPN_INNER)
+    }
+
+    fn server_config_for(&self, alpn: &[u8]) -> Result<Arc<rustls::ServerConfig>, WssError> {
+        crate::tls_config::server(&self.chain, &self.key, alpn)
+            .map(Arc::new)
+            .map_err(WssError::Config)
     }
 }
 
@@ -91,12 +93,4 @@ impl fmt::Debug for ServerTls {
             .field("certificates", &self.chain.len())
             .finish_non_exhaustive()
     }
-}
-
-/// ring has no post-quantum key exchange, so rustls marks its provider deprecated. The
-/// classical X25519/secp256r1 groups are used deliberately (see the dependency review in
-/// docs/development.md); revisit if aws-lc-rs is adopted.
-#[allow(deprecated)]
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
 }

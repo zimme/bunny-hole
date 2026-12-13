@@ -10,7 +10,7 @@ ci=$(sed -n 's/.*container: rust:\([0-9.]*\)-.*/\1/p' .github/workflows/ci.yml |
 [ -n "$pinned" ] && [ "$pinned" = "$ci" ] || fail "rust-toolchain.toml ($pinned) != CI container ($ci)"
 
 # Only targets that CI builds may be claimed: no extra targets in the toolchain file.
-! grep -q '^targets' rust-toolchain.toml || fail "rust-toolchain.toml claims unbuilt targets"
+! grep -q '^targets' rust-toolchain.toml || fail "rust-toolchain.toml claims targets CI does not build"
 
 # No Deno runtime dependency in the Rust build, and no build scripts.
 [ ! -e build.rs ] || fail "build.rs is not allowed"

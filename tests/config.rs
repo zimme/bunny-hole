@@ -79,7 +79,7 @@ fn invalid_host_values_are_rejected_without_echoing_them() {
     for bad in [
         "d75a9801",
         "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A",
-        "z75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "z75a980182b10ab7d5412343c964073a0ee172f3daa62325af021a68f707511a",
         small_order,
     ] {
         let mut env = host_env();
@@ -133,8 +133,8 @@ fn connector_requires_state_and_defaults_only_the_socket() {
 #[test]
 fn unknown_prefixed_settings_are_rejected_but_foreign_names_are_ignored() {
     assert_eq!(
-        reject_unknown(["BUNNY_HOLE_DOMIAN", "PATH"], &HostConfig::KEYS),
-        Err(ConfigError::Unknown("BUNNY_HOLE_DOMIAN".into()))
+        reject_unknown(["BUNNY_HOLE_UNKNOWN", "PATH"], &HostConfig::KEYS),
+        Err(ConfigError::Unknown("BUNNY_HOLE_UNKNOWN".into()))
     );
     assert_eq!(reject_unknown(["PATH", DOMAIN], &HostConfig::KEYS), Ok(()));
 }

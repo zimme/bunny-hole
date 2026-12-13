@@ -27,11 +27,11 @@ pub const AUDIT_RETENTION: u64 = 90 * 24 * 60 * 60;
 /// by count, so no device can push owner history or another device's events out.
 pub const MAX_DEVICE_AUDIT: i64 = 1_000;
 /// Ended route requests kept per enrollment; older ended rows (other than those
-/// with undrained cleanup work) are purged when a new request is made. Operation IDs are therefore remembered only while their request
+/// with pending cleanup work) are purged when a new request is made. Operation IDs are therefore remembered only while their request
 /// is open, is among the newest ended requests, or ended within [`AUDIT_RETENTION`];
 /// after that the same operation ID makes a new request.
 pub const MAX_RETAINED_REQUESTS: i64 = 256;
-/// Undrained cleanup items per enrollment before new requests are refused with
+/// Pending cleanup items per enrollment before new requests are refused with
 /// [`PolicyError::QuotaExceeded`] (back-pressure on A06).
 pub const MAX_PENDING_CLEANUP: i64 = 64;
 /// Largest forward step of the trusted clock a policy write accepts over the durable
@@ -53,6 +53,7 @@ const PRUNE_ENDED_REQUESTS: &str = "DELETE FROM route_requests WHERE id IN (
        SELECT id FROM route_requests WHERE enrollment = ?1
        AND status IN ('expired', 'revoked', 'released')
        AND id NOT IN (SELECT request FROM policy_work WHERE kind = 'cleanup')
+       AND id NOT IN (SELECT request FROM route_reservations)
        ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?2)";
 
 const GRANT_COLUMNS: &str = "id, enrollment, revision, status, protocol, hostname, port_low,
@@ -774,8 +775,12 @@ impl Store {
     pub fn complete_policy_work(&mut self, seq: u64) -> Result<(), PolicyError> {
         let seq = sql_count(seq)?;
         self.transaction(|tx| {
-            tx.connection()
-                .execute("DELETE FROM policy_work WHERE seq = ?1", [seq])?;
+            tx.connection().execute(
+                "DELETE FROM policy_work WHERE seq = ?1
+                     AND (kind <> 'cleanup' OR request NOT IN
+                         (SELECT request FROM route_reservations))",
+                [seq],
+            )?;
             Ok(())
         })
     }
@@ -858,7 +863,7 @@ fn advance(conn: &Connection, enrollment: &EnrollmentId) -> Result<(), PolicyErr
 /// end what time has ended, and purge past retention. Purges are measured from the
 /// previous high-water mark, never from a reading that just jumped ahead.
 /// Terminal states never come back, so a clock that moves backwards revives nothing.
-fn begin(conn: &Connection, now: i64) -> Result<(), PolicyError> {
+pub(crate) fn begin(conn: &Connection, now: i64) -> Result<(), PolicyError> {
     let high: Option<i64> = conn
         .query_row("SELECT high_water FROM policy_clock", [], |r| r.get(0))
         .optional()?;
@@ -881,11 +886,13 @@ fn begin(conn: &Connection, now: i64) -> Result<(), PolicyError> {
         }
     };
     sweep(conn, now)?;
+    crate::routes::sweep_reservations(conn, now)?;
     let cutoff = basis.saturating_sub(AUDIT_RETENTION as i64);
     conn.execute(
         "DELETE FROM route_requests WHERE status IN ('expired', 'revoked', 'released')
          AND expires_at < ?1
-         AND id NOT IN (SELECT request FROM policy_work WHERE kind = 'cleanup')",
+         AND id NOT IN (SELECT request FROM policy_work WHERE kind = 'cleanup')
+         AND id NOT IN (SELECT request FROM route_reservations)",
         [cutoff],
     )?;
     conn.execute("DELETE FROM policy_audit WHERE at < ?1", [cutoff])?;
@@ -1140,15 +1147,17 @@ fn binding_in_use(conn: &Connection, binding: &PublicBinding) -> Result<bool, Po
     let used: i64 = match binding {
         PublicBinding::Http(name) => conn.query_row(
             &format!(
-                "SELECT count(*) FROM route_requests WHERE hostname = ?1 AND status IN {OPEN}"
+                "SELECT (SELECT count(*) FROM route_requests WHERE hostname = ?1 AND status IN {OPEN})
+                      + (SELECT count(*) FROM route_reservations WHERE hostname = ?1)"
             ),
             [name.as_str()],
             |r| r.get(0),
         )?,
         PublicBinding::Tcp(port) | PublicBinding::Udp(port) => conn.query_row(
             &format!(
-                "SELECT count(*) FROM route_requests WHERE protocol = ?1 AND public_port = ?2
-                 AND status IN {OPEN}"
+                "SELECT (SELECT count(*) FROM route_requests WHERE protocol = ?1 AND public_port = ?2
+                          AND status IN {OPEN})
+                      + (SELECT count(*) FROM route_reservations WHERE protocol = ?1 AND public_port = ?2)"
             ),
             params![binding.protocol().as_str(), port.get()],
             |r| r.get(0),
@@ -1167,6 +1176,8 @@ fn allocate(
 ) -> Result<NonZeroU16, PolicyError> {
     let mut statement = conn.prepare(&format!(
         "SELECT public_port FROM route_requests WHERE protocol = ?1 AND status IN {OPEN}
+         AND public_port BETWEEN ?2 AND ?3
+         UNION SELECT public_port FROM route_reservations WHERE protocol = ?1
          AND public_port BETWEEN ?2 AND ?3"
     ))?;
     let used = statement

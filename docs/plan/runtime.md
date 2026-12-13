@@ -100,6 +100,14 @@ opens; ping timeout, close, cancellation, concurrent streams and bounded backpre
 
 **Handoff:** same stream consumer API as R02; R07 tests both without public network.
 
+**Local evidence.** The [WSS suite](../../tests/wss.rs) uses separate trust roots,
+rejects incorrect inner certificates and bounds both the HTTP upgrade and the subsequent
+inner TLS handshake. The latter permits 64 KiB of framed input including control frames.
+The [session suite](../../tests/sessions.rs) verifies a signed admission over that
+channel and replaces a live QUIC session only at bind. The connector executable must
+still call the selection rule and implement reconnects. A successful local upgrade does
+not establish CDN compatibility.
+
 ### R04 — TCP byte-stream forwarding
 
 **Depends on:** R01, R02, A06. **Cost:** small (loopback echo target and forwarding
@@ -118,6 +126,14 @@ revocation and generation replacement cancel only owned streams; cleanup awaited
 
 **Handoff:** R07 adds transport matrix and failure stress; route owners supply lease
 events and cancellation token.
+
+**Partial evidence.** The [TCP suite](../../tests/tcp.rs) forwards an admitted QUIC
+stream to a loopback TCP target, checks byte integrity and half-close behavior and
+exercises cancellation, slow reads and target refusal. [The pump](../../src/tcp.rs)
+takes a single-use target derived from the exact policy authorization. Before shipping,
+the runtime must connect the lease dispatch gate to the public listener, recheck the
+session at dispatch and cancel owned streams on lease expiry or revocation. A synthetic
+cancellation token alone does not demonstrate those lifecycle transitions.
 
 ### R05 — HTTP, SSE and WebSocket upgrade forwarding
 

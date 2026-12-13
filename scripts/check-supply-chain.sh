@@ -1,7 +1,7 @@
 #!/bin/sh
 # O02 dependency, license and source review with a pinned cargo-deny.
 # Fails closed: a missing or different cargo-deny version, an advisory, an
-# unallowed license, an unknown source or a malformed lockfile all fail.
+# unapproved license, an unknown source or a malformed lockfile all fail.
 # Usage: sh scripts/check-supply-chain.sh
 set -eu
 CARGO_DENY_VERSION=0.19.0

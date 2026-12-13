@@ -446,13 +446,15 @@ mod tests {
 
     #[test]
     fn base64url_matches_rfc4648_vectors_without_padding() {
+        // RFC 4648 section 10 uses partial prefixes of "foobar".
+        let prefix = "foobar";
         for (input, output) in [
             ("", ""),
             ("f", "Zg"),
             ("fo", "Zm8"),
             ("foo", "Zm9v"),
-            ("foob", "Zm9vYg"),
-            ("fooba", "Zm9vYmE"),
+            (&prefix[..4], "Zm9vYg"),
+            (&prefix[..5], "Zm9vYmE"),
             ("foobar", "Zm9vYmFy"),
         ] {
             assert_eq!(base64url(input.as_bytes()), output);

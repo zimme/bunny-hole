@@ -5,7 +5,8 @@ use super::conn::{
     EXPORTER_LABEL, PendingConnection, PendingParts, Registry, Role, close_all, new_registry,
     registry_closed,
 };
-use super::io::{Bounded, Ctl, TlsIo, Ws};
+use super::io::{Bounded, Ctl, FuturesToTokio, InnerTlsIo, TlsIo, WsIo};
+use super::tls::{ALPN_HTTP1, ALPN_INNER, client_config_for_certificate};
 use super::{
     MAX_HANDSHAKE_BYTES, MAX_MESSAGE_BYTES, ManagementAuthority, PATH, Plan, SUBPROTOCOL,
     ServerTls, TrustRoot, WssError, WssOptions,
@@ -27,7 +28,7 @@ use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode, header};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{accept_hdr_async_with_config, client_async_with_config};
 
-/// Handshaken connections waiting for the caller; further ones are closed, not queued.
+/// Connections after handshake waiting for the caller; further ones are closed, not queued.
 const ACCEPT_BACKLOG: usize = 32;
 
 /// Message and buffer sizes are enforced by the WebSocket library, not by this crate.
@@ -42,20 +43,9 @@ fn ws_config() -> WebSocketConfig {
 }
 
 /// Both ends derive the same 32 bytes from the TLS 1.3 exporter of this connection.
-fn export(tls: &TlsIo) -> Result<[u8; 32], WssError> {
+fn export(tls: &InnerTlsIo) -> Result<[u8; 32], WssError> {
     let mut out = [0u8; 32];
-    let result = match tls {
-        TlsIo::Client(s) => s
-            .get_ref()
-            .1
-            .export_keying_material(&mut out[..], EXPORTER_LABEL, None)
-            .map(|_| ()),
-        TlsIo::Server(s) => s
-            .get_ref()
-            .1
-            .export_keying_material(&mut out[..], EXPORTER_LABEL, None)
-            .map(|_| ()),
-    };
+    let result = tls.export(&mut out, EXPORTER_LABEL);
     result.map_err(|_| WssError::Handshake)?;
     Ok(out)
 }
@@ -109,6 +99,7 @@ fn check_upgrade(
 
 struct ServerCtx {
     acceptor: TlsAcceptor,
+    inner_acceptor: TlsAcceptor,
     authority: ManagementAuthority,
     limits: Limits,
     plan: Plan,
@@ -139,8 +130,22 @@ impl WssListener {
         budget: Arc<StreamBudget>,
         options: WssOptions,
     ) -> Result<Self, WssError> {
+        Self::bind_loopback_with_inner_tls(port, tls, tls, authority, limits, budget, options)
+    }
+
+    /// Bind with separately managed outer CDN TLS and inner host TLS identities.
+    pub fn bind_loopback_with_inner_tls(
+        port: u16,
+        outer_tls: &ServerTls,
+        inner_tls: &ServerTls,
+        authority: ManagementAuthority,
+        limits: Limits,
+        budget: Arc<StreamBudget>,
+        options: WssOptions,
+    ) -> Result<Self, WssError> {
         let plan = Plan::new(&limits)?;
-        let acceptor = TlsAcceptor::from(tls.server_config()?);
+        let acceptor = TlsAcceptor::from(outer_tls.server_config()?);
+        let inner_acceptor = TlsAcceptor::from(inner_tls.inner_server_config()?);
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
         let std_listener = std::net::TcpListener::bind(addr).map_err(|_| WssError::Bind)?;
         std_listener
@@ -151,6 +156,7 @@ impl WssListener {
         let registry = new_registry();
         let ctx = Arc::new(ServerCtx {
             acceptor,
+            inner_acceptor,
             authority,
             limits,
             plan,
@@ -239,7 +245,7 @@ async fn accept_loop(
         handshakes.spawn(async move {
             let started = Instant::now();
             let _ = tcp.set_nodelay(true);
-            let Ok(Ok((ws, ctl, exporter))) =
+            let Ok(Ok((io, ctl, exporter))) =
                 timeout(ctx.limits.handshake_timeout(), server_handshake(tcp, &ctx)).await
             else {
                 return;
@@ -250,7 +256,7 @@ async fn accept_loop(
             // The slot moves into the pending connection and is held until it is bound
             // or dropped, so unauthenticated connections stay capped after the upgrade.
             let pending = PendingConnection::new(PendingParts {
-                ws,
+                io,
                 ctl,
                 exporter,
                 role: Role::Server,
@@ -272,11 +278,12 @@ async fn accept_loop(
 async fn server_handshake(
     tcp: TcpStream,
     ctx: &ServerCtx,
-) -> Result<(Ws, Arc<Ctl>, [u8; 32]), WssError> {
+) -> Result<(InnerTlsIo, Arc<Ctl>, [u8; 32]), WssError> {
     let tls = ctx.acceptor.accept(tcp).await.map_err(|_| WssError::Tls)?;
-    let tls = TlsIo::Server(tls);
-    let exporter = export(&tls)?;
-    let (io, disarm) = Bounded::new(tls, MAX_HANDSHAKE_BYTES);
+    if tls.get_ref().1.alpn_protocol() != Some(ALPN_HTTP1) {
+        return Err(WssError::Tls);
+    }
+    let (io, disarm) = Bounded::new(TlsIo::from(tls), MAX_HANDSHAKE_BYTES);
     let authority = ctx.authority.clone();
     let ws = accept_hdr_async_with_config(
         io,
@@ -285,27 +292,46 @@ async fn server_handshake(
     )
     .await
     .map_err(|_| WssError::Upgrade)?;
+    disarm.begin_inner_tls();
+    let ctl = Ctl::new();
+    let tls = ctx
+        .inner_acceptor
+        .accept(FuturesToTokio(WsIo::new(ws, Arc::clone(&ctl))))
+        .await
+        .map_err(|_| WssError::Tls)?;
+    let tls = InnerTlsIo::Server(tls);
+    if tls.alpn_protocol() != Some(ALPN_INNER) {
+        return Err(WssError::Tls);
+    }
+    let exporter = export(&tls)?;
     disarm.disarm();
-    Ok((ws, Ctl::new(), exporter))
+    Ok((tls, ctl, exporter))
 }
 
 /// Client side: connects to an address supplied by the caller, trusting only the
 /// configured root.
 pub struct WssConnector {
     tls: TlsConnector,
+    inner_tls: TlsConnector,
     limits: Limits,
     plan: Plan,
     budget: Arc<StreamBudget>,
 }
 
 impl WssConnector {
-    pub fn new(
-        trust: &TrustRoot,
+    /// Configure outer TLS trust independently from the host identity used by QUIC.
+    pub fn new_with_inner_trust_root(
+        outer_trust: &TrustRoot,
+        inner_trust: &crate::quic::TrustRoot,
         limits: Limits,
         budget: Arc<StreamBudget>,
     ) -> Result<Self, WssError> {
         Ok(Self {
-            tls: TlsConnector::from(trust.client_config()?),
+            tls: TlsConnector::from(outer_trust.client_config()?),
+            inner_tls: TlsConnector::from(client_config_for_certificate(
+                inner_trust.certificate(),
+                ALPN_INNER,
+            )?),
             plan: Plan::new(&limits)?,
             limits,
             budget,
@@ -331,7 +357,7 @@ impl WssConnector {
         .await
         .map_err(|_| WssError::HandshakeTimeout)??;
         Ok(PendingConnection::new(PendingParts {
-            ws,
+            io: ws,
             ctl,
             exporter,
             role: Role::Client,
@@ -349,12 +375,12 @@ impl WssConnector {
         addr: SocketAddr,
         name: rustls::pki_types::ServerName<'static>,
         authority: &ManagementAuthority,
-    ) -> Result<(Ws, Arc<Ctl>, [u8; 32]), WssError> {
+    ) -> Result<(InnerTlsIo, Arc<Ctl>, [u8; 32]), WssError> {
         let tcp = TcpStream::connect(addr)
             .await
             .map_err(|_| WssError::Unavailable)?;
         let _ = tcp.set_nodelay(true);
-        let tls = self.tls.connect(name, tcp).await.map_err(|e| {
+        let tls = self.tls.connect(name.clone(), tcp).await.map_err(|e| {
             // A rustls error is a certificate, protocol or alert failure; a bare I/O
             // error (the peer hung up, for instance) is not.
             if e.get_ref().is_some_and(|inner| inner.is::<rustls::Error>()) {
@@ -363,8 +389,9 @@ impl WssConnector {
                 WssError::Handshake
             }
         })?;
-        let tls = TlsIo::Client(tls);
-        let exporter = export(&tls)?;
+        if tls.get_ref().1.alpn_protocol() != Some(ALPN_HTTP1) {
+            return Err(WssError::Tls);
+        }
         let mut request = format!("wss://{}{}", authority.as_str(), PATH)
             .into_client_request()
             .map_err(|_| WssError::Upgrade)?;
@@ -372,7 +399,7 @@ impl WssConnector {
             header::SEC_WEBSOCKET_PROTOCOL,
             HeaderValue::from_static(SUBPROTOCOL),
         );
-        let (io, disarm) = Bounded::new(tls, MAX_HANDSHAKE_BYTES);
+        let (io, disarm) = Bounded::new(TlsIo::from(tls), MAX_HANDSHAKE_BYTES);
         let (ws, response) = client_async_with_config(request, io, Some(ws_config()))
             .await
             .map_err(|e| match e {
@@ -395,8 +422,26 @@ impl WssConnector {
         {
             return Err(WssError::Upgrade);
         }
+        disarm.begin_inner_tls();
+        let ctl = Ctl::new();
+        let tls = self
+            .inner_tls
+            .connect(name, FuturesToTokio(WsIo::new(ws, Arc::clone(&ctl))))
+            .await
+            .map_err(|e| {
+                if e.get_ref().is_some_and(|inner| inner.is::<rustls::Error>()) {
+                    WssError::Tls
+                } else {
+                    WssError::Handshake
+                }
+            })?;
+        let tls = InnerTlsIo::Client(tls);
+        if tls.alpn_protocol() != Some(ALPN_INNER) {
+            return Err(WssError::Tls);
+        }
+        let exporter = export(&tls)?;
         disarm.disarm();
-        Ok((ws, Ctl::new(), exporter))
+        Ok((tls, ctl, exporter))
     }
 }
 

@@ -4,6 +4,17 @@ State at the end of the first coordination session (2026-12-13). Read this with 
 [queue](README.md). The queue rows carry the evidence links; this page carries what the
 rows do not: decisions, open risks, human steps and working practice.
 
+## Follow-up after the first handoff
+
+The [authenticated session test](../../tests/sessions.rs) connects through independent
+outer and inner TLS certificates and replaces a live QUIC session with WSS. The session
+owner runs issuance in a bounded blocking job, checks shutdown again after SQLite
+returns and activates the replacement only at bind. Disconnect processing still has
+synchronous database calls. A06 [reservations](../../src/routes.rs) and the
+[TCP pump](../../src/tcp.rs) are library components. The host and connector executables
+do not yet serve tunnels. See the [queue](README.md) for current assignments. The
+remaining sections record the original handoff.
+
 ## Landed on main
 
 | Item          | Evidence                                                                                                                                                         | Residual limits                                                                                                                                                                                                         |

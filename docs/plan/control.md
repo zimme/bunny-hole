@@ -104,20 +104,20 @@ A05 calls `policy::check_enrollment_active` in its session-issuance transaction,
 the authenticated device key to `Store::request_route` and `Store::release_route`, and
 drains `Disconnect` work. A06 calls `Store::sweep_policy` at startup and periodically
 (seconds), drains `Cleanup` work, and takes over reservation and leases from approved
-requests; more than `MAX_PENDING_CLEANUP` undrained cleanups refuse that enrollment's
-new requests with `QuotaExceeded`. `Reserved` carries the DNS zone and management name:
-web grants lie strictly inside the zone and never at the apex or under the management
-name. Clock rule for A07: every policy write records a durable high-water mark of the
-trusted clock and refuses a reading more than `MAX_CLOCK_JUMP` (30 days) ahead with
-`ClockJump`; a larger genuine step needs `Store::advance_policy_clock` by the owner.
-Retention purges run from the previous mark, so the transaction that first observes a
-forward step never purges audit or requests; a clock that moves back revives nothing.
-Ended requests are kept (newest `MAX_RETAINED_REQUESTS` per enrollment, and at most
-`AUDIT_RETENTION` after they end); an operation ID whose request has been purged makes a
-new request. IPv6 scope IDs and flow labels are refused, and AWS IPv6 instance metadata
-is never routable. Residual: the in-memory model in `src/lib.rs` is not extended; port
-reservation is only held by open requests until A06; device audit is capped per
-enrollment, owner audit only by age.
+requests; more than `MAX_PENDING_CLEANUP` pending cleanups refuse that enrollment's new
+requests with `QuotaExceeded`. `Reserved` carries the DNS zone and management name: web
+grants lie strictly inside the zone and never at the apex or under the management name.
+Clock rule for A07: every policy write records a durable high-water mark of the trusted
+clock and refuses a reading more than `MAX_CLOCK_JUMP` (30 days) ahead with `ClockJump`;
+a larger genuine step needs `Store::advance_policy_clock` by the owner. Retention purges
+run from the previous mark, so the transaction that first observes a forward step never
+purges audit or requests; a clock that moves back revives nothing. Ended requests are
+kept (newest `MAX_RETAINED_REQUESTS` per enrollment, and at most `AUDIT_RETENTION` after
+they end); an operation ID whose request has been purged makes a new request. IPv6 scope
+IDs and flow labels are refused, and AWS IPv6 instance metadata is never routable.
+Residual: the in-memory model in `src/lib.rs` is not extended; port reservation is only
+held by open requests until A06; device audit is capped per enrollment, owner audit only
+by age.
 
 ## A05 — Authenticated session ownership
 
@@ -205,6 +205,20 @@ measured from receipt; `tests/sessions.rs` needs the whole 127.0.0.0/8 on loopba
    commits, clock jumps, lease renewal at expiry, parent crash, delayed deletion after
    reassignment, offline restore and independent active streams. Provide read-only
    snapshots and durable operation status to A07.
+
+**A06 partial evidence.** Schema v5 and [`src/routes.rs`](../../src/routes.rs) persist
+route reservations, session-generation-fenced readiness, 60-second temporary leases,
+offline recovery, a dispatch authorization gate, and cleanup acknowledgements that hold
+bindings for a ten-minute quarantine. Policy sweeps fence an expired temporary lease and
+queue cleanup; the store refuses to acknowledge cleanup until the runtime confirms
+resource removal. The focused lease-expiry/quarantine case is in
+[`tests/grants.rs`](../../tests/grants.rs). It also covers delayed cleanup after the
+request retention window. The [live session test](../../tests/sessions.rs) checks
+enrollment isolation, replacement, readiness and offline expiry. Route effects still
+need the host's future provisioning/runtime worker to supply independently verified
+ingress and local-binding results, drain cleanup, and check
+`SessionHandle::is_current()` immediately before every stream. The dispatch gate is not
+wired to public listeners yet.
 
 ## A07 — Management API and host process
 

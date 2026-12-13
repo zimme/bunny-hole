@@ -1,7 +1,7 @@
 //! One WSS connection: the pending (pre-admission) phase, the bound session and the
 //! driver task that owns the Yamux connection.
 
-use super::io::{Ctl, PeerClose, Ws, WsIo};
+use super::io::{Ctl, InnerTlsIo, PeerClose, TokioToFutures};
 use super::stream::{Permits, WssStream};
 use super::{Plan, WssError, close_code, reason_from_close_code};
 use crate::quic::{
@@ -168,7 +168,7 @@ enum Event {
 }
 
 struct Driver {
-    mux: yamux::Connection<WsIo>,
+    mux: yamux::Connection<TokioToFutures<InnerTlsIo>>,
     pending_open: Option<OpenReply>,
     gate: Arc<Gate>,
     link: Arc<Link>,
@@ -367,7 +367,7 @@ async fn graceful_close(driver: &mut Driver, ctl: &Ctl, reason: CloseReason) {
 }
 
 fn spawn_driver(
-    mux: yamux::Connection<WsIo>,
+    mux: yamux::Connection<TokioToFutures<InnerTlsIo>>,
     ctl: Arc<Ctl>,
     gate: Arc<Gate>,
     link: Arc<Link>,
@@ -414,7 +414,7 @@ pub struct PendingConnection {
 }
 
 pub(super) struct PendingParts {
-    pub(super) ws: Ws,
+    pub(super) io: InnerTlsIo,
     pub(super) ctl: Arc<Ctl>,
     pub(super) exporter: [u8; 32],
     pub(super) role: Role,
@@ -429,7 +429,7 @@ pub(super) struct PendingParts {
 impl PendingConnection {
     pub(super) fn new(parts: PendingParts) -> Self {
         let PendingParts {
-            ws,
+            io,
             ctl,
             exporter,
             role,
@@ -464,8 +464,7 @@ impl PendingConnection {
             Role::Client => yamux::Mode::Client,
             Role::Server => yamux::Mode::Server,
         };
-        let mux =
-            yamux::Connection::new(WsIo::new(ws, Arc::clone(&ctl)), plan.yamux_config(), mode);
+        let mux = yamux::Connection::new(TokioToFutures(io), plan.yamux_config(), mode);
         let (commands, receiver) = mpsc::channel(8);
         spawn_driver(
             mux,
@@ -509,6 +508,11 @@ impl PendingConnection {
     /// The value A05 signs into the admission for `session` on this connection.
     pub fn channel_binding(&self, session: SessionId) -> Result<ChannelBinding, WssError> {
         Ok(self.binding(session))
+    }
+
+    /// Close this pending transport with the reason produced by the A05 handshake.
+    pub fn refuse(&self, reason: CloseReason) {
+        self.link.close_local(reason);
     }
 
     /// The single pre-admission stream for A05's transcript: the client opens it (it
@@ -569,7 +573,16 @@ impl PendingConnection {
 
     /// Verify `admitted` against this connection and make it a session. Any failure
     /// closes the connection; the admission is consumed either way.
-    pub fn bind(mut self, admitted: AdmittedSession) -> Result<WssSession, WssError> {
+    pub fn bind(self, admitted: AdmittedSession) -> Result<WssSession, WssError> {
+        self.bind_committed(admitted, || Ok(()))
+    }
+
+    /// Bind admission and atomically activate its session owner before opening streams.
+    pub fn bind_committed(
+        mut self,
+        admitted: AdmittedSession,
+        commit: impl FnOnce() -> Result<(), CloseReason>,
+    ) -> Result<WssSession, WssError> {
         if tokio::time::Instant::now() >= self.deadline {
             return Err(self.reject(CloseReason::Timeout, WssError::HandshakeTimeout));
         }
@@ -591,9 +604,8 @@ impl PendingConnection {
         if negotiated_streams > self.plan.streams {
             return Err(self.reject(CloseReason::ProtocolError, WssError::StreamCap));
         }
-        if !admitted.current_generation.is_current(admitted.generation) {
-            return Err(self.reject(CloseReason::Superseded, WssError::StaleGeneration));
-        }
+        // A replacement is pending until commit advances the generation.
+        // Check the resulting generation before opening the stream gate below.
         if self.binding(admitted.session) != admitted.channel_binding {
             return Err(self.reject(CloseReason::ProtocolError, WssError::BindingMismatch));
         }
@@ -609,6 +621,37 @@ impl PendingConnection {
                 return Err(self.reject(CloseReason::ProtocolError, WssError::Leases(e)));
             }
         };
+
+        if self.link.ended().is_some() {
+            return Err(self.reject(CloseReason::Unavailable, WssError::Closed));
+        }
+        if let Some(reason) = admitted.cancel.reason() {
+            let error = if reason == CloseReason::Superseded {
+                WssError::StaleGeneration
+            } else {
+                WssError::Closed
+            };
+            return Err(self.reject(reason, error));
+        }
+        if let Err(reason) = commit() {
+            let error = if reason == CloseReason::Superseded {
+                WssError::StaleGeneration
+            } else {
+                WssError::Closed
+            };
+            return Err(self.reject(reason, error));
+        }
+        if !admitted.current_generation.is_current(admitted.generation) {
+            return Err(self.reject(CloseReason::Superseded, WssError::StaleGeneration));
+        }
+        if let Some(reason) = admitted.cancel.reason() {
+            let error = if reason == CloseReason::Superseded {
+                WssError::StaleGeneration
+            } else {
+                WssError::Closed
+            };
+            return Err(self.reject(reason, error));
+        }
 
         self.bound = true;
         drop(self.slot.take());

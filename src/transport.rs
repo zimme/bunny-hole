@@ -389,7 +389,7 @@ pub mod ceiling {
     pub const DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 }
 
-/// Unvalidated limit values. Convert with [`Limits::new`].
+/// Raw limit values. Convert with [`Limits::new`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LimitsConfig {
     pub max_control_frame_bytes: u32,

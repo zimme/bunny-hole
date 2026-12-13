@@ -27,6 +27,7 @@
 
 mod store;
 
+pub(crate) use store::begin as begin_policy_write;
 pub use store::{
     AUDIT_RETENTION, MAX_CLOCK_JUMP, MAX_DEVICE_AUDIT, MAX_PENDING_CLEANUP, MAX_RETAINED_REQUESTS,
     PolicyAuditRecord, WorkItem, WorkKind, check_authorization, check_enrollment_active,
@@ -882,6 +883,8 @@ pub enum PolicyError {
     PoolExhausted,
     /// Another open request holds this exact public binding.
     BindingInUse,
+    /// Cleanup cannot be acknowledged until the owning runtime verifies removal.
+    CleanupUnverified,
     /// The operation ID was used with different request contents.
     Conflict,
     InvalidTime,
@@ -922,6 +925,7 @@ impl PolicyError {
             Self::Ambiguous => "ambiguous",
             Self::PoolExhausted => "pool-exhausted",
             Self::BindingInUse => "binding-in-use",
+            Self::CleanupUnverified => "cleanup-unverified",
             Self::Conflict => "conflict",
             Self::InvalidTime => "invalid-time",
             Self::IdCollision => "id-collision",

@@ -25,6 +25,7 @@ use bunny_hole::policy::{
     PortRange, PublicBinding, PublicRequest, RequestId, RequestStatus, Reserved, RouteRequestView,
     RouteSpec, ServerName, TrustRoot, WorkKind, check_authorization, check_enrollment_active,
 };
+use bunny_hole::routes::{LEASE_SECONDS, QUARANTINE_SECONDS, ReservationState};
 use bunny_hole::store::{EnrollmentView, HostState, Store, open_host_state};
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
@@ -991,7 +992,7 @@ fn grant_terms_are_bounded_exact_and_never_cover_reserved_bindings() {
             PolicyError::OutsideZone,
         ),
         (
-            http_grant("app.notexample.com", Consent::Automatic),
+            http_grant("app.other-example.com", Consent::Automatic),
             PolicyError::OutsideZone,
         ),
         (
@@ -2049,7 +2050,7 @@ fn policy_survives_restart() {
     host.revoke_grant(&device, &ssh, NOW);
 
     host.restart();
-    assert_eq!(host.store().schema_version(), Ok(4));
+    assert_eq!(host.store().schema_version(), Ok(5));
     // Unchanged except for the enrollment revision it was read at.
     let reread = host.authorization(&web.id, NOW + 1).unwrap();
     assert_eq!(reread.policy_revision(), 4);
@@ -2114,7 +2115,7 @@ fn a_version_two_database_upgrades_with_zero_revisions() {
         .unwrap();
     }
     let store = Store::open(&path, &host, BUSY).unwrap();
-    assert_eq!(store.schema_version(), Ok(4));
+    assert_eq!(store.schema_version(), Ok(5));
     drop(store);
     let revision: i64 = raw(&path)
         .query_row("SELECT revision FROM enrollments", [], |r| r.get(0))
@@ -2345,7 +2346,7 @@ fn ended_requests_and_cleanup_work_stay_bounded() {
         store.release_route(&device.public, &device.enrollment, &view.id, NOW)?;
         Ok(())
     };
-    // Undrained cleanup work pushes back on the device that causes it.
+    // Pending cleanup work pushes back on the device that causes it.
     for n in 0..MAX_PENDING_CLEANUP as u32 {
         cycle(&mut host, n).unwrap();
     }
@@ -2746,4 +2747,120 @@ fn schema_enforces_limits_protocols_and_unique_open_bindings() {
     };
     cleanup().unwrap();
     rejected(cleanup(), "UNIQUE constraint failed: policy_work.request");
+}
+
+#[test]
+fn temporary_lease_expiry_fences_route_and_quarantines_binding_until_cleanup() {
+    let mut host = Host::new("route-quarantine");
+    let device = host.active_device(37);
+    host.grant(
+        &device,
+        &GrantSpec {
+            expires_at: NOW + 200 * DAY,
+            ..tcp_grant(2240, 2240, Consent::Automatic)
+        },
+    )
+    .unwrap();
+    let route = host
+        .request(&device, 91, tcp_route(Some(2240), 22), NOW)
+        .unwrap();
+    let request_id = route.id;
+
+    // Simulate A06 having reserved and activated this route after external checks.
+    // Close the single-writer Store before the raw connection edits fixture state.
+    host.state = None;
+    raw(&host.database())
+        .execute(
+            "INSERT INTO route_reservations (request, protocol, public_port, persistent, state,
+             session_generation, local_bound, ingress_verified, lease_expires_at)
+         VALUES (?1, 'tcp', 2240, 0, 'ready', 1, 1, 1, ?2)",
+            rusqlite::params![
+                request_id.as_bytes().as_slice(),
+                NOW as i64 + LEASE_SECONDS as i64
+            ],
+        )
+        .unwrap();
+    host.restart();
+
+    host.store().sweep_policy(NOW + LEASE_SECONDS).unwrap();
+    let reservation = host.store().route_reservations().unwrap().remove(0);
+    assert_eq!(reservation.state, ReservationState::Offline);
+    assert_eq!(
+        host.store()
+            .device_route_request(
+                &device.public,
+                &device.enrollment,
+                &request_id,
+                NOW + LEASE_SECONDS
+            )
+            .unwrap()
+            .status,
+        RequestStatus::Released
+    );
+    let cleanup = host
+        .store()
+        .policy_work()
+        .unwrap()
+        .into_iter()
+        .find(|work| work.request == Some(request_id))
+        .unwrap();
+
+    // A generic work consumer cannot skip A06's resource verification/quarantine.
+    host.store().complete_policy_work(cleanup.seq).unwrap();
+    assert!(
+        host.store()
+            .policy_work()
+            .unwrap()
+            .iter()
+            .any(|work| work.seq == cleanup.seq)
+    );
+    assert_eq!(
+        host.store()
+            .complete_route_cleanup(cleanup.seq, NOW + LEASE_SECONDS, false),
+        Err(PolicyError::CleanupUnverified)
+    );
+
+    // A subsequently observed forward step cannot be lost by a stale cleanup callback.
+    // Cleanup can finish after the retention window. Pruning must leave the
+    // referenced request intact during quarantine or every policy write fails.
+    let future = NOW + AUDIT_RETENTION + DAY;
+    let owner = host.reader();
+    host.store()
+        .advance_policy_clock(owner.owner(), future)
+        .unwrap();
+    host.store()
+        .complete_route_cleanup(cleanup.seq, NOW + LEASE_SECONDS, true)
+        .unwrap();
+    assert_eq!(
+        host.store().route_reservations().unwrap()[0].quarantine_until,
+        Some(future + QUARANTINE_SECONDS)
+    );
+
+    // Even though the old request ended, the exact port remains held during quarantine.
+    assert_eq!(
+        host.request(
+            &device,
+            92,
+            tcp_route(Some(2240), 22),
+            NOW + LEASE_SECONDS + 1
+        ),
+        Err(PolicyError::BindingInUse)
+    );
+    host.store()
+        .sweep_policy(future + QUARANTINE_SECONDS - 1)
+        .unwrap();
+    assert_eq!(host.store().route_reservations().unwrap().len(), 1);
+    host.store()
+        .sweep_policy(future + QUARANTINE_SECONDS + 1)
+        .unwrap();
+    assert!(host.store().route_reservations().unwrap().is_empty());
+    assert!(
+        host.request(
+            &device,
+            93,
+            tcp_route(Some(2240), 22),
+            future + QUARANTINE_SECONDS + 1
+        )
+        .is_ok()
+    );
 }

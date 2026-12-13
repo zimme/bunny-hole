@@ -1,5 +1,6 @@
-//! Local policy model. The host supplies authenticated identities, validated bindings
-//! and trusted time. No network or storage effects are performed here.
+//! Bunny Hole runtime components for device enrollment, durable route policy,
+//! authenticated transport and forwarding. The small policy model below remains
+//! independent of the store and network adapters.
 #![forbid(unsafe_code)]
 
 pub mod cli;
@@ -9,11 +10,15 @@ pub mod identity;
 pub mod owner;
 pub mod policy;
 pub mod quic;
+pub mod routes;
 pub mod session;
 pub mod store;
 pub mod stream;
+pub mod tcp;
 pub mod transport;
 pub mod wss;
+
+mod tls_config;
 
 use std::net::SocketAddr;
 use std::num::NonZeroU16;

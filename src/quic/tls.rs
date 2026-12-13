@@ -2,9 +2,9 @@
 //! with a PKCS#8 key on the server. TLS 1.3 only, ring crypto provider, no client
 //! certificates (the device is authenticated by A05), no tickets, no early data.
 
-use super::{ALPN, QuicError};
+use super::QuicError;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::CertificateDer;
 use std::fmt;
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -24,20 +24,14 @@ impl TrustRoot {
     }
 
     pub(super) fn client_config(&self) -> Result<quinn::ClientConfig, QuicError> {
-        let mut roots = rustls::RootCertStore::empty();
-        roots
-            .add(self.0.clone())
-            .map_err(|_| QuicError::Config("trust root is not a valid certificate"))?;
-        let mut config = rustls::ClientConfig::builder_with_provider(provider())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|_| QuicError::Config("TLS 1.3 unavailable"))?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        config.alpn_protocols = vec![ALPN.to_vec()];
-        config.resumption = rustls::client::Resumption::disabled();
+        let config = crate::tls_config::client(&self.0, super::ALPN).map_err(QuicError::Config)?;
         let quic = QuicClientConfig::try_from(config)
             .map_err(|_| QuicError::Config("TLS configuration is unusable for QUIC"))?;
         Ok(quinn::ClientConfig::new(Arc::new(quic)))
+    }
+
+    pub(crate) fn certificate(&self) -> &CertificateDer<'static> {
+        &self.0
     }
 }
 
@@ -67,15 +61,8 @@ impl ServerTls {
     }
 
     pub(super) fn server_config(&self) -> Result<quinn::ServerConfig, QuicError> {
-        let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(self.key.to_vec()));
-        let mut config = rustls::ServerConfig::builder_with_provider(provider())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|_| QuicError::Config("TLS 1.3 unavailable"))?
-            .with_no_client_auth()
-            .with_single_cert(self.chain.clone(), key)
-            .map_err(|_| QuicError::Config("certificate and key do not form a valid identity"))?;
-        config.alpn_protocols = vec![ALPN.to_vec()];
-        config.send_tls13_tickets = 0;
+        let config = crate::tls_config::server(&self.chain, &self.key, super::ALPN)
+            .map_err(QuicError::Config)?;
         let quic = QuicServerConfig::try_from(config)
             .map_err(|_| QuicError::Config("TLS configuration is unusable for QUIC"))?;
         Ok(quinn::ServerConfig::with_crypto(Arc::new(quic)))
@@ -88,12 +75,4 @@ impl fmt::Debug for ServerTls {
             .field("certificates", &self.chain.len())
             .finish_non_exhaustive()
     }
-}
-
-/// ring has no post-quantum key exchange, so rustls marks its provider deprecated. The
-/// classical X25519/secp256r1 groups are used deliberately (see the dependency review in
-/// docs/development.md); revisit if aws-lc-rs is adopted.
-#[allow(deprecated)]
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
 }

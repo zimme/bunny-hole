@@ -929,7 +929,7 @@ fn handshake_messages_are_not_valid_once_established() {
 
 #[test]
 fn debug_and_error_output_never_contain_peer_strings_or_viewer_addresses() {
-    const MARK: &str = "SECRETMARK";
+    const MARK: &str = "SECRET-MARK";
     // peer-supplied marker inside an invalid host, an unknown mandatory tag and a
     // malformed field
     let bad_host = open_payload(1, &[field(0x06, MARK.as_bytes())]);
@@ -1060,7 +1060,7 @@ fn encode_and_decode_agree_for_hello_stream_open_and_association_open() {
     for host in [
         "a.example.com",
         "A.example.com",
-        "nodots",
+        "single",
         "a..b.com",
         "-a.b.com",
         "",

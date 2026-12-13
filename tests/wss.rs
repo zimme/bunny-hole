@@ -7,6 +7,7 @@ use bunny_hole::quic::{
     AdmittedSession, CancelTrigger, CurrentGeneration, QuicConnector, QuicError, QuicOptions,
     StreamBudget, TrustRoot as QuicTrustRoot, cancel_pair,
 };
+use bunny_hole::session::HandshakeError;
 use bunny_hole::stream::{ReliableSession, ReliableStream, StreamError};
 use bunny_hole::transport::{
     AdmitError, Capabilities, CapabilityError, CloseReason, Generation, Limits, LimitsConfig,
@@ -163,8 +164,9 @@ impl Env {
         )
         .unwrap();
         let root = trusted.unwrap_or(&server);
-        let connector = WssConnector::new(
+        let connector = WssConnector::new_with_inner_trust_root(
             &TrustRoot::from_der(root.cert.clone()).unwrap(),
+            &QuicTrustRoot::from_der(root.cert.clone()).unwrap(),
             client_limits,
             StreamBudget::host(&client_limits),
         )
@@ -399,6 +401,42 @@ async fn untrusted_or_mismatched_certificate_is_rejected() {
         TrustRoot::from_der(vec![1, 2, 3]),
         Err(WssError::Config(_))
     ));
+}
+
+#[tokio::test]
+async fn trusted_outer_tls_does_not_replace_the_pinned_inner_host_identity() {
+    let outer = pki();
+    let host = pki();
+    let wrong_host = pki();
+    let limits = limits(|_| {});
+    let listener = WssListener::bind_loopback_with_inner_tls(
+        0,
+        &tls(&outer),
+        &tls(&host),
+        authority(),
+        limits,
+        StreamBudget::host(&limits),
+        WssOptions::default(),
+    )
+    .unwrap();
+    let connector = WssConnector::new_with_inner_trust_root(
+        &TrustRoot::from_der(outer.cert).unwrap(),
+        &QuicTrustRoot::from_der(wrong_host.cert).unwrap(),
+        limits,
+        StreamBudget::host(&limits),
+    )
+    .unwrap();
+
+    let error = timeout(
+        5 * SECOND,
+        connector.connect(listener.local_addr(), "localhost", &authority()),
+    )
+    .await
+    .expect("the inner TLS failure is bounded")
+    .unwrap_err();
+    assert_eq!(error, WssError::Tls);
+    assert_eq!(classify_wss(&error), FailureClass::Certificate);
+    listener.close(CloseReason::Unavailable).await.unwrap();
 }
 
 #[tokio::test]
@@ -842,6 +880,34 @@ fn fallback_is_selected_only_for_transport_unavailability_with_a_valid_identity(
                 "{class:?} must never fall back"
             );
         }
+    }
+}
+
+#[test]
+fn post_quic_wss_fallback_requires_the_a05_handshake_permission() {
+    assert_eq!(
+        wss::select_after_quic_handshake(&HandshakeError::Unreachable),
+        Selection::Wss
+    );
+    for error in [
+        HandshakeError::Timeout,
+        HandshakeError::Protocol,
+        HandshakeError::AuthenticationFailed,
+        HandshakeError::NotEnrolled,
+        HandshakeError::PendingApproval,
+        HandshakeError::ApprovalExpired,
+        HandshakeError::Revoked,
+        HandshakeError::Superseded,
+        HandshakeError::Lost,
+        HandshakeError::ShuttingDown,
+        HandshakeError::Internal,
+        HandshakeError::Refused(CloseReason::Unavailable),
+    ] {
+        assert_ne!(
+            wss::select_after_quic_handshake(&error),
+            Selection::Wss,
+            "{error:?} must not fall back"
+        );
     }
 }
 
@@ -1303,9 +1369,11 @@ fn the_queue_cap_bounds_the_stream_count() {
         effective_stream_cap(&too_small),
         Err(WssError::Config(_))
     ));
+    let bad_config_root = pki().cert;
     assert!(matches!(
-        WssConnector::new(
-            &TrustRoot::from_der(pki().cert).unwrap(),
+        WssConnector::new_with_inner_trust_root(
+            &TrustRoot::from_der(bad_config_root.clone()).unwrap(),
+            &QuicTrustRoot::from_der(bad_config_root).unwrap(),
             too_small,
             StreamBudget::host(&too_small)
         ),
@@ -1443,20 +1511,71 @@ async fn a_write_that_never_progresses_times_out() {
 // ---------------------------------------------------------------------------------
 // Frames the peer must not send
 
-async fn serve_one_session(env: &Env) -> (WebSocketStream<RawTls>, WssSession) {
-    let (ws, pending) = tokio::join!(
-        async {
-            raw_ws(env.addr, &env.pki, &good_uri(), &[], Some(wss::SUBPROTOCOL))
-                .await
-                .unwrap()
-        },
-        env.listener.accept()
-    );
+// Keep access to raw WebSocket frames while the server runs its real TLS adapter.
+// The test client drives rustls directly so malformed frames can bypass the adapter.
+fn drain_tls(tls: &mut rustls::ClientConnection) -> Vec<u8> {
+    let mut records = Vec::new();
+    while tls.wants_write() {
+        assert_ne!(tls.write_tls(&mut records).unwrap(), 0);
+    }
+    records
+}
+
+fn encrypted(tls: &mut rustls::ClientConnection, bytes: &[u8]) -> Vec<u8> {
+    std::io::Write::write_all(&mut tls.writer(), bytes).unwrap();
+    drain_tls(tls)
+}
+
+async fn serve_one_session(
+    env: &Env,
+) -> (
+    WebSocketStream<RawTls>,
+    WssSession,
+    rustls::ClientConnection,
+    CancelTrigger,
+) {
+    let client = async {
+        let mut ws = raw_ws(env.addr, &env.pki, &good_uri(), &[], Some(wss::SUBPROTOCOL))
+            .await
+            .unwrap();
+        let mut config = (*raw_client_config(&env.pki)).clone();
+        config.alpn_protocols = vec![b"bunny-hole-inner.v1".to_vec()];
+        let mut tls = rustls::ClientConnection::new(
+            Arc::new(config),
+            ServerName::try_from("localhost").unwrap(),
+        )
+        .unwrap();
+        loop {
+            let records = drain_tls(&mut tls);
+            if !records.is_empty() {
+                ws.send(Message::Binary(records.into())).await.unwrap();
+            }
+            if !tls.is_handshaking() {
+                break;
+            }
+            match ws.next().await.unwrap().unwrap() {
+                Message::Binary(bytes) => {
+                    let mut data = bytes.as_ref();
+                    while !data.is_empty() {
+                        assert_ne!(tls.read_tls(&mut data).unwrap(), 0);
+                        tls.process_new_packets().unwrap();
+                    }
+                }
+                Message::Ping(_) | Message::Pong(_) => ws.flush().await.unwrap(),
+                _ => panic!("unexpected frame during inner TLS"),
+            }
+        }
+        (ws, tls)
+    };
+    let ((ws, tls), pending) = timeout(5 * SECOND, async {
+        tokio::join!(client, env.listener.accept())
+    })
+    .await
+    .expect("inner TLS handshake stalled");
     let pending = pending.unwrap();
     let current = CurrentGeneration::new(generation(1));
     let (adm, trigger) = admission(&pending, &env.server_limits, 8, &current);
-    std::mem::forget(trigger); // keep the session alive: a dropped trigger cancels it
-    (ws, pending.bind(adm).unwrap())
+    (ws, pending.bind(adm).unwrap(), tls, trigger)
 }
 
 /// A valid Yamux ping header: version 0, type 2, flags SYN, stream 0, opaque 0.
@@ -1467,8 +1586,8 @@ async fn text_frames_are_rejected_and_binary_frames_are_not() {
     let env = Env::new(limits(|_| {}), limits(|_| {}));
 
     // Positive control: the same bytes as a binary message keep the session alive.
-    let (mut ws, session) = serve_one_session(&env).await;
-    ws.send(Message::Binary(YAMUX_PING.to_vec().into()))
+    let (mut ws, session, mut tls, _trigger) = serve_one_session(&env).await;
+    ws.send(Message::Binary(encrypted(&mut tls, &YAMUX_PING).into()))
         .await
         .unwrap();
     assert!(
@@ -1478,7 +1597,7 @@ async fn text_frames_are_rejected_and_binary_frames_are_not() {
     );
 
     // As a text message they are a protocol violation.
-    let (mut ws, session) = serve_one_session(&env).await;
+    let (mut ws, session, _tls, _trigger) = serve_one_session(&env).await;
     let text = std::str::from_utf8(&YAMUX_PING).unwrap().to_owned();
     ws.send(Message::Text(text.into())).await.unwrap();
     assert_eq!(
@@ -1506,16 +1625,21 @@ async fn oversized_and_malformed_messages_are_rejected() {
     let env = Env::new(limits(|_| {}), limits(|_| {}));
 
     // Larger than the message bound: refused by the WebSocket library's limit.
-    let (mut ws, session) = serve_one_session(&env).await;
-    let _ = ws.send(Message::Binary(vec![0u8; 1 << 20].into())).await;
+    let (mut ws, session, mut tls, _trigger) = serve_one_session(&env).await;
+    // Valid encrypted records isolate the WebSocket size limit from TLS parsing.
+    let mut oversized = Vec::new();
+    while oversized.len() <= wss::MAX_MESSAGE_BYTES {
+        oversized.extend(encrypted(&mut tls, &YAMUX_PING.repeat(128)));
+    }
+    let _ = ws.send(Message::Binary(oversized.into())).await;
     assert_eq!(
         timeout(5 * SECOND, session.closed()).await.unwrap(),
         CloseReason::ProtocolError
     );
 
     // Within the bound but not Yamux: a protocol violation too.
-    let (mut ws, session) = serve_one_session(&env).await;
-    ws.send(Message::Binary(vec![0xFFu8; 64].into()))
+    let (mut ws, session, mut tls, _trigger) = serve_one_session(&env).await;
+    ws.send(Message::Binary(encrypted(&mut tls, &[0xFF; 64]).into()))
         .await
         .unwrap();
     assert_eq!(
@@ -2129,7 +2253,13 @@ async fn only_the_origin_form_target_with_one_host_and_no_query_is_upgraded() {
     // Control: the exact request upgrades.
     let ok = raw_head(&env, upgrade_request(wss::PATH, &[AUTHORITY])).await;
     assert!(ok.starts_with("HTTP/1.1 101"), "{ok}");
-    let _ = env.listener.accept().await.unwrap();
+    // The upgrade alone is not admitted: the listener waits for inner TLS before
+    // exposing a pending A05 connection.
+    assert!(
+        timeout(Duration::from_millis(300), env.listener.accept())
+            .await
+            .is_err()
+    );
 
     let bad = [
         // Absolute form names its own authority; the Host check would not see it.
@@ -2149,6 +2279,7 @@ async fn only_the_origin_form_target_with_one_host_and_no_query_is_upgraded() {
             .is_err(),
         "a refused request produced a connection"
     );
+    let (_client, _server) = env.pending().await;
 }
 
 #[tokio::test]
@@ -2297,41 +2428,16 @@ async fn a_grown_window_never_exceeds_the_queue_cap() {
     assert!(stalled > 0);
 }
 
-/// Complete the upgrade by hand and return the raw TLS stream for byte-level frames.
-async fn raw_upgraded(env: &Env) -> RawTls {
-    let mut io = raw_tls(env.addr, &env.pki).await;
-    io.write_all(upgrade_request(wss::PATH, &[AUTHORITY]).as_bytes())
-        .await
-        .unwrap();
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        let mut byte = [0u8; 1];
-        timeout(3 * SECOND, io.read_exact(&mut byte))
-            .await
-            .unwrap()
-            .unwrap();
-        head.push(byte[0]);
-    }
-    assert!(head.starts_with(b"HTTP/1.1 101"));
-    io
-}
-
-async fn serve_raw_session(env: &Env) -> (RawTls, WssSession) {
-    let (io, pending) = tokio::join!(raw_upgraded(env), env.listener.accept());
-    let pending = pending.unwrap();
-    let current = CurrentGeneration::new(generation(1));
-    let (adm, trigger) = admission(&pending, &env.server_limits, 8, &current);
-    std::mem::forget(trigger);
-    (io, pending.bind(adm).unwrap())
-}
-
 #[tokio::test]
 async fn unmasked_client_frames_are_a_protocol_violation() {
     let env = Env::new(limits(|_| {}), limits(|_| {}));
     // Control: the same Yamux ping in a masked frame (a zero key leaves it unchanged).
-    let (mut io, session) = serve_raw_session(&env).await;
-    let mut masked = vec![0x82, 0x80 | 12, 0, 0, 0, 0];
-    masked.extend_from_slice(&YAMUX_PING);
+    let (mut ws, session, mut tls, _trigger) = serve_one_session(&env).await;
+    let ping = encrypted(&mut tls, &YAMUX_PING);
+    assert!(ping.len() < 126);
+    let io = ws.get_mut();
+    let mut masked = vec![0x82, 0x80 | ping.len() as u8, 0, 0, 0, 0];
+    masked.extend_from_slice(&ping);
     io.write_all(&masked).await.unwrap();
     assert!(
         timeout(Duration::from_millis(500), session.closed())
@@ -2340,12 +2446,42 @@ async fn unmasked_client_frames_are_a_protocol_violation() {
     );
 
     // Without the mask bit it is refused, as RFC 6455 requires of a server.
-    let (mut io, session) = serve_raw_session(&env).await;
-    let mut unmasked = vec![0x82, 12];
-    unmasked.extend_from_slice(&YAMUX_PING);
+    let (mut ws, session, mut tls, _trigger) = serve_one_session(&env).await;
+    let ping = encrypted(&mut tls, &YAMUX_PING);
+    assert!(ping.len() < 126);
+    let io = ws.get_mut();
+    let mut unmasked = vec![0x82, ping.len() as u8];
+    unmasked.extend_from_slice(&ping);
     io.write_all(&unmasked).await.unwrap();
     assert_eq!(
         timeout(5 * SECOND, session.closed()).await.unwrap(),
         CloseReason::ProtocolError
     );
+}
+
+#[tokio::test]
+async fn inner_tls_counts_control_frames_against_its_aggregate_budget() {
+    let limits = limits(|config| config.handshake_timeout = 20 * SECOND);
+    let env = Env::new(limits, limits);
+    timeout(5 * SECOND, async {
+        let mut ws = raw_ws(env.addr, &env.pki, &good_uri(), &[], Some(wss::SUBPROTOCOL))
+            .await
+            .unwrap();
+        // Legal unsolicited pongs never enter the TLS byte stream. Counting only
+        // data messages would leave the peer waiting for a ClientHello.
+        for _ in 0..600 {
+            if ws.feed(Message::Pong(vec![0; 125].into())).await.is_err() {
+                return;
+            }
+        }
+        if ws.flush().await.is_err() {
+            return;
+        }
+        assert!(matches!(
+            ws.next().await,
+            None | Some(Err(_) | Ok(Message::Close(_)))
+        ));
+    })
+    .await
+    .expect("inner handshake must close on byte budget before its time limit");
 }

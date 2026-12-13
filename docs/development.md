@@ -213,7 +213,7 @@ disabled unless listed.
 | `tokio` (dev)            | 1.54.2  | MIT                      | adds `macros`, `io-util`       | `#[tokio::test]`, `select!` and stream I/O helpers in tests                          | R02, needs peer |
 | `rcgen` (dev)            | 0.14.12 | MIT OR Apache-2.0        | `ring`                         | Ephemeral self-signed test certificates; never shipped                               | R02, needs peer |
 | `p256`                   | 0.14.0  | Apache-2.0 OR MIT        | `ecdsa`                        | ES256 owner passkey assertion verification (A03, pure Rust)                          | A03, needs peer |
-| `tokio` (added)          | 1.54.2  | MIT                      | adds `macros`                  | `select!` in the WSS session driver                                                  | R03, needs peer |
+| `tokio` (added)          | 1.54.2  | MIT                      | adds `macros`, `io-util`       | WSS selection and TCP stream I/O                                                     | R03, needs peer |
 | `yamux`                  | 0.14.1  | MIT OR Apache-2.0        | none                           | Stream multiplexing over one WebSocket (`src/wss/`); enforces window and stream caps | R03, needs peer |
 | `tokio-tungstenite`      | 0.30.0  | MIT                      | `handshake`                    | WebSocket upgrade and binary framing; message/frame size limits                      | R03, needs peer |
 | `tokio-rustls`           | 0.26.6  | MIT OR Apache-2.0        | `ring`                         | TLS 1.3 under the WebSocket; exporter for channel binding                            | R03, needs peer |

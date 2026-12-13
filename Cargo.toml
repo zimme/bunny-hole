@@ -17,7 +17,7 @@ path = "src/bin/bunny-hole.rs"
 name = "bunny-hole-host"
 path = "src/bin/bunny-hole-host.rs"
 
-# No dependencies yet. Every addition needs a reviewed entry in the dependency
+# Every addition needs a reviewed entry in the dependency
 # inventory in docs/development.md. Git, path and wildcard requirements are
 # rejected by scripts/check-delivery.sh.
 [dependencies]
@@ -29,7 +29,7 @@ zeroize = { version = "1.9.2", default-features = false }
 libc = { version = "0.2.191", default-features = false }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
-tokio = { version = "1.54.2", default-features = false, features = ["rt", "time", "sync", "net", "macros"] }
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "time", "sync", "net", "io-util", "macros"] }
 # A03: ES256 passkey assertion verification (pure Rust, no OpenSSL).
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 yamux = { version = "0.14.1", default-features = false }

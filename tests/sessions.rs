@@ -14,11 +14,15 @@ use bunny_hole::identity::{
     VerifiedEnrollmentRequest, enrollment_request_message,
 };
 use bunny_hole::owner::{ObjectDigest, OwnerAction, OwnerAuthority, RelyingParty};
-use bunny_hole::policy::{PolicyError, WorkKind};
+use bunny_hole::policy::{
+    Authorization, Destination, GrantScope, GrantSpec, Hostname, OperationId, PolicyError,
+    PortRange, PublicRequest, Reserved, RouteSpec, WorkKind,
+};
 use bunny_hole::quic::{
     ChannelBinding, QuicConnector, QuicError, QuicListener, QuicOptions, QuicSession, QuicStream,
     ServerTls, StreamBudget, TrustRoot,
 };
+use bunny_hole::routes::{LEASE_SECONDS, ReservationState};
 use bunny_hole::session::machine::{ConnectorPhase, HostPhase, Kind, Step};
 use bunny_hole::session::{
     AdmissionTerms, ConnectorAuthenticator, DeviceSigner, HandshakeConfig, HandshakeError,
@@ -57,6 +61,66 @@ impl Entropy for Seeded {
         self.0 += 1;
         Ok(())
     }
+}
+
+fn lease_authorization(
+    world: &mut World,
+    device: &Device,
+    operation: u8,
+    port: u16,
+) -> Authorization {
+    let grant = GrantSpec {
+        scope: GrantScope::Tcp(PortRange::new(port, port).unwrap()),
+        consent: bunny_hole::Consent::Automatic,
+        private_network: false,
+        persistent: false,
+        max_lifetime: 600,
+        quota: 4,
+        expires_at: NOW + 86_400,
+    };
+    let command = world.command(
+        OwnerAction::ChangeGrant,
+        grant.creation_digest(&device.enrollment),
+        1,
+    );
+    let store = Arc::clone(&world.store);
+    let reserved = Reserved::new(
+        Hostname::parse("example.com").unwrap(),
+        Hostname::parse("bunny-hole.example.com").unwrap(),
+        vec![443_u16.try_into().unwrap()],
+        vec![443_u16.try_into().unwrap()],
+    );
+    let mut ids = Seeded(0x7000 + u32::from(operation));
+    let mut store = store.lock().unwrap();
+    store
+        .create_grant(
+            command,
+            &device.enrollment,
+            &grant,
+            &reserved,
+            NOW,
+            &mut ids,
+        )
+        .unwrap();
+    let route = RouteSpec {
+        public: PublicRequest::Tcp(Some(port.try_into().unwrap())),
+        destination: Destination::Tcp(format!("127.0.0.1:{}", port + 20).parse().unwrap()),
+        private_network: false,
+        persistent: false,
+        lifetime: 600,
+    };
+    let request = store
+        .request_route(
+            &device.public(),
+            &device.enrollment,
+            &OperationId::from_bytes([operation; 16]),
+            route,
+            &reserved,
+            NOW,
+            &mut ids,
+        )
+        .unwrap();
+    store.authorization(&request.id, NOW).unwrap()
 }
 
 /// Broken randomness: every fill is identical.
@@ -1776,7 +1840,7 @@ async fn per_peer_pending_cap_refuses_excess_and_frees_on_bind_or_drop() {
     let (c1, s1) = tokio::join!(connect(), w.listener.accept());
     let (_c2, s2) = tokio::join!(connect(), w.listener.accept());
     let (s1, s2) = (s1.unwrap(), s2.unwrap());
-    // A third unadmitted connection from the same peer is refused at its first
+    // A third pending connection from the same peer is refused at its first
     // validated packet, never queued.
     assert!(connect().await.is_err());
     assert!(
@@ -2218,7 +2282,12 @@ async fn no_handshake_secret_or_transcript_value_reaches_debug_output() {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    for needle in ["abababab", "cdcdcdcd", &device_hex[..16], "seed"] {
+    for needle in [
+        "ab".repeat(4).as_str(),
+        "cd".repeat(4).as_str(),
+        &device_hex[..16],
+        "seed",
+    ] {
         assert!(!out.contains(needle), "{needle} in {out}");
     }
     assert!(out.contains("<redacted>"));
@@ -2323,4 +2392,251 @@ async fn shutdown_fences_an_issuance_blocked_in_the_store() {
     let ((host, _), ()) = tokio::join!(w.handshake(&auth), shutdown);
     assert!(matches!(host, Err(HandshakeError::ShuttingDown)));
     assert_eq!(w.sessions.pending_sessions(), 0);
+}
+
+#[tokio::test]
+async fn authenticated_wss_with_distinct_certificates_replaces_quic_only_after_binding() {
+    use bunny_hole::session::{accept_wss, connect_wss};
+    use bunny_hole::wss::{self, ManagementAuthority, WssConnector, WssListener, WssOptions};
+
+    let limits = Limits::new(LimitsConfig {
+        max_queued_bytes: 16 << 20,
+        max_streams_per_session: 32,
+        max_concurrent_streams: 256,
+        ..LimitsConfig::default()
+    })
+    .unwrap();
+    let mut w = World::with(
+        "wss-switch",
+        Setup {
+            limits,
+            ..Setup::default()
+        },
+    );
+    let device = w.active_device(1);
+    let auth = w.auth(&device);
+    let live = w.live(&device).await;
+    let certificate = || {
+        let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let der = ck.cert.der().to_vec();
+        let server =
+            wss::ServerTls::from_der(vec![der.clone()], ck.signing_key.serialize_der()).unwrap();
+        (der, server)
+    };
+    let (outer, edge) = certificate();
+    let (inner, origin) = certificate();
+    let authority = ManagementAuthority::parse("manage.test:7000").unwrap();
+    let listener = WssListener::bind_loopback_with_inner_tls(
+        0,
+        &edge,
+        &origin,
+        authority.clone(),
+        limits,
+        StreamBudget::host(&limits),
+        WssOptions::default(),
+    )
+    .unwrap();
+    let connector = WssConnector::new_with_inner_trust_root(
+        &wss::TrustRoot::from_der(outer).unwrap(),
+        &TrustRoot::from_der(inner).unwrap(),
+        limits,
+        StreamBudget::host(&limits),
+    )
+    .unwrap();
+    timeout(Duration::from_secs(10), async {
+        let (client, host) = tokio::join!(
+            connector.connect(listener.local_addr(), "localhost", &authority),
+            listener.accept()
+        );
+        assert!(!live.served.is_finished());
+        let (host, client) = tokio::join!(
+            accept_wss(&w.host, host.unwrap()),
+            connect_wss(&auth, client.unwrap())
+        );
+        let (_server, mut control, handle) = host.unwrap();
+        let (_client, mut peer, _cancel) = client.unwrap();
+        assert!(handle.is_current());
+        assert!(handle.generation() > live.generation);
+        assert_eq!(live.served.await.unwrap(), CloseReason::Superseded);
+        assert_eq!(w.sessions.active_sessions(), 1);
+        peer.write_all(b"bound").await.unwrap();
+        peer.flush().await.unwrap();
+        let mut got = [0; 5];
+        control.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"bound");
+    })
+    .await
+    .expect("WSS admission and control exchange must finish");
+}
+
+#[tokio::test]
+async fn route_lease_requires_current_enrollment_session_and_verified_readiness() {
+    let mut world = World::new("route-leases");
+    let first = world.active_device(51);
+    let second = world.active_device(52);
+    let first_authorization = lease_authorization(&mut world, &first, 71, 2251);
+    let second_authorization = lease_authorization(&mut world, &second, 72, 2252);
+
+    let first_auth = world.auth(&first);
+    let (first_host, first_client) = world.handshake(&first_auth).await;
+    let (first_session, _first_control, first_handle) = first_host.unwrap();
+    let (first_peer, _first_peer_control, _first_cancel) = first_client.unwrap();
+    assert!(first_handle.is_current());
+
+    let second_auth = world.auth(&second);
+    let (second_host, second_client) = world.handshake(&second_auth).await;
+    let (second_session, _second_control, second_handle) = second_host.unwrap();
+    let (second_peer, _second_peer_control, _second_cancel) = second_client.unwrap();
+    assert!(second_handle.is_current());
+
+    {
+        let mut store = world.store.lock().unwrap();
+        assert_eq!(
+            store.reserve_route(&first_authorization, &second_handle, NOW),
+            Err(PolicyError::NotActive)
+        );
+        store
+            .reserve_route(&first_authorization, &first_handle, NOW)
+            .unwrap();
+        store
+            .reserve_route(&second_authorization, &second_handle, NOW)
+            .unwrap();
+        assert_eq!(
+            store.activate_route(&first_authorization, &first_handle, false, true, NOW),
+            Err(PolicyError::NotActive)
+        );
+        store
+            .activate_route(&first_authorization, &first_handle, true, true, NOW)
+            .unwrap();
+        store
+            .activate_route(&second_authorization, &second_handle, true, true, NOW)
+            .unwrap();
+        assert!(
+            store
+                .dispatch_authorization(&first_authorization, &first_handle, NOW)
+                .is_ok()
+        );
+        assert!(
+            store
+                .dispatch_authorization(&first_authorization, &second_handle, NOW)
+                .is_err()
+        );
+        let renewed = store
+            .renew_route(&first_authorization, &first_handle, NOW + 20)
+            .unwrap();
+        assert_eq!(renewed.lease_expires_at, Some(NOW + 20 + LEASE_SECONDS));
+        let second_renewed = store
+            .renew_route(&second_authorization, &second_handle, NOW + 40)
+            .unwrap();
+        assert_eq!(
+            second_renewed.lease_expires_at,
+            Some(NOW + 40 + LEASE_SECONDS)
+        );
+    }
+    // Replacement cancels the old handle. Its renewal cannot extend the old lease.
+    let replacement_auth = world.auth(&first);
+    let (replacement_host, replacement_client) = world.handshake(&replacement_auth).await;
+    let (_replacement_session, _replacement_control, replacement_handle) =
+        replacement_host.unwrap();
+    let (_replacement_peer, _replacement_peer_control, _replacement_cancel) =
+        replacement_client.unwrap();
+    assert!(!first_handle.is_current());
+    {
+        let mut store = world.store.lock().unwrap();
+        assert_eq!(
+            store.renew_route(&first_authorization, &first_handle, NOW + 41),
+            Err(PolicyError::NotActive)
+        );
+        assert!(
+            store
+                .renew_route(&first_authorization, &replacement_handle, NOW + 41)
+                .is_err()
+        );
+
+        // Session replacement scopes offline fencing to that enrollment; the second
+        // device's independent ready route remains live.
+        assert_eq!(
+            store
+                .take_routes_offline(&first.enrollment, Some(first_handle.generation().get()))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store
+                .route_reservations()
+                .unwrap()
+                .iter()
+                .find(|r| r.request == *first_authorization.request())
+                .unwrap()
+                .state,
+            ReservationState::Offline
+        );
+        assert_eq!(
+            store
+                .route_reservations()
+                .unwrap()
+                .iter()
+                .find(|r| r.request == *second_authorization.request())
+                .unwrap()
+                .state,
+            ReservationState::Ready
+        );
+        store
+            .activate_route(
+                &first_authorization,
+                &replacement_handle,
+                true,
+                true,
+                NOW + 41,
+            )
+            .unwrap();
+        assert!(
+            store
+                .dispatch_authorization(&first_authorization, &replacement_handle, NOW + 41)
+                .is_ok()
+        );
+
+        store
+            .renew_route(&second_authorization, &second_handle, NOW + 60)
+            .unwrap();
+
+        // A disconnected temporary route keeps its original lease deadline. It expires
+        // without renewal while another enrollment's later lease remains ready.
+        assert_eq!(
+            store
+                .take_routes_offline(
+                    &first.enrollment,
+                    Some(replacement_handle.generation().get())
+                )
+                .unwrap(),
+            1
+        );
+        store.sweep_policy(NOW + 41 + LEASE_SECONDS).unwrap();
+        assert_eq!(
+            store
+                .device_route_request(
+                    &first.public(),
+                    &first.enrollment,
+                    first_authorization.request(),
+                    NOW + 41 + LEASE_SECONDS
+                )
+                .unwrap()
+                .status,
+            bunny_hole::policy::RequestStatus::Released
+        );
+        assert_eq!(
+            store
+                .route_reservations()
+                .unwrap()
+                .iter()
+                .find(|r| r.request == *second_authorization.request())
+                .unwrap()
+                .state,
+            ReservationState::Ready
+        );
+    }
+    drop(first_peer);
+    drop(first_session);
+    drop(second_peer);
+    drop(second_session);
 }

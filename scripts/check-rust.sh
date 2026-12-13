@@ -451,7 +451,7 @@ sed 's/AND enrollment = ?2 AND seq <= (/AND seq <= (/' \
 require_failed_test device_audit_is_capped_per_enrollment --test grants
 cp src/policy/store.rs "$work/src/policy/store.rs"
 
-# Undrained cleanup work pushes back on the device causing it.
+# Pending cleanup work pushes back on the device causing it.
 sed 's/if backlog >= MAX_PENDING_CLEANUP {/if false {/' \
   src/policy/store.rs > "$work/src/policy/store.rs"
 require_failed_test ended_requests_and_cleanup_work_stay_bounded --test grants
@@ -565,7 +565,7 @@ sed 's/if let Some(reason) = admitted.cancel.reason() {/if let Some(reason) = No
 require_failed_test revocation_during_the_handshake_wins --test sessions
 cp src/quic/conn.rs "$work/src/quic/conn.rs"
 
-# Unadmitted connections are capped per peer.
+# Pending connections are capped per peer.
 sed 's/if \*count >= self.max {/if false {/' \
   src/session/peers.rs > "$work/src/session/peers.rs"
 require_failed_test per_peer_pending_cap_refuses_excess_and_frees_on_bind_or_drop --test sessions
@@ -660,7 +660,7 @@ require_failed_test pre_bind_peers_get_one_control_stream_and_nothing_else --tes
 cp src/wss/conn.rs "$work/src/wss/conn.rs"
 
 # A text frame is a protocol violation; only binary messages carry data.
-sed 's/Message::Text(_) => {/Message::Text(text) => { this.rbuf = text.into(); }\n                        Message::Frame(_) if false => {/' \
+sed 's/Message::Text(_) => {/Message::Text(_) => continue,\n                        Message::Frame(_) if false => {/' \
   src/wss/io.rs > "$work/src/wss/io.rs"
 require_failed_test text_frames_are_rejected_and_binary_frames_are_not --test wss
 cp src/wss/io.rs "$work/src/wss/io.rs"
@@ -749,10 +749,50 @@ sed 's/set_max_connection_receive_window(Some(self.window))/set_max_connection_r
 require_failed_test a_grown_window_never_exceeds_the_queue_cap --test wss
 cp src/wss/mod.rs "$work/src/wss/mod.rs"
 
+# R03/A05. A QUIC decision cannot be retried through another transport.
+sed 's/if error.permits_fallback() {/if true {/' src/wss/select.rs > "$work/src/wss/select.rs"
+require_failed_test post_quic_wss_fallback_requires_the_a05_handshake_permission --test wss
+cp src/wss/select.rs "$work/src/wss/select.rs"
+
+# A session ID by itself cannot bind a proof to its inner TLS connection.
+sed 's/hash.update(self.exporter.as_slice());/hash.update([0u8; 32]);/' src/wss/conn.rs > "$work/src/wss/conn.rs"
+require_failed_test client_and_server_derive_the_same_binding_and_no_other --test wss
+cp src/wss/conn.rs "$work/src/wss/conn.rs"
+
+# The pending replacement must activate before checking its new generation.
+sed 's/if let Err(reason) = commit() {/if let Err(reason) = Ok::<(), CloseReason>(()) {/' src/wss/conn.rs > "$work/src/wss/conn.rs"
+require_failed_test authenticated_wss_with_distinct_certificates_replaces_quic_only_after_binding --test sessions
+cp src/wss/conn.rs "$work/src/wss/conn.rs"
+
+# A06 resource cleanup must be confirmed before a binding enters quarantine.
+sed 's/if !resources_removed {/if false {/' src/routes.rs > "$work/src/routes.rs"
+require_failed_test temporary_lease_expiry_fences_route_and_quarantines_binding_until_cleanup --test grants
+cp src/routes.rs "$work/src/routes.rs"
+
+# R04 rejects the exact expiry boundary before connecting to an origin.
+sed 's/authorization.expires_at() <= now/authorization.expires_at() < now/' src/tcp.rs > "$work/src/tcp.rs"
+require_failed_test target_requires_a_live_exact_tcp_authorization --test tcp
+cp src/tcp.rs "$work/src/tcp.rs"
+
+# WSS control traffic also consumes the pre-authentication input budget.
+sed 's/disarm.begin_inner_tls();/disarm.disarm();/' src/wss/endpoint.rs > "$work/src/wss/endpoint.rs"
+require_failed_test inner_tls_counts_control_frames_against_its_aggregate_budget --test wss
+cp src/wss/endpoint.rs "$work/src/wss/endpoint.rs"
+
+# A06 never activates a route before the local binding has been confirmed.
+sed 's/ || !local_binding_confirmed ||/ ||/' src/routes.rs > "$work/src/routes.rs"
+require_failed_test route_lease_requires_current_enrollment_session_and_verified_readiness --test sessions
+cp src/routes.rs "$work/src/routes.rs"
+
+# Retention must not remove requests still referenced by quarantined reservations.
+sed 's/AND id NOT IN (SELECT request FROM route_reservations)//' src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test temporary_lease_expiry_fences_route_and_quarantines_binding_until_cleanup --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 117 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 117), ran $rejected" >&2
+[ "$rejected" -ge 125 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 125), ran $rejected" >&2
   exit 1
 }
 

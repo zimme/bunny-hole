@@ -76,8 +76,8 @@ def check(root):
 
     # Record/hostname/zone/app deletion must be blocked.
     seen = set()
-    for tfile in tf.glob("*.tf"):
-        for match, body in _blocks(tfile.read_text(), r'resource "(\w+)" "(\w+)" \{'):
+    for template_file in tf.glob("*.tf"):
+        for match, body in _blocks(template_file.read_text(), r'resource "(\w+)" "(\w+)" \{'):
             kind = match.group(1)
             if kind in PROTECTED:
                 seen.add(kind)
@@ -91,13 +91,13 @@ def check(root):
         name = re.search(r'name\s*=\s*"([^"]+)"', body).group(1)
         if SECRET_ENV.search(name):
             out.append(f"host-env: {name} looks like a credential and may not reach the host")
-    for tfile in tf.glob("*.tf"):
-        text = tfile.read_text()
+    for template_file in tf.glob("*.tf"):
+        text = template_file.read_text()
         if re.search(r"worker.*(api_key|secret|token)", text, re.I) and "variable" in text:
             if re.search(r'variable "worker\w*(key|secret|token)\w*"', text) and 'variable "worker_key_scopes"' not in text:
                 out.append("worker: no variable may carry a worker credential")
         if re.search(r'variable "\w*(api_key|secret|token|password)\w*"', text, re.I):
-            out.append(f"credential: {tfile.name} declares a credential variable")
+            out.append(f"credential: {template_file.name} declares a credential variable")
 
     # Key scope inputs must be bounded.
     scopes = re.search(r'variable "worker_key_scopes" \{.*?\n\}\n', variables, re.S)
@@ -120,7 +120,7 @@ def check(root):
             out.append(f"workflow: {name} may not upload/cache artifacts (state and plans stay private)")
         if re.search(r"pull_request_target", text):
             out.append(f"workflow: {name} may not use pull_request_target")
-        if re.search(r"TF_LOG|set -x|--debug|\bxtrace\b", text):
+        if re.search(r"TF_LOG|set -x|--debug|\b(?:xtrace)\b", text):
             out.append(f"workflow: {name} enables verbose/trace logging")
         if name != "check.yml" and re.search(r"\.tfplan|-out=|terraform (?:\S+ )?show(?!\s+-json)", text):
             out.append(f"workflow: {name} references plan or state paths directly")

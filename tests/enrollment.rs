@@ -140,7 +140,7 @@ fn first_start_creates_private_identity_and_restart_reuses_it() {
     assert_eq!(mode(&state_dir), 0o700);
     assert_eq!(mode(&state_dir.join(KEY_FILE)), 0o600);
     assert_eq!(mode(&state_dir.join(DATABASE_FILE)), 0o600);
-    assert_eq!(first.store.schema_version(), Ok(4));
+    assert_eq!(first.store.schema_version(), Ok(5));
     assert_eq!(first.store.host_key(), &key);
     let bytes = fs::read(state_dir.join(KEY_FILE)).unwrap();
     drop(first);
@@ -803,7 +803,7 @@ fn malformed_keys_and_requests_are_rejected() {
     let mut identity_point = [0u8; 32];
     identity_point[0] = 1;
     // p + 1 encodes y = 1 non-canonically.
-    let mut non_canonical = [0xffu8; 32];
+    let mut non_canonical = [u8::MAX; 32];
     non_canonical[0] = 0xee;
     non_canonical[31] = 0x7f;
     for bad in [identity_point, non_canonical, [0u8; 32]] {
@@ -837,7 +837,7 @@ fn malformed_keys_and_requests_are_rejected() {
         " laptop",
         "laptop ",
         "lap\ttop",
-        "läptop",
+        "café",
         &"x".repeat(65),
     ] {
         assert_eq!(

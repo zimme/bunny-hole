@@ -2446,7 +2446,7 @@ fn a_version_one_database_upgrades_in_place() {
         .unwrap();
     }
     let mut store = Store::open(&path, &host, BUSY).unwrap();
-    assert_eq!(store.schema_version(), Ok(4));
+    assert_eq!(store.schema_version(), Ok(5));
     let (_, outcome) =
         OwnerAuthority::bootstrap(&mut store, public(&owner_key()), rp(), NOW).unwrap();
     assert_eq!(outcome, Bootstrap::Created);

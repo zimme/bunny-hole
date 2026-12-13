@@ -11,9 +11,10 @@
 //!
 //! # Layering
 //!
-//! TLS 1.3 (rustls, ring, one explicit trust root) carries one HTTP/1.1 WebSocket
-//! upgrade; one binary WebSocket message stream carries one Yamux connection; each Yamux
-//! stream carries a three byte chunk framing (see below). Nothing but binary messages is
+//! Outer TLS 1.3 carries one HTTP/1.1 WebSocket upgrade. A second TLS 1.3 session,
+//! authenticated with the host's QUIC trust root, runs inside the WebSocket byte stream;
+//! Yamux carries only that protected stream. Each Yamux stream carries a three byte
+//! chunk framing (see below). Nothing but binary messages is
 //! accepted: a text frame, an oversized message or any other protocol violation closes
 //! the session with `CloseReason::ProtocolError`.
 //!
@@ -26,7 +27,8 @@
 //! response selects exactly that subprotocol; the client rejects a response that does
 //! not. R01 defines no subprotocol identifier, so this module owns the constant; a
 //! framing change must publish a new one. The HTTP head is bounded
-//! (`MAX_HANDSHAKE_BYTES`) and the whole TLS, upgrade and pending phase by
+//! (`MAX_HANDSHAKE_BYTES`). A further 64 KiB covers framed input while the inner TLS
+//! handshake runs, including control traffic. All phases share
 //! `Limits::handshake_timeout`.
 //!
 //! # Lifecycle
@@ -36,8 +38,8 @@
 //! one stream, the control stream ([`PendingConnection::control`]), exists; every other
 //! peer stream is reset and counted. A05 supplies an [`AdmittedSession`] with
 //! `Transport::Wss`, whose `channel_binding` comes from
-//! [`PendingConnection::channel_binding`]. That value is SHA-256 over a label, the TLS
-//! 1.3 exporter output of this connection and the session id, so an admission earned on
+//! [`PendingConnection::channel_binding`]. That value is SHA-256 over a label, the inner
+//! TLS 1.3 exporter output of this connection and the session id, so an admission earned on
 //! one connection or session cannot be bound to another. **The server must bind before
 //! it tells the client that admission succeeded**: a peer stream that arrives before the
 //! local bind is refused, not queued.
@@ -99,7 +101,7 @@ pub use conn::{PendingConnection, WssSession};
 pub use endpoint::{WssConnector, WssListener};
 pub use select::{
     FailureClass, Identity, Selection, classify_quic, classify_stream, classify_wss,
-    select_after_quic,
+    select_after_quic, select_after_quic_handshake,
 };
 pub use stream::WssStream;
 pub use tls::{ServerTls, TrustRoot};
