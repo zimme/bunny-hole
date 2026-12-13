@@ -1900,10 +1900,26 @@ fn a_peer_close_reason_decides_the_class_and_only_unavailable_falls_back() {
         (CloseReason::LimitExceeded, Protocol),
         (CloseReason::ProtocolError, Protocol),
         (CloseReason::Internal, Protocol),
+        (CloseReason::AuthenticationFailed, Authentication),
+        (CloseReason::NotEnrolled, Authentication),
+        (CloseReason::PendingApproval, Policy),
+        (CloseReason::ApprovalExpired, Policy),
     ];
+    // Every close reason is classified here, so a new one cannot default to fallback.
+    for reason in CloseReason::ALL {
+        assert!(
+            table.iter().any(|(r, _)| *r == reason),
+            "{reason:?} missing"
+        );
+    }
     for (reason, class) in table {
         assert_eq!(
             classify_quic(&QuicError::PeerClosed(reason)),
+            class,
+            "{reason:?}"
+        );
+        assert_eq!(
+            classify_quic(&QuicError::Cancelled(reason)),
             class,
             "{reason:?}"
         );

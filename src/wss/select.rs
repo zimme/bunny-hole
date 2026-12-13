@@ -67,7 +67,7 @@ pub fn classify_quic(error: &QuicError) -> FailureClass {
             FailureClass::TransportUnavailable
         }
         // The peer answered and decided: its reason is the classification.
-        QuicError::PeerClosed(reason) => classify_reason(*reason),
+        QuicError::PeerClosed(reason) | QuicError::Cancelled(reason) => classify_reason(*reason),
         // A QUIC-level failure from a peer that did answer.
         QuicError::Handshake => FailureClass::Protocol,
         QuicError::Tls => FailureClass::Certificate,
@@ -85,8 +85,13 @@ pub fn classify_quic(error: &QuicError) -> FailureClass {
 fn classify_reason(reason: CloseReason) -> FailureClass {
     match reason {
         CloseReason::Unavailable => FailureClass::TransportUnavailable,
-        CloseReason::Revoked | CloseReason::Superseded | CloseReason::RouteGone => {
-            FailureClass::Policy
+        CloseReason::Revoked
+        | CloseReason::Superseded
+        | CloseReason::RouteGone
+        | CloseReason::PendingApproval
+        | CloseReason::ApprovalExpired => FailureClass::Policy,
+        CloseReason::AuthenticationFailed | CloseReason::NotEnrolled => {
+            FailureClass::Authentication
         }
         CloseReason::Normal
         | CloseReason::Cancelled
