@@ -2,7 +2,7 @@
 //! Synthetic keys, a fake clock, deterministic entropy and temporary directories only.
 
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -367,6 +367,36 @@ fn concurrent_first_starts_admit_exactly_one_writer() {
     let key = winners[0].identity.public_key();
     drop(winners);
     assert_eq!(start(dir.path(), 9).identity.public_key(), key);
+}
+
+/// An opener waiting for the write lock must not hold a lock that keeps the current
+/// writer from committing; otherwise overlapping first starts all time out.
+#[test]
+fn waiting_opener_does_not_block_the_current_writer_from_committing() {
+    let dir = TempDir::new("waiting-opener");
+    let path = dir.path().join(DATABASE_FILE);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    let key = device(7).1;
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer.busy_timeout(Duration::from_secs(2)).unwrap();
+    writer
+        .execute_batch("BEGIN IMMEDIATE; CREATE TABLE unrelated (x);")
+        .unwrap();
+    std::thread::scope(|scope| {
+        let opener = scope.spawn(|| Store::open(&path, &key, Duration::from_secs(10)));
+        // Let the opener reach its lock wait before the writer commits.
+        std::thread::sleep(Duration::from_millis(500));
+        let committed = writer.execute_batch("COMMIT");
+        drop(writer);
+        assert!(committed.is_ok(), "writer could not commit: {committed:?}");
+        let store = opener.join().unwrap().unwrap();
+        assert_eq!(store.host_key(), &key);
+    });
 }
 
 #[test]

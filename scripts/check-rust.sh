@@ -286,10 +286,18 @@ sed "s/SELECT RAISE(ABORT, 'credential revocation is terminal');/SELECT 1;/" \
 require_failed_test schema_keeps_counters_monotonic_and_revocation_terminal --test owner
 cp src/store/v2.sql "$work/src/store/v2.sql"
 
+# The store takes SQLite's exclusive locking mode only inside its EXCLUSIVE opening
+# transaction; a waiting opener in exclusive mode keeps a SHARED lock that stops the
+# current writer from committing, so concurrent first starts could all time out.
+sed 's/PRAGMA synchronous = FULL;"/PRAGMA locking_mode = EXCLUSIVE; PRAGMA synchronous = FULL;"/' \
+  src/store/mod.rs > "$work/src/store/mod.rs"
+require_failed_test waiting_opener_does_not_block_the_current_writer_from_committing --test enrollment
+cp src/store/mod.rs "$work/src/store/mod.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 42 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 42), ran $rejected" >&2
+[ "$rejected" -ge 43 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 43), ran $rejected" >&2
   exit 1
 }
 

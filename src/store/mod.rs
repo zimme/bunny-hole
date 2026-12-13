@@ -1,6 +1,7 @@
 //! Durable host policy in SQLite. One [`Store`] value is the single writer: it owns
-//! the only connection, holds SQLite's exclusive lock for its lifetime, and runs every
-//! mutation in an `IMMEDIATE` transaction. A second opener waits at most the bounded
+//! the only connection, holds SQLite's exclusive lock for its lifetime (taken by an
+//! `EXCLUSIVE` opening transaction), and runs every mutation in an `IMMEDIATE`
+//! transaction. A second opener waits at most the bounded
 //! busy timeout and then fails with [`StoreError::Busy`].
 //!
 //! Migrations are versioned with `PRAGMA user_version` and applied together with the
@@ -118,17 +119,23 @@ impl Store {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(busy.min(MAX_BUSY_TIMEOUT))?;
+        // Locking stays NORMAL until this opener owns the write lock: in EXCLUSIVE
+        // mode SQLite keeps the SHARED lock a waiting opener acquired, so concurrent
+        // first starts could block each other's commit until every one timed out.
         conn.execute_batch(
             "PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON;
-             PRAGMA locking_mode = EXCLUSIVE; PRAGMA synchronous = FULL;",
+             PRAGMA synchronous = FULL;",
         )?;
         let enforced: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
         if enforced != 1 {
             return Err(StoreError::ForeignKeysUnavailable);
         }
         let mut store = Self { conn, host: *host };
-        store.transaction(|tx| {
+        store.bootstrap(|tx| {
             let conn = tx.connection();
+            // The exclusive lock is already held; keep it after commit for the
+            // lifetime of this connection.
+            conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE;")?;
             let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             let version = usize::try_from(version).map_err(|_| StoreError::UnsupportedSchema)?;
             if version > MIGRATIONS.len() {
@@ -181,6 +188,20 @@ impl Store {
         let value = f(&tx)?;
         tx.0.commit().map_err(StoreError::from)?;
         Ok(value)
+    }
+
+    /// The opening transaction: `EXCLUSIVE` from its first statement, so migrations
+    /// and the identity binding run while every other opener is locked out.
+    fn bootstrap(
+        &mut self,
+        f: impl FnOnce(&Tx<'_>) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let tx = Tx(self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Exclusive)?);
+        f(&tx)?;
+        tx.0.commit()?;
+        Ok(())
     }
 
     pub(crate) fn reader(&self) -> &Connection {
