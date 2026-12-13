@@ -112,28 +112,34 @@ async fn accept_loop(
     budget: Arc<StreamBudget>,
 ) {
     while let Some(incoming) = endpoint.accept().await {
+        // A stateless Retry proves the source address before any connection state, peer
+        // count or global slot is spent, so spoofed packets cannot charge another peer.
+        if !incoming.remote_address_validated() {
+            if incoming.may_retry() {
+                let _ = incoming.retry();
+            } else {
+                incoming.refuse();
+            }
+            continue;
+        }
+        // Per peer first, so one address (or IPv6 /64) cannot take every global slot.
+        // Both are held until the connection is bound or dropped.
+        let Some(peer) = peers.try_acquire(incoming.remote_address().ip()) else {
+            incoming.refuse();
+            continue;
+        };
         let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
             incoming.refuse();
             continue;
         };
         let tx = tx.clone();
         let budget = Arc::clone(&budget);
-        let peers = Arc::clone(&peers);
         tokio::spawn(async move {
             let started = Instant::now();
             let Ok(connecting) = incoming.accept() else {
                 return;
             };
             let Ok(Ok(conn)) = timeout(limits.handshake_timeout(), connecting).await else {
-                return;
-            };
-            // The completed handshake validated the peer address, so spoofed packets
-            // cannot spend another peer's slots. Held until bind or drop.
-            let Some(peer) = peers.try_acquire(conn.remote_address().ip()) else {
-                conn.close(
-                    quinn::VarInt::from_u32(super::reason_code(CloseReason::LimitExceeded)),
-                    b"",
-                );
                 return;
             };
             // The slot moves into the pending connection and is held until it is bound

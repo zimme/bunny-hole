@@ -1036,8 +1036,9 @@ async fn a_stalled_server_side_handshake_times_out_and_frees_its_slot() {
         ..QuicOptions::default()
     };
     let env = Env::with_options(short, options);
-    // Only the client's first packet reaches the server: the handshake never completes.
-    let relay = relay_limited(env.addr, 1).await;
+    // Only the client's Initial and its Retry-validated resend reach the server: the
+    // handshake never completes.
+    let relay = relay_limited(env.addr, 2).await;
     let stalled = env.connector.connect(relay.addr, "localhost");
     let probe = async {
         tokio::time::sleep(Duration::from_millis(100)).await;

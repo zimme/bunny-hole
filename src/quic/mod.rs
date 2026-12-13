@@ -11,11 +11,12 @@
 //! 2. The listener or connector returns a [`PendingConnection`] within
 //!    `Limits::handshake_timeout`. Until it is bound the peer may open exactly one
 //!    bidirectional stream (the control stream), the connection receive window is one
-//!    stream window, and on the listener the connection holds one of the
-//!    `max_pending_handshakes` slots from the first packet until bind or drop (excess
-//!    connections are refused) and, once the QUIC handshake validated its address, one
-//!    of its peer's `max_pending_per_peer` slots (excess is closed with
-//!    `LimitExceeded`). It carries a single control stream
+//!    stream window. The listener answers every first packet with a stateless QUIC
+//!    Retry, so no state is kept for an unvalidated source address; a validated
+//!    connection then takes one of its peer's `max_pending_per_peer` slots and, only
+//!    after that, one of the global `max_pending_handshakes` slots, and holds both until
+//!    bind or drop. Excess is refused at the first validated packet, so one peer cannot
+//!    exhaust the global slots. It carries a single control stream
 //!    ([`PendingConnection::control`]) on which A05 runs its challenge and admission
 //!    transcript ([`crate::session::accept_quic`], [`crate::session::connect_quic`]);
 //!    a failed handshake is closed with its typed reason
@@ -91,11 +92,12 @@ pub struct QuicOptions {
     /// Enable QUIC datagrams (R06). Off by default; a negotiation that needs datagrams
     /// is refused when off.
     pub datagrams: bool,
-    /// Upper bound on connections still in their TLS/QUIC handshake. Excess is refused.
+    /// Upper bound on unadmitted connections (address-validated, until bind or drop).
+    /// Excess is refused.
     pub max_pending_handshakes: u32,
     /// Upper bound on unadmitted connections from one peer (an IPv4 address or an IPv6
-    /// /64), counted once its QUIC handshake completed and therefore its address was
-    /// validated, until bind or drop. Excess is closed with `LimitExceeded`.
+    /// /64), counted from the Retry-validated first packet, before the global slot,
+    /// until bind or drop. Excess is refused.
     pub max_pending_per_peer: u32,
 }
 

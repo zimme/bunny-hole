@@ -1776,8 +1776,9 @@ async fn per_peer_pending_cap_refuses_excess_and_frees_on_bind_or_drop() {
     let (c1, s1) = tokio::join!(connect(), w.listener.accept());
     let (_c2, s2) = tokio::join!(connect(), w.listener.accept());
     let (s1, s2) = (s1.unwrap(), s2.unwrap());
-    // A third unadmitted connection from the same peer is closed, never queued.
-    let _c3 = connect().await.unwrap();
+    // A third unadmitted connection from the same peer is refused at its first
+    // validated packet, never queued.
+    assert!(connect().await.is_err());
     assert!(
         timeout(Duration::from_millis(300), w.listener.accept())
             .await
@@ -1791,7 +1792,12 @@ async fn per_peer_pending_cap_refuses_excess_and_frees_on_bind_or_drop() {
     let auth = w.auth(&device);
     let (host, client) = tokio::join!(accept_quic(&w.host, s1), connect_quic(&auth, c1.unwrap()));
     let _bound = (host.unwrap(), client.unwrap());
-    let (_c5, s5) = tokio::join!(connect(), w.listener.accept());
+    // Bounded, so a leaked permit fails here instead of hanging.
+    let (_c5, s5) = timeout(2 * SECOND, async {
+        tokio::join!(connect(), w.listener.accept())
+    })
+    .await
+    .expect("a freed per-peer slot admits a new connection");
     assert!(s5.is_ok());
 
     // The limiter groups IPv6 /64s and IPv4-mapped addresses with their IPv4 address.
@@ -1824,6 +1830,42 @@ async fn per_peer_pending_cap_refuses_excess_and_frees_on_bind_or_drop() {
         )
         .contains("192.0.2")
     );
+}
+
+#[tokio::test]
+async fn one_peer_cannot_exhaust_the_global_pending_slots() {
+    let setup = Setup {
+        options: QuicOptions {
+            max_pending_handshakes: 3,
+            max_pending_per_peer: 2,
+            ..QuicOptions::default()
+        },
+        ..Setup::default()
+    };
+    let w = World::with("global-slots", setup);
+    let connect = |addr| w.connector.connect(addr, "localhost");
+    // Peer 127.0.0.1 holds its two slots; its further attempts are refused before they
+    // can take the third, global one.
+    let (_a1, s1) = tokio::join!(connect(w.addr), w.listener.accept());
+    let (_a2, s2) = tokio::join!(connect(w.addr), w.listener.accept());
+    let (_s1, _s2) = (s1.unwrap(), s2.unwrap());
+    for _ in 0..4 {
+        assert!(connect(w.addr).await.is_err());
+    }
+    // Another peer still gets the remaining global slot.
+    let other = relay_from(w.addr, Ipv4Addr::new(127, 0, 0, 2)).await;
+    let (b1, s3) = timeout(2 * SECOND, async {
+        tokio::join!(connect(other.addr), w.listener.accept())
+    })
+    .await
+    .expect("another peer is not starved");
+    let (_b1, _s3) = (b1.unwrap(), s3.unwrap());
+    // Now the global cap is full for everyone.
+    let (b2, s4) = tokio::join!(
+        connect(other.addr),
+        timeout(Duration::from_millis(300), w.listener.accept())
+    );
+    assert!(b2.is_err() && s4.is_err());
 }
 
 #[test]
@@ -1944,6 +1986,189 @@ fn retry_and_fallback_follow_the_failure_kind_and_backoff_is_bounded() {
     assert!(ReconnectPolicy::new(SECOND, Duration::from_millis(10)).is_none());
     assert!(HandshakeConfig::new(SECOND, Duration::from_secs(61), SECOND).is_none());
     assert!(HandshakeConfig::new(SECOND, SECOND, Duration::ZERO).is_none());
+    // The phase deadline is bounded by the proof window too.
+    assert!(HandshakeConfig::new(Duration::from_secs(60), SECOND, SECOND).is_some());
+    assert!(
+        HandshakeConfig::new(
+            Duration::from_secs(60) + Duration::from_millis(1),
+            SECOND,
+            SECOND
+        )
+        .is_none()
+    );
+    assert!(HandshakeConfig::new(Duration::ZERO, SECOND, SECOND).is_none());
+}
+
+#[tokio::test]
+async fn the_durable_generation_never_moves_back_or_disappears() {
+    let dir = TempDir::new("generation-trigger");
+    let state_dir = dir.0.join("state");
+    // Create the schema, then release the store's exclusive lock.
+    drop(open_host_state(&state_dir, &mut Constant(7), BUSY).unwrap());
+    let db = rusqlite::Connection::open(state_dir.join(bunny_hole::store::DATABASE_FILE)).unwrap();
+    let high_water = |db: &rusqlite::Connection| -> i64 {
+        db.query_row("SELECT high_water FROM session_generation", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    db.execute(
+        "INSERT INTO session_generation (singleton, high_water) VALUES (1, 5)",
+        [],
+    )
+    .unwrap();
+    for refused in [
+        "UPDATE session_generation SET high_water = high_water - 1",
+        "UPDATE session_generation SET high_water = high_water",
+        "DELETE FROM session_generation",
+        "INSERT INTO session_generation (singleton, high_water) VALUES (2, 9)",
+    ] {
+        assert!(db.execute(refused, []).is_err(), "{refused}");
+    }
+    assert_eq!(high_water(&db), 5);
+    db.execute(
+        "UPDATE session_generation SET high_water = high_water + 1",
+        [],
+    )
+    .unwrap();
+    assert_eq!(high_water(&db), 6);
+}
+
+#[tokio::test]
+async fn the_host_limit_wins_when_the_connector_offers_more_streams() {
+    let setup = Setup {
+        limits: limits(|c| c.max_streams_per_session = 4),
+        ..Setup::default()
+    };
+    let mut w = World::with("stream-min", setup);
+    let device = w.active_device(1);
+    // The connector offers its own, larger default.
+    let auth = ConnectorAuthenticator::new(
+        w.host_key(),
+        device.enrollment,
+        device.key.clone(),
+        Limits::default(),
+        w.config,
+        false,
+    );
+    assert_eq!(auth.limits().max_streams_per_session(), 128);
+    let accept = async {
+        let pending = w.listener.accept().await.unwrap();
+        let mut control = pending.control().await.unwrap();
+        let admission = w.host.accept(&pending, &mut control).await.unwrap();
+        (admission, pending, control)
+    };
+    let client = async {
+        let pending = w.connector.connect(w.addr, "localhost").await.unwrap();
+        let mut control = pending.control().await.unwrap();
+        let admission = auth.connect(&pending, &mut control).await.unwrap();
+        (admission, pending, control)
+    };
+    let ((host, _hp, _hc), (client, _cp, _cc)) = tokio::join!(accept, client);
+    assert_eq!(host.admitted.negotiated.max_streams(), Some(4));
+    assert_eq!(client.admitted.negotiated.max_streams(), Some(4));
+}
+
+#[tokio::test]
+async fn host_bind_after_revocation_reports_revoked_not_internal() {
+    let mut w = World::new("revoke-bind");
+    let device = w.active_device(1);
+    let auth = w.auth(&device);
+    let accept = async {
+        let pending = w.listener.accept().await.unwrap();
+        let mut control = pending.control().await.unwrap();
+        let admission = w.host.accept(&pending, &mut control).await.unwrap();
+        (pending, admission, control)
+    };
+    let client = async {
+        let pending = w.connector.connect(w.addr, "localhost").await.unwrap();
+        let mut control = pending.control().await.unwrap();
+        let admission = auth.connect(&pending, &mut control).await.unwrap();
+        (pending, admission, control)
+    };
+    let ((pending, admission, _hc), (client_pending, client_admission, _cc)) =
+        tokio::join!(accept, client);
+    w.revoke(&device);
+    let sessions = Arc::clone(&w.sessions);
+    let processing = tokio::spawn(async move { sessions.process_disconnects().await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let error = bind_quic(pending, admission).await.err().unwrap();
+    assert_eq!(error, HandshakeError::Revoked);
+    assert_eq!(error.close_reason(), CloseReason::Revoked);
+    assert_eq!(processing.await.unwrap(), Ok(1));
+    assert_eq!(
+        w.sessions.active_sessions() + w.sessions.pending_sessions(),
+        0
+    );
+    let client = client_pending.bind(client_admission.admitted).unwrap();
+    assert_eq!(
+        timeout(SECOND, client.closed()).await.unwrap(),
+        CloseReason::Revoked
+    );
+}
+
+#[tokio::test]
+async fn hello_and_authenticate_must_agree_on_datagrams() {
+    let mut w = World::new("datagram-mismatch");
+    let device = w.active_device(1);
+    let host_key = w.host_key();
+    // Hello offered no datagrams, but Authenticate asks for a datagram size; the proof
+    // itself is valid for those values, so only the consistency check refuses it.
+    let (_, reason, admitted) = manual_client(
+        &w,
+        move |ctx| {
+            let t = Transcript {
+                host: host_key,
+                device: device.public().as_bytes().to_owned(),
+                enrollment: device.enrollment,
+                session: ctx.session,
+                nonce: ctx.nonce,
+                binding: ctx.binding,
+                transport: Transport::Quic,
+                offer_datagrams: false,
+                connector_max_streams: 128,
+                connector_max_datagram_bytes: 1200,
+                challenge_ms: ctx.challenge_ms,
+            };
+            Message::Authenticate {
+                enrollment: Opaque(*device.enrollment.as_bytes()),
+                device_key: Opaque(device.public().as_bytes().to_owned()),
+                max_streams: 128,
+                max_datagram_bytes: 1200,
+                signature: Opaque(device.key.sign(&device_proof_message(&t)).to_bytes()),
+            }
+        },
+        Duration::ZERO,
+    )
+    .await;
+    assert!(!admitted);
+    assert_eq!(reason, Some(CloseReason::ProtocolError));
+    assert_eq!(
+        w.sessions.active_sessions() + w.sessions.pending_sessions(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn shutdown_counts_only_its_own_blocked_cleanups() {
+    let mut w = World::new("shutdown-count");
+    let revoked = w.active_device(1);
+    let other = w.active_device(2);
+    // Both runtimes hold their handles, so every cleanup wait times out.
+    let (host, client) = w.handshake(&w.auth(&revoked)).await;
+    let (_s1, _c1, _held_revoked) = host.unwrap();
+    let _client_revoked = client.unwrap();
+    let (host, client) = w.handshake(&w.auth(&other)).await;
+    let (_s2, _c2, _held_other) = host.unwrap();
+    let _client_other = client.unwrap();
+    w.revoke(&revoked);
+    let sessions = Arc::clone(&w.sessions);
+    // The revocation's wait times out while shutdown is still waiting for its own.
+    let processing = tokio::spawn(async move { sessions.process_disconnects().await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(w.sessions.shutdown(CloseReason::Normal).await, 1);
+    assert_eq!(processing.await.unwrap(), Ok(1));
+    assert_eq!(w.sessions.blocked_cleanups(), 2);
 }
 
 #[tokio::test]
@@ -2009,8 +2234,16 @@ struct Relay {
 }
 
 async fn relay(server: SocketAddr) -> Relay {
+    relay_from(server, Ipv4Addr::LOCALHOST).await
+}
+
+/// A relay whose upstream socket uses `source`, so the listener sees another peer.
+/// Needs the whole 127.0.0.0/8 on loopback (Linux, as in the CI container).
+async fn relay_from(server: SocketAddr, source: Ipv4Addr) -> Relay {
     let front = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let back = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let back = UdpSocket::bind(SocketAddr::new(IpAddr::V4(source), 0))
+        .await
+        .expect("bind a second loopback address (127.0.0.0/8 must be routable)");
     back.connect(server).await.unwrap();
     let addr = front.local_addr().unwrap();
     let blackhole = Arc::new(AtomicBool::new(false));
