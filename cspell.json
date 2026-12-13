@@ -10,6 +10,12 @@
   ],
   "words": [
     "Anycast",
+    "combinators",
+    "connrefused",
+    "noproxy",
+    "replacen",
+    "serde",
+    "unsync",
     "addext",
     "affinity",
     "anchore",
