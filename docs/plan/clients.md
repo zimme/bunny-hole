@@ -77,8 +77,8 @@ access. One state directory pins one origin and host key. The
 [TLS fixture](../../src/client/tests.rs) checks confirmation, signed registration,
 retry, untrusted certificates, changed identities and missing or corrupt pins. The
 system resolver cannot prove authoritative absence, so the CLI currently fails closed on
-DNS errors. Use an explicit HTTPS origin for apex deployments. The device status
-endpoint and recovery for interrupted pin writes remain open.
+DNS errors. Use an explicit HTTPS origin for apex deployments. CLI polling of the device
+status endpoint and recovery for interrupted pin writes remain open.
 
 ## C03 — Local daemon and restricted control socket
 
@@ -249,4 +249,4 @@ explicit opt-in for documented RC versions. Keep checksums and provenance tied t
 release artifacts.
 
 **Failure behavior:** fail clearly for unsupported platform/architecture, failed
-download or checksum mismatch; never run an u
+download or checksum mismatch;

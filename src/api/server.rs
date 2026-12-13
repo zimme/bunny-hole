@@ -51,8 +51,18 @@ async fn handle(
     {
         return missing();
     }
-    if req.method() == Method::POST && req.uri().path() == "/api/v1/enrollments" {
-        return enrollment::register(site, peer, req).await;
+    if req.method() == Method::POST {
+        let path = req.uri().path();
+        if path == "/api/v1/enrollments" {
+            return enrollment::handle(site, peer, req, None).await;
+        }
+        if let Some(id) = path
+            .strip_prefix("/api/v1/enrollments/")
+            .and_then(|s| s.strip_suffix("/status"))
+            .and_then(crate::identity::EnrollmentId::parse)
+        {
+            return enrollment::handle(site, peer, req, Some(id)).await;
+        }
     }
     if req.method() != Method::GET
         || req.headers().contains_key(header::TRANSFER_ENCODING)

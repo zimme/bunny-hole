@@ -264,13 +264,13 @@ The [enrollment handler](../../src/api/server/enrollment.rs) accepts signed JSON
 `POST /api/v1/enrollments` with a fixed content length and a 2048-byte ceiling. The
 [process test](../../tests/control.rs) also checks rejection of malformed and tampered
 requests, a pending registration, idempotent retry across restart, and rate limiting.
-Requests behind one proxy share its budget until a trusted client address is available.
-A busy database owner returns 503. Approval remains a separate operation.
+Signed `POST /api/v1/enrollments/{id}/status` requests share this budget. The device
+signs the enrollment ID and time. A different signing device and an unknown ID both
+receive 404. The view and policy revision come from one SQLite row. Requests behind one
+proxy share its budget until a trusted client address is available. A busy database
+owner returns 503. Approval remains a separate operation.
 
 The [admission limiter](../../src/api/mod.rs) uses separate one-minute windows for
 enrollment (10), ceremony starts (6), finishes (10) and failed device proofs (20). These
 initial budgets are local defaults. Check device capacity before verification and charge
-only failed proofs. Use the trusted peer address and a process-monotonic clock. A proxy
-integration must establish client identity before enabling this policy behind the CDN.
-Never take a viewer-supplied forwarding header as identity. Table saturation refuses new
-identities for that purpose until the next window.
+only failed proofs. Use the trusted peer address and a process-monotonic clock

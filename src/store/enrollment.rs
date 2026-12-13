@@ -52,6 +52,7 @@ pub struct EnrollmentView {
     pub phrase: VerificationPhrase,
     pub status: EnrollmentStatus,
     pub created_at: u64,
+    pub revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -103,6 +104,7 @@ struct Row {
     status: String,
     created_at: i64,
     expires_at: Option<i64>,
+    revision: i64,
 }
 
 impl Store {
@@ -138,7 +140,7 @@ impl Store {
             )?;
             let existing = conn
                 .query_row(
-                    "SELECT id, label, status, created_at, expires_at FROM enrollments
+                    "SELECT id, label, status, created_at, expires_at, revision FROM enrollments
                      WHERE public_key = ?1",
                     [request.device.as_bytes().as_slice()],
                     read_row,
@@ -184,6 +186,7 @@ impl Store {
                 status: "pending".into(),
                 created_at: now_sql,
                 expires_at: Some(expires_at),
+                revision: 0,
             };
             view(&host, request.device, row, now).map(|v| (v, true))
         })
@@ -275,10 +278,10 @@ impl Store {
 fn find(conn: &Connection, id: &EnrollmentId) -> Result<(PublicKey, Row), EnrollmentError> {
     let found = conn
         .query_row(
-            "SELECT id, label, status, created_at, expires_at, public_key FROM enrollments
+            "SELECT id, label, status, created_at, expires_at, revision, public_key FROM enrollments
              WHERE id = ?1",
             [id.as_bytes().as_slice()],
-            |r| Ok((read_row(r)?, r.get::<_, Vec<u8>>(5)?)),
+            |r| Ok((read_row(r)?, r.get::<_, Vec<u8>>(6)?)),
         )
         .optional()?;
     let (row, key) = found.ok_or(EnrollmentError::NotFound)?;
@@ -293,6 +296,7 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         status: r.get(2)?,
         created_at: r.get(3)?,
         expires_at: r.get(4)?,
+        revision: r.get(5)?,
     })
 }
 
@@ -318,6 +322,7 @@ fn view(
     };
     Ok(EnrollmentView {
         id: EnrollmentId(row.id),
+        revision: u64::try_from(row.revision).map_err(|_| corrupt())?,
         label: row.label,
         phrase: verification_phrase(host, &device),
         device,

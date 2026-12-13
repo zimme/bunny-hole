@@ -118,6 +118,7 @@ impl Enrollment {
             phrase: verification_phrase(host, &self.device),
             status: EnrollmentStatus::Active,
             created_at: self.created_at,
+            revision: self.revision,
         })
     }
 }

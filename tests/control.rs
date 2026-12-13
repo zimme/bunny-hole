@@ -136,11 +136,11 @@ fn check_registration(
         now,
     ));
     let payload=serde_json::json!({"devicePublicKey":hex(key.as_bytes()),"label":"laptop","issuedAt":now,"signature":hex(&signature.to_bytes())}).to_string();
-    let post = |addr, body: &str| {
+    let send_post = |addr, path: &str, body: &str| {
         let reply = send(
             addr,
             &format!(
-                "POST /api/v1/enrollments HTTP/1.1\r\nHost: bunny-hole.example.com\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                "POST {path} HTTP/1.1\r\nHost: bunny-hole.example.com\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             ),
         );
@@ -148,6 +148,7 @@ fn check_registration(
         let (headers, body) = reply.split_once("\r\n\r\n").unwrap();
         (headers[9..12].parse::<u16>().unwrap(), body.to_owned())
     };
+    let post = |addr, body: &str| send_post(addr, "/api/v1/enrollments", body);
     assert_eq!(post(application, &payload).0, 404);
     for malformed in [
         payload.replace("laptop", "secret"),
@@ -167,8 +168,39 @@ fn check_registration(
         view["verificationPhrase"],
         verification_phrase(&descriptor.host_key, &key).as_str()
     );
-    for _ in 5..10 {
-        assert_eq!(post(management, &payload), (200, body.clone()));
-    }
+    use bunny_hole::identity::{EnrollmentId, status_request_message};
+    let id = EnrollmentId::parse(view["id"].as_str().unwrap()).unwrap();
+    let path = format!("/api/v1/enrollments/{id}/status");
+    let proof = |signer: &SigningKey, id: &EnrollmentId| {
+        let pubkey = PublicKey::from_slice(signer.verifying_key().as_bytes()).unwrap();
+        let sig = signer.sign(&status_request_message(
+            &descriptor.host_key,
+            &pubkey,
+            id,
+            now,
+        ));
+        serde_json::json!({"devicePublicKey":hex(pubkey.as_bytes()),"issuedAt":now,"signature":hex(&sig.to_bytes())}).to_string()
+    };
+    assert_eq!(
+        send_post(management, &path, &proof(&device, &id)),
+        (200, body.clone())
+    );
+    let foreign = SigningKey::from_bytes(&[30; 32]);
+    assert_eq!(send_post(management, &path, &proof(&foreign, &id)).0, 404);
+    let unknown = EnrollmentId::parse("enr_00000000000000000000000000000000").unwrap();
+    assert_eq!(
+        send_post(management, &path, &proof(&device, &unknown)).0,
+        400
+    );
+    assert_eq!(
+        send_post(
+            management,
+            &format!("/api/v1/enrollments/{unknown}/status"),
+            &proof(&device, &unknown)
+        )
+        .0,
+        404
+    );
+    assert_eq!(post(management, &payload), (200, body.clone()));
     assert_eq!(post(management, &payload).0, 429);
 }
