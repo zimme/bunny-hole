@@ -499,10 +499,82 @@ sed 's/CREATE UNIQUE INDEX route_requests_open_port/CREATE INDEX route_requests_
 require_failed_test schema_enforces_limits_protocols_and_unique_open_bindings --test grants
 cp src/store/v3.sql "$work/src/store/v3.sql"
 
+# A05 authenticated session witnesses. Start from pristine sources.
+rm -rf "$work/src"
+cp -R src "$work/"
+
+# The host verifies the device proof before anything else is decided.
+sed 's/if !device.verify(&device_proof_message(&transcript), &signature.0) {/if false {/' \
+  src/session/handshake.rs > "$work/src/session/handshake.rs"
+require_failed_test bad_proofs_are_refused_before_any_enrollment_status_is_revealed --test sessions
+cp src/session/handshake.rs "$work/src/session/handshake.rs"
+
+# A proof must arrive before its challenge expires (read deadline and check).
+sed -e 's/(Instant::now() + phase_timeout).min(challenge_deadline),/Instant::now() + phase_timeout,/' \
+  -e 's/if Instant::now() >= challenge_deadline {/if false {/' \
+  src/session/handshake.rs > "$work/src/session/handshake.rs"
+require_failed_test a_proof_after_the_challenge_expired_is_refused --test sessions
+cp src/session/handshake.rs "$work/src/session/handshake.rs"
+
+# The connector accepts only an admission signed by the host key it pinned.
+sed 's/if !signed_by_host {/if false {/' \
+  src/session/handshake.rs > "$work/src/session/handshake.rs"
+require_failed_test connector_verifies_order_session_and_admission_signature --test sessions
+cp src/session/handshake.rs "$work/src/session/handshake.rs"
+
+# The proof is bound to this connection's TLS channel binding.
+sed 's/    m.extend_from_slice(t.binding.as_bytes());//' \
+  src/session/mod.rs > "$work/src/session/mod.rs"
+require_failed_test a_proof_replayed_on_another_connection_fails_even_with_repeated_nonces --test sessions
+cp src/session/mod.rs "$work/src/session/mod.rs"
+
+# Only a transport loss before the challenge may fall back to another transport.
+sed 's/matches!(self, Self::Unreachable)/true/' \
+  src/session/mod.rs > "$work/src/session/mod.rs"
+require_failed_test retry_and_fallback_follow_the_failure_kind_and_backoff_is_bounded --test sessions
+cp src/session/mod.rs "$work/src/session/mod.rs"
+
+# Issuance runs the final active-device check inside its transaction.
+sed 's/let revision = check_enrollment_active(tx, enrollment, device)?;/let revision = 1;/' \
+  src/session/store.rs > "$work/src/session/store.rs"
+require_failed_test unknown_foreign_pending_and_revoked_enrollments_are_refused_with_typed_reasons --test sessions
+cp src/session/store.rs "$work/src/session/store.rs"
+
+# A new generation becomes the enrollment's current one, so the older cannot bind.
+sed 's/            slot.current.advance(issue.generation);//' \
+  src/session/owner.rs > "$work/src/session/owner.rs"
+require_failed_test out_of_order_completion_and_late_release_never_displace_the_newer_session --test sessions
+cp src/session/owner.rs "$work/src/session/owner.rs"
+
+# A late release of a replaced session never removes its successor (generation
+# comparison).
+sed 's/.is_some_and(|active| active.generation == self.generation)/.is_some()/' \
+  src/session/owner.rs > "$work/src/session/owner.rs"
+require_failed_test out_of_order_completion_and_late_release_never_displace_the_newer_session --test sessions
+cp src/session/owner.rs "$work/src/session/owner.rs"
+
+# Revocation work cancels the live session with Revoked.
+sed 's/active.trigger.cancel(CloseReason::Revoked);/();/' \
+  src/session/owner.rs > "$work/src/session/owner.rs"
+require_failed_test revocation_closes_the_live_session_and_acknowledges_its_work --test sessions
+cp src/session/owner.rs "$work/src/session/owner.rs"
+
+# A session cancelled (revoked) during its handshake cannot be bound.
+sed 's/if let Some(reason) = admitted.cancel.reason() {/if let Some(reason) = None::<CloseReason> {/' \
+  src/quic/conn.rs > "$work/src/quic/conn.rs"
+require_failed_test revocation_during_the_handshake_wins --test sessions
+cp src/quic/conn.rs "$work/src/quic/conn.rs"
+
+# Unadmitted connections are capped per peer.
+sed 's/if \*count >= self.max {/if false {/' \
+  src/session/peers.rs > "$work/src/session/peers.rs"
+require_failed_test per_peer_pending_cap_refuses_excess_and_frees_on_bind_or_drop --test sessions
+cp src/session/peers.rs "$work/src/session/peers.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 76 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 76), ran $rejected" >&2
+[ "$rejected" -ge 87 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 87), ran $rejected" >&2
   exit 1
 }
 
