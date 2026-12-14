@@ -923,10 +923,15 @@ sed 's/now < \*until/now <= *until/' src/client/commands.rs > "$work/src/client/
 require_failed_test client::commands::tests::only_a_matching_explicit_start_consumes_a_pending_intent --lib
 cp src/client/commands.rs "$work/src/client/commands.rs"
 
+# Session restoration must reject duplicate companion cookies.
+sed 's/if found.is_some() {/if false {/' src/api/server/owner.rs > "$work/src/api/server/owner.rs"
+require_failed_test dashboard::passkey_dashboard_requires_session_csrf_and_fresh_device_proof --test owner
+cp src/api/server/owner.rs "$work/src/api/server/owner.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 162 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 162), ran $rejected" >&2
+[ "$rejected" -ge 163 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 163), ran $rejected" >&2
   exit 1
 }
 

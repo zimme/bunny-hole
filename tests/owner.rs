@@ -3160,6 +3160,33 @@ mod dashboard {
         };
         browser.cookie = header("set-cookie: ").split(';').next().unwrap().to_owned();
         let csrf = header("x-bunny-hole-csrf: ");
+        let companion = header("set-cookie: __Host-bunny-hole-resume=");
+        assert!(companion.ends_with("Secure; HttpOnly; SameSite=Strict"));
+        assert_eq!(companion.split(';').next().unwrap(), csrf);
+        assert_eq!(browser.send("POST", "sign-in/resume", None).await.0, 401);
+        let cookie = browser.cookie.clone();
+        browser.cookie = format!("{cookie}; __Host-bunny-hole-resume={}", "0".repeat(64));
+        assert_eq!(browser.send("POST", "sign-in/resume", None).await.0, 403);
+        browser.cookie =
+            format!("{cookie}; __Host-bunny-hole-resume={csrf}; __Host-bunny-hole-resume={csrf}");
+        assert_eq!(browser.send("POST", "sign-in/resume", None).await.0, 401);
+        browser.cookie = format!("{cookie}; __Host-bunny-hole-resume={csrf}");
+        assert_eq!(
+            browser
+                .send("POST", "sign-in/resume", Some(&json!({})))
+                .await
+                .0,
+            400
+        );
+        let (code, restored, _) = browser.send("POST", "sign-in/resume", None).await;
+        assert_eq!(code, 204);
+        assert!(
+            restored
+                .lines()
+                .any(|line| line == format!("x-bunny-hole-csrf: {csrf}"))
+        );
+        assert!(restored.contains("cache-control: no-store"));
+        assert_eq!(browser.send("DELETE", "session", None).await.0, 403);
         let (code, _, overview) = browser.send("GET", "overview", None).await;
         assert_eq!(code, 200);
         assert_eq!(overview["reservations"], json!([]));
@@ -3368,7 +3395,10 @@ mod dashboard {
             .send("GET", &format!("enrollments/{id}"), None)
             .await;
         assert_eq!(device["status"], "revoked");
-        assert_eq!(browser.send("DELETE", "session", None).await.0, 204);
+        let (code, headers, _) = browser.send("DELETE", "session", None).await;
+        assert_eq!(code, 204);
+        assert_eq!(headers.matches("Max-Age=0").count(), 2);
+        assert_eq!(browser.send("POST", "sign-in/resume", None).await.0, 401);
         assert_eq!(browser.send("GET", "enrollments", None).await.0, 401);
         server.abort();
         let _ = server.await;

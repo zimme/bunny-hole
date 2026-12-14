@@ -20,8 +20,8 @@ info:
     the __Host owner cookie, the session CSRF token, and an exact Origin match.
     This proposal covers browser owner commands. Offline owner-key bootstrap
     and recovery remain separate from this HTTPS surface. Require exact Origin
-    on both sign-in operations. Rotate the CSRF token with the session cookie
-    and send both on the same no-store response.
+    on all sign-in operations. The random CSRF token stays bound to its session
+    across bearer rotation. Neither value is stored in browser web storage.
 
     The signed discovery descriptor is binary application/vnd.bunny-hole.descriptor,
     not JSON. Its canonical encoding and signature are defined in
@@ -174,7 +174,7 @@ paths:
             schema: { $ref: "#/components/schemas/PasskeyAssertion" }
       responses:
         "204":
-          description: Signed in; response sets the host-only owner session cookie.
+          description: Signed in; response sets the owner session and companion cookies.
           headers:
             X-Bunny-Hole-CSRF:
               required: true
@@ -189,6 +189,27 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Busy" }
         "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/sign-in/resume:
+    post:
+      tags: [Owner authentication]
+      operationId: resumeOwnerSignIn
+      summary: Restore the dashboard with a matching session and companion cookie
+      security: [{ OwnerCookie: [], ResumeCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/Origin"
+      responses:
+        "204":
+          description: The session is valid. An optional Set-Cookie rotates the bearer.
+          headers:
+            X-Bunny-Hole-CSRF:
+              required: true
+              schema: { type: string, pattern: "^[0-9a-f]{64}$" }
+            Cache-Control: { schema: { type: string, const: no-store } }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /api/v1/owner/session:
     delete:
@@ -614,6 +635,11 @@ paths:
 
 components:
   securitySchemes:
+    ResumeCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-bunny-hole-resume
+      description: Secure, HttpOnly, SameSite=Strict, Path=/ companion issued at sign-in and cleared on logout.
     OwnerCookie:
       type: apiKey
       in: cookie

@@ -37,6 +37,10 @@ async function req(path, opt = {}) {
     redirect: "error",
   });
   if (r.status === 401) {
+    const problem = await r.json().catch(() => null);
+    if (problem?.error?.code === "bad-signature") {
+      throw Error("Passkey verification failed. Try again.");
+    }
     showLogin();
     throw Error("Session expired. Sign in again.");
   }
@@ -182,6 +186,26 @@ async function registerFirstPasskey() {
     }
   };
 }
+async function enterWorkspace() {
+  if (!csrf) throw Error("Host did not return a CSRF token.");
+  $("notice").hidden = true;
+  $("sign-in").hidden = true;
+  $("workspace").hidden = false;
+  $("sign-out").hidden = false;
+  await load();
+}
+
+async function restoreSession() {
+  try {
+    await req("/owner/sign-in/resume", { method: "POST" });
+    await enterWorkspace();
+  } catch (error) {
+    if (!$("sign-in").hidden) return;
+    showLogin();
+    note(error.message, true);
+  }
+}
+
 async function signIn() {
   try {
     const o = await req("/owner/sign-in/challenges", { method: "POST" });
@@ -190,11 +214,7 @@ async function signIn() {
       method: "POST",
       body: JSON.stringify({ ceremony: o.ceremony, assertion: a }),
     });
-    if (!csrf) throw Error("Host did not return a CSRF token.");
-    $("sign-in").hidden = true;
-    $("workspace").hidden = false;
-    $("sign-out").hidden = false;
-    await load();
+    await enterWorkspace();
   } catch (e) {
     note(e.message, true);
   }
@@ -738,3 +758,5 @@ $("sign-out").addEventListener("click", async () => {
     note("Sign-out failed. Try again before leaving this device.", true);
   }
 });
+
+void restoreSession();

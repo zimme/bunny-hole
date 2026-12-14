@@ -26,6 +26,9 @@ Deno.test("Rust management proposal resolves references and protects owner comma
     return value;
   });
   assert(operationIds.has("approveEnrollment"));
+  assertEquals(contract.paths["/api/v1/owner/sign-in/resume"].post.security, [
+    { OwnerCookie: [], ResumeCookie: [] },
+  ]);
   for (const path of Object.keys(contract.paths)) {
     if (!path.startsWith("/api/v1/owner/")) continue;
     const signIn = path.startsWith("/api/v1/owner/sign-in/");

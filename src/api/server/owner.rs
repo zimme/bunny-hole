@@ -173,13 +173,23 @@ pub(super) fn owner_status(err: OwnerError) -> Response<Full<Bytes>> {
     }
 }
 
+const RESUME_COOKIE: &str = "__Host-bunny-hole-resume";
+
+fn resume_cookie(token: &str, seconds: u64) -> String {
+    format!("{RESUME_COOKIE}={token}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite=Strict")
+}
+
 pub(super) fn cookie_token(req: &Request<Incoming>) -> Option<String> {
+    named_cookie(req, crate::owner::SESSION_COOKIE)
+}
+
+fn named_cookie(req: &Request<Incoming>, expected: &str) -> Option<String> {
     let mut found = None;
     for header in req.headers().get_all(header::COOKIE).iter() {
         let value = header.to_str().ok()?;
         for field in value.split(';') {
             let (name, value) = field.trim().split_once('=')?;
-            if name == crate::owner::SESSION_COOKIE {
+            if name == expected {
                 if found.is_some() {
                     return None;
                 }
@@ -297,9 +307,65 @@ pub(super) async fn handle(
                     .status(StatusCode::NO_CONTENT)
                     .header(header::CACHE_CONTROL, "no-store")
                     .header("Set-Cookie", session.cookie(now))
+                    .header(
+                        header::SET_COOKIE,
+                        resume_cookie(
+                            &session.csrf.expose(),
+                            session.expires_at.saturating_sub(now),
+                        ),
+                    )
                     .header("X-Bunny-Hole-CSRF", session.csrf.expose())
                     .body(Full::new(Bytes::new()))
                     .unwrap()
+            })
+            .await;
+    }
+    // Only the exact management origin may recover the in-memory CSRF
+    // value. This does not grant write authority to a cookie-only request.
+    if req.method() == Method::POST && path == "/api/v1/owner/sign-in/resume" {
+        if !no_body(&req) {
+            return error(StatusCode::BAD_REQUEST, "invalid-request");
+        }
+        let Some(origin) = has_single_header(&req, header::ORIGIN) else {
+            return error(StatusCode::FORBIDDEN, "wrong-origin");
+        };
+        let (Some(cookie), Some(resume)) = (cookie_token(&req), named_cookie(&req, RESUME_COOKIE))
+        else {
+            return error(StatusCode::UNAUTHORIZED, "unauthorized");
+        };
+        let Some(now) = now() else {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal");
+        };
+        let authority = site.owner.clone();
+        let origin = origin.to_owned();
+        return site
+            .database
+            .run(move |store| {
+                let checked = match authority.authenticate_write(
+                    store,
+                    Some(&cookie),
+                    Some(&resume),
+                    Some(&origin),
+                    now,
+                    &mut OsEntropy,
+                ) {
+                    Ok(value) => value,
+                    Err(err) => return owner_status(err),
+                };
+                let mut response = Response::builder()
+                    .status(StatusCode::NO_CONTENT)
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header("X-Bunny-Hole-CSRF", resume);
+                if let Some(token) = checked.rotated {
+                    response = response.header(
+                        header::SET_COOKIE,
+                        crate::owner::session_cookie(
+                            &token,
+                            checked.session.expires_at().saturating_sub(now),
+                        ),
+                    );
+                }
+                response.body(Full::new(Bytes::new())).unwrap()
             })
             .await;
     }
@@ -345,6 +411,7 @@ pub(super) async fn handle(
                     .status(StatusCode::NO_CONTENT)
                     .header(header::CACHE_CONTROL, "no-store")
                     .header("Set-Cookie", clear_session_cookie())
+                    .header(header::SET_COOKIE, resume_cookie("", 0))
                     .body(Full::new(Bytes::new()))
                     .unwrap()
             })

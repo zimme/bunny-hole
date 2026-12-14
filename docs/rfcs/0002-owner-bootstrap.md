@@ -52,11 +52,18 @@ requests no identifying attestation. Invalid or consumed proofs cannot grant a s
 
 ## Owner reads and commands
 
-The dashboard signs in with a separate passkey assertion. It keeps the CSRF token in
-memory and uses a secure, HTTP-only host cookie. Each approval and revocation requires a
-new proof bound to the action, object digest, current revision and session. The device
-label, key, enrollment ID and verification phrase determine the digest. Approval creates
-no route grants.
+The dashboard signs in with a separate passkey assertion. A refresh or a new tab can
+resume a session without a passkey for up to 15 minutes of inactivity and four hours
+total. Sign-in sets two secure, host-only, HTTP-only cookies with strict same-site
+policy. The second holds the session's random CSRF value. A bodyless POST to
+`/api/v1/owner/sign-in/resume` verifies the exact origin and both cookies before
+returning that value in a no-store response header. The dashboard keeps its copy in
+memory. All mutations still require an explicit CSRF header. Sign-out invalidates the
+session and expires both cookies. Sessions created before the second cookie was added
+require one fresh sign-in. Each approval and revocation requires a new proof bound to
+the action, object digest, current revision and session. The device label, key,
+enrollment ID and verification phrase determine the digest. Approval creates no route
+grants.
 
 Every enrollment page authenticates again. A snapshot holds at most 1024 records. At
 most eight unfinished snapshots are kept for one minute. A cursor is single-use and

@@ -392,6 +392,11 @@ Deno.test("dashboard exchanges the offline signature for a distinct registration
     },
     fetch(path: string, options: RequestInit) {
       calls.push(path);
+      if (path.endsWith("/sign-in/resume")) {
+        assertEquals(options.method, "POST");
+        assertEquals(options.credentials, "same-origin");
+        return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
+      }
       if (options.body) bodies.push(JSON.parse(String(options.body)));
       const authOptions = {
         ceremony: "signin",
@@ -457,6 +462,7 @@ Deno.test("dashboard exchanges the offline signature for a distinct registration
       Object.defineProperty(globalThis, key, { configurable: true, value });
     }
     await import("../dashboard/app.js");
+    assertEquals(calls.splice(0), ["/api/v1/owner/sign-in/resume"]);
     await getElementById("challenge-button").click();
     assert(!submit.disabled);
     const signature = getElementById("owner-signature");
