@@ -137,3 +137,37 @@ Deno.test("release SBOM staging preserves a clean publishable checkout", async (
     await Deno.remove(directory, { recursive: true });
   }
 });
+
+Deno.test("Rust evaluation publication uses the smoke-tested image only on protected candidates", async () => {
+  const workflow = parseDocument(
+    await Deno.readTextFile(".github/workflows/release.yml"),
+  ).toJS();
+  const job = workflow.jobs.release;
+  assertEquals(job.environment, "Release");
+  const steps = job.steps as Record<string, unknown>[];
+  const build = steps.find((step) => step.id === "rust_host");
+  assertEquals(build?.if, "contains(github.ref_name, '-rc.')");
+  const run = String(build?.run);
+  const gates = [
+    'imagetools inspect "$ref"',
+    'sh scripts/check-rust-image.sh "$RUNNER_TEMP/rust-image-id"',
+    'tested="$(cat "$RUNNER_TEMP/rust-image-id")"',
+    'docker tag "$tested" "$ref"',
+    'docker push "$ref"',
+    'docker pull "$repo@$digest"',
+    '= "$tested"',
+    'echo "digest=$digest" >> "$GITHUB_OUTPUT"',
+  ];
+  let previous = -1;
+  for (const gate of gates) {
+    const index = run.indexOf(gate);
+    assert(index > previous, gate);
+    previous = index;
+  }
+  const attest = steps.find((step) => step.name === "Attest the Rust evaluation host");
+  assertEquals(attest?.if, build?.if);
+  assertEquals(
+    (attest?.with as Record<string, string>)["subject-digest"],
+    "${{ steps.rust_host.outputs.digest }}",
+  );
+});

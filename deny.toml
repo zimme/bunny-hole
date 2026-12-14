@@ -24,6 +24,10 @@ allow = [
   "Zlib",
 ]
 confidence-threshold = 0.9
+# Reviewed public trust anchor data. See the dependency inventory and bundled license.
+exceptions = [
+  { crate = "webpki-roots@=1.0.12", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [bans]
 multiple-versions = "warn"

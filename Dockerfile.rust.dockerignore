@@ -1,4 +1,7 @@
 **
+!third_party/
+third_party/*
+!third_party/webpki-roots.LICENSE
 !Cargo.lock
 !Cargo.toml
 !src/

@@ -208,7 +208,7 @@ disabled unless listed.
 | `sha2`                   | 0.11.3  | MIT OR Apache-2.0        | none                           | Verification phrase digest                                                           | A02, needs peer      |
 | `zeroize`                | 1.9.2   | Apache-2.0 OR MIT        | none                           | Wipe key file buffers and seeds                                                      | A02, needs peer      |
 | `base64`                 | 0.22.1  | MIT OR Apache-2.0        | `std`                          | Canonical WebAuthn binary field encoding                                             | A07, needs peer      |
-| `webpki-roots`           | 1.0.12  | CDLA-Permissive-2.0      | none                           | Public HTTPS trust anchors for CLI discovery and enrollment                          | C02, needs peer      |
+| `webpki-roots`           | 1.0.12  | CDLA-Permissive-2.0      | none                           | Public HTTPS trust anchors for CLI discovery and enrollment                          | C02, see below       |
 | `serde`                  | 1.0.230 | MIT OR Apache-2.0        | `std`, `derive`                | Strict device request schemas                                                        | A07, needs peer      |
 | `serde_json`             | 1.0.157 | MIT OR Apache-2.0        | `std`                          | Bounded JSON request and response encoding                                           | A07, needs peer      |
 | `hyper`                  | 1.13.1  | MIT                      | `client`, `http1`, `server`    | HTTP/1 parsing and streaming on both sides                                           | A07, R05, needs peer |
@@ -527,6 +527,15 @@ inside that directory. Use the same path for the connector and each CLI caller. 
 default socket supports stale file recovery. On SIGTERM or Ctrl-C the host stops
 accepting HTTP work and gives active requests up to two seconds to finish. A failed
 drain results in a nonzero exit.
+
+### Public trust anchor data
+
+Only `webpki-roots` 1.0.12 has a package-specific CDLA-Permissive-2.0 exception. This
+data provides public trust roots for HTTPS discovery and enrollment. It does not replace
+direct QUIC certificate verification. Redistribution includes the
+[packaged agreement](../third_party/webpki-roots.LICENSE) in both Rust images at
+`/usr/share/licenses/webpki-roots/LICENSE`. Review the data and license again before
+updating the dependency. Keep the agreement with any distributed native binary.
 
 ### Local HTTP check
 

@@ -1,6 +1,6 @@
 {
   "name": "@zimme/bunny-hole",
-  "version": "1.0.0-rc.5",
+  "version": "1.0.0-rc.6",
   "exports": "./apps/connector/mod.ts",
   "license": "MIT",
   "publish": {

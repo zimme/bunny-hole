@@ -86,6 +86,36 @@ jobs:
                 ;;
             esac
           done
+      - name: Test and publish the Rust evaluation host
+        if: contains(github.ref_name, '-rc.')
+        id: rust_host
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY}-rust-host"
+          ref="$repo:$RELEASE_TAG"
+          if result="$(docker buildx imagetools inspect "$ref" 2>&1)"; then
+            echo "Refusing to overwrite $ref" >&2
+            exit 1
+          fi
+          case "$result" in
+            *"manifest unknown"*|*"$ref: not found"*) ;;
+            *) echo "Unable to verify that $ref is unpublished" >&2; exit 1 ;;
+          esac
+          sh scripts/check-rust-image.sh "$RUNNER_TEMP/rust-image-id"
+          tested="$(cat "$RUNNER_TEMP/rust-image-id")"
+          docker tag "$tested" "$ref"
+          docker push "$ref" > "$RUNNER_TEMP/rust-push"
+          digest="$(awk '$2 == "digest:" {print $3}' "$RUNNER_TEMP/rust-push")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker pull "$repo@$digest"
+          test "$(docker image inspect --format '{{.Id}}' "$repo@$digest")" = "$tested"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Attest the Rust evaluation host
+        if: contains(github.ref_name, '-rc.')
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}-rust-host
+          subject-digest: ${{ steps.rust_host.outputs.digest }}
+          push-to-registry: true
       - name: Build and publish host
         id: host
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -234,6 +264,7 @@ jobs:
         env:
           HOST_DIGEST: ${{ steps.host.outputs.digest }}
           CONNECTOR_DIGEST: ${{ steps.connector.outputs.digest }}
+          RUST_DIGEST: ${{ steps.rust_host.outputs.digest }}
         run: |
           previous="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
           range="${previous:+${previous}..}HEAD"
@@ -241,6 +272,10 @@ jobs:
             echo "## Changes"
             git log "$range" --format='- %s (%h)' --grep='^\(feat\|fix\|docs\|perf\|refactor\)(\|^\(feat\|fix\|docs\|perf\|refactor\):'
             echo
+            if [ -n "$RUST_DIGEST" ]; then
+              echo "Rust management evaluation only (Linux amd64, outside the deployment archive)"
+              echo "ghcr.io/${GITHUB_REPOSITORY}-rust-host@${RUST_DIGEST}"
+            fi
             echo "## OCI images"
             echo '```text'
             echo "ghcr.io/${GITHUB_REPOSITORY}-host@${HOST_DIGEST}"
