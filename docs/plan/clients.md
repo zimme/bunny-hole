@@ -129,9 +129,12 @@ user-visible endpoints match server-authorized values.
 with same-origin JavaScript and CSS. The
 [owner setup RFC](../rfcs/0002-owner-bootstrap.md) describes the implemented flows.
 Device review, persistent reservations and recent owner activity have authenticated
-reads. Active forwarding, grants, route confirmation, and a hosted browser walkthrough
-remain open. The earlier file layout below is a target for any future server-side
-rendering work.
+reads. The [grant controls](../../dashboard/grants.js) create explicit grants, list
+active grants for a selected device and revoke one grant at a time. The
+[dashboard tests](../../tests/dashboard_test.ts) cover command digests, stale list
+responses and an owner flow with simulated browser credentials. Active forwarding, route
+confirmation and a hosted browser walkthrough remain open. The earlier file layout below
+is a target for any future server-side rendering work.
 
 **Dependencies:** A03, A05, A07. **Files:** `src/dashboard/routes.rs`,
 `src/dashboard/render.rs`, `src/dashboard/templates/`, static CSS and minimal
@@ -252,9 +255,4 @@ wrapper. Also expose an optional library `tunnel(port)` helper that owns a lease
 returns a handle with explicit `close()` and `abort()` operations; ensure failed setup
 and either termination path release or expire the lease without leaking it. The npm
 package invokes the pinned Bunny Hole executable and does not implement auth, discovery,
-route policy, or a second daemon. Publish stable artifacts by default; require an
-explicit opt-in for documented RC versions. Keep checksums and provenance tied to
-release artifacts.
-
-**Failure behavior:** fail clearly for unsupported platform/architecture, failed
-download or checksum mismatch;
+route pol

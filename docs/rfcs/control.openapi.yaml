@@ -403,13 +403,13 @@ paths:
     get:
       tags: [Owner policy]
       operationId: listEnrollmentGrants
-      summary: List the enrollment's grants
+      summary: List the enrollment's active grants
       security: [{ OwnerCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/EnrollmentId"
       responses:
         "200":
-          description: All grants, oldest first; current model caps active grants at 64 per enrollment.
+          description: Active grants only, oldest first, up to 64 per enrollment.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/GrantList" }
@@ -425,9 +425,12 @@ paths:
         public port range. Active scopes cannot overlap globally. This endpoint
         requires an enrollment revision and a command proof whose subject is
         GrantSpec::creation_digest(enrollment). The model's canonical digest
-        uses a length-delimited binary encoding; the JSON-to-canonical mapping
-        is an unresolved A07 wire decision and must be frozen before clients are
-        implemented.
+        uses a length-delimited binary encoding. The adapter maps
+        `scope.protocol` to HTTP, TCP or UDP; HTTP requires exactly
+        `scope.hostname`, while TCP and UDP require exactly `scope.ports.first`
+        and `scope.ports.last`. The remaining request fields map one-for-one to
+        `GrantSpec`: consent, privateNetwork, persistent, maxLifetimeSeconds,
+        quota, and expiresAt.
       security: [{ OwnerCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/EnrollmentId"

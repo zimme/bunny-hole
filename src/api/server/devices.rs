@@ -11,7 +11,7 @@ use crate::{
         CeremonyId, ObjectDigest, OwnerAction, OwnerAuthority, SessionToken, WriteSession,
         session_cookie,
     },
-    policy::PolicyError,
+    policy::{GrantScope, GrantSpec, Hostname, PolicyError, PortRange, Reserved},
     store::Store,
 };
 use bytes::Bytes;
@@ -155,6 +155,170 @@ struct Command {
     assertion: Option<owner::AssertionInput>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct CreateGrantInput {
+    scope: GrantScopeInput,
+    consent: String,
+    private_network: bool,
+    persistent: bool,
+    max_lifetime_seconds: u64,
+    quota: u32,
+    expires_at: u64,
+    authorization: GrantProofInput,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "protocol", rename_all = "lowercase", deny_unknown_fields)]
+enum GrantScopeInput {
+    Http { hostname: String },
+    Tcp { ports: PortsInput },
+    Udp { ports: PortsInput },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortsInput {
+    first: u16,
+    last: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct GrantProofInput {
+    ceremony: String,
+    verifier: String,
+    action: String,
+    subject: String,
+    expected_revision: u64,
+    assertion: owner::AssertionInput,
+}
+
+enum WriteInput {
+    Command(Command),
+    CreateGrant(CreateGrantInput),
+}
+
+fn grant_spec(input: &CreateGrantInput) -> Option<GrantSpec> {
+    let scope = match &input.scope {
+        GrantScopeInput::Http { hostname } => GrantScope::Http(Hostname::parse(hostname).ok()?),
+        GrantScopeInput::Tcp { ports } => {
+            GrantScope::Tcp(PortRange::new(ports.first, ports.last).ok()?)
+        }
+        GrantScopeInput::Udp { ports } => {
+            GrantScope::Udp(PortRange::new(ports.first, ports.last).ok()?)
+        }
+    };
+    let consent = match input.consent.as_str() {
+        "automatic" => crate::Consent::Automatic,
+        "confirm" => crate::Consent::Confirm,
+        _ => return None,
+    };
+    Some(GrantSpec {
+        scope,
+        consent,
+        private_network: input.private_network,
+        persistent: input.persistent,
+        max_lifetime: input.max_lifetime_seconds,
+        quota: input.quota,
+        expires_at: input.expires_at,
+    })
+}
+
+fn render_grant(grant: &crate::policy::GrantView) -> Value {
+    let scope = match &grant.spec.scope {
+        GrantScope::Http(hostname) => json!({"protocol":"http","hostname":hostname.as_str()}),
+        GrantScope::Tcp(ports) => {
+            json!({"protocol":"tcp","ports":{"first":ports.low().get(),"last":ports.high().get()}})
+        }
+        GrantScope::Udp(ports) => {
+            json!({"protocol":"udp","ports":{"first":ports.low().get(),"last":ports.high().get()}})
+        }
+    };
+    json!({
+        "id":grant.id.to_string(), "enrollmentId":grant.enrollment.to_string(),
+        "digest":hex(grant.digest.as_bytes()), "revision":grant.revision,
+        "status":match grant.status { crate::policy::GrantStatus::Active => "active", crate::policy::GrantStatus::Expired => "expired", crate::policy::GrantStatus::Revoked => "revoked" },
+        "scope":scope,
+        "consent":match grant.spec.consent { crate::Consent::Automatic => "automatic", crate::Consent::Confirm => "confirm" },
+        "privateNetwork":grant.spec.private_network, "persistent":grant.spec.persistent,
+        "maxLifetimeSeconds":grant.spec.max_lifetime, "quota":grant.spec.quota,
+        "createdAt":grant.created_at, "expiresAt":grant.spec.expires_at
+    })
+}
+
+fn create_grant(
+    authority: &OwnerAuthority,
+    store: &mut Store,
+    session: &WriteSession,
+    enrollment: &EnrollmentId,
+    input: CreateGrantInput,
+    reserved: &Reserved,
+    now: u64,
+) -> Output {
+    let Some(spec) = grant_spec(&input) else {
+        return invalid();
+    };
+    let proof = input.authorization;
+    if proof.verifier != "passkey" || proof.action != "grant.change" {
+        return invalid();
+    }
+    let (Some(ceremony), Some(subject), Some(assertion)) = (
+        CeremonyId::parse(&proof.ceremony),
+        decode::<32>(&proof.subject).map(ObjectDigest),
+        owner::decode_assertion(proof.assertion),
+    ) else {
+        return invalid();
+    };
+    let expected_subject = spec.creation_digest(enrollment);
+    if subject != expected_subject {
+        return error(403, "wrong-purpose");
+    }
+    let command = match authority.finish_command(store, session, &ceremony, &assertion, now) {
+        Ok(command) => command,
+        Err(e) => return owner::owner_status(e),
+    };
+    if command.action() != OwnerAction::ChangeGrant
+        || command.subject() != &subject
+        || command.expected_revision() != proof.expected_revision
+    {
+        return error(403, "wrong-purpose");
+    }
+    grant_result(
+        store.create_grant(command, enrollment, &spec, reserved, now, &mut OsEntropy),
+        201,
+    )
+}
+
+fn grant_result(result: Result<crate::policy::GrantView, PolicyError>, code: u16) -> Output {
+    match result {
+        Ok(grant) => reply(code, render_grant(&grant)),
+        Err(PolicyError::NotFound) => error(404, "not-found"),
+        Err(PolicyError::Expired) => error(410, "expired"),
+        Err(
+            PolicyError::StaleRevision
+            | PolicyError::AlreadyActive
+            | PolicyError::Revoked
+            | PolicyError::NotActive
+            | PolicyError::ClockJump,
+        ) => error(409, "conflict"),
+        Err(PolicyError::WrongAction | PolicyError::WrongSubject | PolicyError::SignerRevoked) => {
+            error(403, "unauthorized")
+        }
+        Err(
+            PolicyError::InvalidName
+            | PolicyError::InvalidPorts
+            | PolicyError::InvalidLifetime
+            | PolicyError::InvalidQuota
+            | PolicyError::Reserved
+            | PolicyError::OutsideZone
+            | PolicyError::Overlap
+            | PolicyError::GrantLimit,
+        ) => error(422, "policy-denied"),
+        Err(_) => internal(),
+    }
+}
+
 fn command(
     authority: &OwnerAuthority,
     store: &mut Store,
@@ -163,8 +327,11 @@ fn command(
     input: Command,
     now: u64,
 ) -> Output {
-    let Some(action @ (OwnerAction::ApproveEnrollment | OwnerAction::RevokeEnrollment)) =
-        OwnerAction::parse(&input.action)
+    let Some(
+        action @ (OwnerAction::ApproveEnrollment
+        | OwnerAction::RevokeEnrollment
+        | OwnerAction::ChangeGrant),
+    ) = OwnerAction::parse(&input.action)
     else {
         return invalid();
     };
@@ -194,21 +361,32 @@ fn command(
             Err(e) => owner::owner_status(e),
         };
     }
-    let Some((id, verb)) = path
-        .strip_prefix("/api/v1/owner/enrollments/")
-        .and_then(|s| s.split_once('/'))
-    else {
-        return invalid();
-    };
-    let Some(id) = EnrollmentId::parse(id) else {
-        return invalid();
-    };
-    if !matches!(
-        (action, verb),
-        (OwnerAction::ApproveEnrollment, "approve") | (OwnerAction::RevokeEnrollment, "revoke")
-    ) {
-        return invalid();
+    enum Target {
+        Grant(crate::policy::GrantId),
+        Enrollment(EnrollmentId),
     }
+    let target = match action {
+        OwnerAction::ChangeGrant => path
+            .strip_prefix("/api/v1/owner/grants/")
+            .and_then(|s| s.strip_suffix("/revoke"))
+            .and_then(crate::policy::GrantId::parse)
+            .map(Target::Grant),
+        OwnerAction::ApproveEnrollment | OwnerAction::RevokeEnrollment => {
+            let suffix = if action == OwnerAction::ApproveEnrollment {
+                "/approve"
+            } else {
+                "/revoke"
+            };
+            path.strip_prefix("/api/v1/owner/enrollments/")
+                .and_then(|s| s.strip_suffix(suffix))
+                .and_then(EnrollmentId::parse)
+                .map(Target::Enrollment)
+        }
+        _ => None,
+    };
+    let Some(target) = target else {
+        return invalid();
+    };
     let (Some(ceremony), Some(assertion)) = (
         input.ceremony.as_deref().and_then(CeremonyId::parse),
         input.assertion.and_then(owner::decode_assertion),
@@ -225,6 +403,10 @@ fn command(
     {
         return error(403, "wrong-purpose");
     }
+    let id = match target {
+        Target::Grant(id) => return grant_result(store.revoke_grant(proof, &id, now), 200),
+        Target::Enrollment(id) => id,
+    };
     let result = if action == OwnerAction::ApproveEnrollment {
         store.approve_device(proof, &id, now)
     } else {
@@ -281,81 +463,122 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
         let Ok(body) = Limited::new(req.into_body(), 32768).collect().await else {
             return invalid();
         };
-        let Ok(input) = serde_json::from_slice::<Command>(&body.to_bytes()) else {
-            return invalid();
+        let body = body.to_bytes();
+        let input = if path.ends_with("/grants") {
+            serde_json::from_slice::<CreateGrantInput>(&body)
+                .ok()
+                .map(WriteInput::CreateGrant)
+        } else {
+            serde_json::from_slice::<Command>(&body)
+                .ok()
+                .map(WriteInput::Command)
         };
+        let Some(input) = input else { return invalid() };
         Some((origin, csrf, input))
     } else if req.method() == Method::GET && owner::no_body(&req) {
         None
     } else {
         return invalid();
     };
-    let Ok(mut state) = site.state.clone().try_lock_owned() else {
-        return error(503, "busy");
-    };
+
     let authority = site.owner.clone();
+    let reserved = site.reserved.clone();
     let pages: Arc<Mutex<Pages>> = site.pages.clone();
-    tokio::task::spawn_blocking(move || {
-        let Ok(clock) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-            return internal();
-        };
-        let now = clock.as_secs();
-        let store = &mut state.store;
-        if let Some((origin, csrf, input)) = write {
-            let checked = match authority.authenticate_write(
-                store,
-                Some(&cookie),
-                Some(&csrf),
-                Some(&origin),
-                now,
-                &mut OsEntropy,
-            ) {
+    site.database
+        .run(move |store| {
+            let Ok(clock) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+                return internal();
+            };
+            let now = clock.as_secs();
+
+            if let Some((origin, csrf, input)) = write {
+                let checked = match authority.authenticate_write(
+                    store,
+                    Some(&cookie),
+                    Some(&csrf),
+                    Some(&origin),
+                    now,
+                    &mut OsEntropy,
+                ) {
+                    Ok(c) => c,
+                    Err(e) => return owner::owner_status(e),
+                };
+                let output = match input {
+                    WriteInput::Command(input) => {
+                        command(&authority, store, &checked.session, &path, input, now)
+                    }
+                    WriteInput::CreateGrant(input) => {
+                        let Some(id) = path
+                            .strip_prefix("/api/v1/owner/enrollments/")
+                            .and_then(|s| s.strip_suffix("/grants"))
+                            .and_then(EnrollmentId::parse)
+                        else {
+                            return invalid();
+                        };
+                        create_grant(
+                            &authority,
+                            store,
+                            &checked.session,
+                            &id,
+                            input,
+                            &reserved,
+                            now,
+                        )
+                    }
+                };
+                return rotated(
+                    output,
+                    checked.rotated,
+                    checked.session.expires_at().saturating_sub(now),
+                );
+            }
+            let checked = match authority.authenticate(store, Some(&cookie), now, &mut OsEntropy) {
                 Ok(c) => c,
                 Err(e) => return owner::owner_status(e),
             };
-            let output = command(&authority, store, &checked.session, &path, input, now);
-            return rotated(
+            let output = if path == "/api/v1/owner/overview" {
+                overview(store, &authority, &checked.session)
+            } else if path == LIST {
+                match pages.lock() {
+                    Ok(mut pages) => pages.page(query, || {
+                        store
+                            .dashboard_enrollments(&checked.session, now, ITEMS + 1)
+                            .ok()
+                            .map(|items| items.iter().map(render).collect())
+                    }),
+                    Err(_) => internal(),
+                }
+            } else if let Some(id) = path
+                .strip_prefix("/api/v1/owner/enrollments/")
+                .and_then(|s| s.strip_suffix("/grants"))
+                .and_then(EnrollmentId::parse)
+            {
+                match store.dashboard_grants(&checked.session, &id, now) {
+                    Ok(grants) => {
+                        reply(200, Value::Array(grants.iter().map(render_grant).collect()))
+                    }
+                    Err(PolicyError::NotFound) => error(404, "not-found"),
+                    Err(_) => internal(),
+                }
+            } else if let Some(id) = path
+                .strip_prefix("/api/v1/owner/enrollments/")
+                .and_then(EnrollmentId::parse)
+            {
+                match store.dashboard_enrollment(&checked.session, &id, now) {
+                    Ok(item) => reply(200, render(&item)),
+                    Err(crate::store::EnrollmentError::NotFound) => error(404, "not-found"),
+                    Err(_) => internal(),
+                }
+            } else {
+                error(404, "not-found")
+            };
+            rotated(
                 output,
                 checked.rotated,
                 checked.session.expires_at().saturating_sub(now),
-            );
-        }
-        let checked = match authority.authenticate(store, Some(&cookie), now, &mut OsEntropy) {
-            Ok(c) => c,
-            Err(e) => return owner::owner_status(e),
-        };
-        let output = if path == "/api/v1/owner/overview" {
-            overview(store, &authority, &checked.session)
-        } else if path == LIST {
-            match pages.lock() {
-                Ok(mut pages) => pages.page(query, || {
-                    store
-                        .dashboard_enrollments(&checked.session, now, ITEMS + 1)
-                        .ok()
-                        .map(|items| items.iter().map(render).collect())
-                }),
-                Err(_) => internal(),
-            }
-        } else if let Some(id) = path
-            .strip_prefix("/api/v1/owner/enrollments/")
-            .and_then(EnrollmentId::parse)
-        {
-            match store.dashboard_enrollment(&checked.session, &id, now) {
-                Ok(item) => reply(200, render(&item)),
-                Err(crate::store::EnrollmentError::NotFound) => error(404, "not-found"),
-                Err(_) => internal(),
-            }
-        } else {
-            error(404, "not-found")
-        };
-        rotated(
-            output,
-            checked.rotated,
-            checked.session.expires_at().saturating_sub(now),
-        )
-    })
-    .await
-    .unwrap_or_else(|_| internal())
+            )
+        })
+        .await
 }
 
 /// Reservations are durable state. A ready row alone never proves live dispatch.

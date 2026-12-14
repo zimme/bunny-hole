@@ -1488,6 +1488,139 @@ async fn revocation_closes_the_live_session_and_acknowledges_its_work() {
 }
 
 #[tokio::test]
+async fn disconnect_store_work_does_not_block_the_async_runtime() {
+    let mut w = World::new("revoke-store-worker");
+    let device = w.active_device(1);
+    let live = w.live(&device).await;
+    w.revoke(&device);
+
+    // Hold the single Store mutex from a blocking thread so the disconnect worker
+    // stalls on realistic store contention. The current-thread runtime must still
+    // advance timers while that worker is waiting.
+    let store = Arc::clone(&w.store);
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let holder = tokio::task::spawn_blocking(move || {
+        let _store = store.lock().unwrap();
+        locked_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    locked_rx.recv().unwrap();
+
+    let sessions = Arc::clone(&w.sessions);
+    let processing = tokio::spawn(async move { sessions.process_disconnects().await });
+    let auth = w.auth(&device);
+    let handshake = w.handshake(&auth);
+    tokio::pin!(handshake);
+    let (host, client) = tokio::select! {
+        _result = &mut handshake => panic!("handshake completed while the store was locked"),
+        _ = tokio::time::sleep(Duration::from_millis(20)) => {
+            timeout(
+                Duration::from_millis(100),
+                tokio::time::sleep(Duration::from_millis(10)),
+            )
+                .await
+                .expect("runtime timer stalled behind SQLite");
+            release_tx.send(()).unwrap();
+            handshake.await
+        }
+    };
+    holder.await.unwrap();
+    assert_eq!(processing.await.unwrap(), Ok(1));
+    assert_eq!(host.err(), Some(HandshakeError::Revoked));
+    assert_eq!(
+        client.err(),
+        Some(HandshakeError::Refused(CloseReason::Revoked))
+    );
+    assert_eq!(w.disconnect_work(), 0);
+    assert_eq!(w.sessions.active_generation(&device.enrollment), None);
+    assert_eq!(
+        timeout(SECOND, live.client.closed()).await.unwrap(),
+        CloseReason::Revoked
+    );
+}
+
+#[tokio::test]
+async fn cancelling_disconnect_query_does_not_remove_session_ownership() {
+    let mut w = World::new("cancel-revoke-query");
+    let device = w.active_device(1);
+    let live = w.live(&device).await;
+    w.revoke(&device);
+
+    let store = Arc::clone(&w.store);
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let holder = tokio::task::spawn_blocking(move || {
+        let _store = store.lock().unwrap();
+        locked_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    locked_rx.recv().unwrap();
+
+    let sessions = Arc::clone(&w.sessions);
+    let processing = tokio::spawn(async move { sessions.process_disconnects().await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    processing.abort();
+    assert!(processing.await.unwrap_err().is_cancelled());
+
+    release_tx.send(()).unwrap();
+    holder.await.unwrap();
+    assert_eq!(
+        w.sessions.active_generation(&device.enrollment),
+        Some(live.generation)
+    );
+    assert_eq!(w.sessions.process_disconnects().await, Ok(1));
+    assert_eq!(w.disconnect_work(), 0);
+    assert_eq!(w.sessions.active_generation(&device.enrollment), None);
+    assert_eq!(
+        timeout(SECOND, live.client.closed()).await.unwrap(),
+        CloseReason::Revoked
+    );
+}
+
+#[tokio::test]
+async fn overlapping_disconnect_drains_wait_for_the_first_acknowledgement() {
+    let mut w = World::with(
+        "overlapping-disconnects",
+        Setup {
+            cleanup: Duration::from_secs(2),
+            ..Setup::default()
+        },
+    );
+    let device = w.active_device(1);
+    let auth = w.auth(&device);
+    let (host, client) = w.handshake(&auth).await;
+    let (session, control, held) = host.unwrap();
+    drop(session);
+    drop(control);
+    drop(client);
+    w.revoke(&device);
+
+    let sessions = Arc::clone(&w.sessions);
+    let first = tokio::spawn(async move { sessions.process_disconnects().await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        !first.is_finished(),
+        "the revoked handle should still be held"
+    );
+
+    let sessions = Arc::clone(&w.sessions);
+    let second = tokio::spawn(async move { sessions.process_disconnects().await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        !second.is_finished(),
+        "a duplicate drain must wait for cleanup"
+    );
+    assert_eq!(w.disconnect_work(), 1);
+
+    drop(held);
+    assert_eq!(first.await.unwrap(), Ok(1));
+    assert_eq!(second.await.unwrap(), Ok(0));
+    assert_eq!(w.disconnect_work(), 0);
+    assert_eq!(w.sessions.active_generation(&device.enrollment), None);
+}
+
+#[tokio::test]
 async fn revocation_during_the_handshake_wins() {
     let mut w = World::new("revoke-handshake");
     let device = w.active_device(1);
@@ -1516,8 +1649,10 @@ async fn revocation_during_the_handshake_wins() {
         Some(QuicError::Cancelled(CloseReason::Revoked))
     );
     drop(admission.handle);
-    assert_eq!(processing.await.unwrap(), Ok(1));
+    // Bind before yielding to the asynchronous database acknowledgement.
+    // Once QUIC delivers the close, a pending client correctly refuses to bind.
     let client = client_pending.bind(client_admission.admitted).unwrap();
+    assert_eq!(processing.await.unwrap(), Ok(1));
     assert_eq!(
         timeout(SECOND, client.closed()).await.unwrap(),
         CloseReason::Revoked
@@ -2194,12 +2329,14 @@ async fn host_bind_after_revocation_reports_revoked_not_internal() {
     let error = bind_quic(pending, admission).await.err().unwrap();
     assert_eq!(error, HandshakeError::Revoked);
     assert_eq!(error.close_reason(), CloseReason::Revoked);
+    // Bind before yielding to the asynchronous database acknowledgement.
+    // Once QUIC delivers the close, a pending client correctly refuses to bind.
+    let client = client_pending.bind(client_admission.admitted).unwrap();
     assert_eq!(processing.await.unwrap(), Ok(1));
     assert_eq!(
         w.sessions.active_sessions() + w.sessions.pending_sessions(),
         0
     );
-    let client = client_pending.bind(client_admission.admitted).unwrap();
     assert_eq!(
         timeout(SECOND, client.closed()).await.unwrap(),
         CloseReason::Revoked

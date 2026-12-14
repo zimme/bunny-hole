@@ -971,11 +971,11 @@ fn every_quic_and_wss_failure_is_classified_and_only_unavailability_falls_back()
 async fn real_quic_failures_drive_the_selection() {
     let limits = Limits::default();
     let p = pki();
-    let connector = |trusted: &Pki| {
+    let connector = |trusted: &Pki, handshake_timeout| {
         QuicConnector::new(
             &QuicTrustRoot::from_der(trusted.cert.clone()).unwrap(),
             Limits::new(LimitsConfig {
-                handshake_timeout: Duration::from_millis(300),
+                handshake_timeout,
                 ..LimitsConfig::default()
             })
             .unwrap(),
@@ -987,7 +987,7 @@ async fn real_quic_failures_drive_the_selection() {
 
     // UDP is blocked: nothing answers. This, and only this, selects WSS.
     let blackhole = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let error = connector(&p)
+    let error = connector(&p, Duration::from_millis(300))
         .connect(blackhole.local_addr().unwrap(), "localhost")
         .await
         .unwrap_err();
@@ -1010,7 +1010,7 @@ async fn real_quic_failures_drive_the_selection() {
     )
     .unwrap();
     let other = pki();
-    let error = connector(&other)
+    let error = connector(&other, 5 * SECOND)
         .connect(server.local_addr().unwrap(), "localhost")
         .await
         .unwrap_err();
@@ -1021,25 +1021,26 @@ async fn real_quic_failures_drive_the_selection() {
     );
 
     // A host that answered and closed with a decision is never routed around.
-    let trusted = connector(&p);
+    let trusted = connector(&p, 5 * SECOND);
     let (client, accepted) = tokio::join!(
         trusted.connect(server.local_addr().unwrap(), "localhost"),
         server.accept()
     );
     let client = client.unwrap();
     let _accepted = accepted.unwrap();
-    server.close(CloseReason::Revoked).await.unwrap();
+    // Watch for the peer decision while the endpoint drains.
     // Opening a stream is local until the close arrives; retry until it has.
-    let error = timeout(5 * SECOND, async {
+    let observe = timeout(5 * SECOND, async {
         loop {
             match client.control().await {
                 Err(e) => break e,
                 Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
             }
         }
-    })
-    .await
-    .unwrap();
+    });
+    let (closed, observed) = tokio::join!(server.close(CloseReason::Revoked), observe);
+    closed.unwrap();
+    let error = observed.unwrap();
     assert_eq!(error, QuicError::PeerClosed(CloseReason::Revoked));
     assert_eq!(
         select_after_quic(Err(classify_quic(&error)), Identity::Valid),

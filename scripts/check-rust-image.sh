@@ -16,7 +16,7 @@ probe() {
 }
 test "$(probe --fail --retry 5 --retry-connrefused "http://$management/healthz")" = ok
 probe --fail "http://$management/" | grep -q 'Bunny Hole'
-for asset in app.js digest.js style.css; do
+for asset in app.js digest.js grants.js style.css; do
   probe --fail --output /dev/null "http://$management/dashboard/$asset"
 done
 test "$(probe --output /dev/null --write-out '%{http_code}' "http://$management/api/v1/owner/overview")" = 401

@@ -4,7 +4,7 @@ use super::store::SessionIssue;
 use crate::identity::{Clock, EnrollmentId, PublicKey};
 use crate::policy::{PolicyError, WorkKind};
 use crate::quic::{CancelToken, CancelTrigger, CurrentGeneration, cancel_pair};
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 use crate::stream::ReliableSession;
 use crate::transport::{CloseReason, Generation, SessionId};
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio::time::{Instant, timeout_at};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -79,7 +79,10 @@ pub(crate) enum IssueError {
 /// activated.
 pub struct SessionOwner {
     store: Arc<Mutex<Store>>,
-    pub(super) issuance: Arc<tokio::sync::Semaphore>,
+    /// Bounds synchronous SQLite work to one blocking job for this store.
+    pub(super) store_worker: Arc<tokio::sync::Semaphore>,
+    /// Serializes complete disconnect drains through their cleanup and acknowledgement.
+    disconnect_drain: AsyncMutex<()>,
     slots: Arc<Slots>,
     cleanup_timeout: Duration,
     blocked: Arc<AtomicU64>,
@@ -105,7 +108,8 @@ impl SessionOwner {
     ) -> Self {
         Self {
             store,
-            issuance: Arc::new(tokio::sync::Semaphore::new(1)),
+            store_worker: Arc::new(tokio::sync::Semaphore::new(1)),
+            disconnect_drain: AsyncMutex::new(()),
             slots: Arc::new(Mutex::new(State::default())),
             cleanup_timeout,
             blocked: Arc::new(AtomicU64::new(0)),
@@ -187,12 +191,29 @@ impl SessionOwner {
     /// generation so nothing issued for it can bind, then acknowledge the work. Cleanup
     /// work is left for A06. Returns the number of acknowledged items.
     pub async fn process_disconnects(&self) -> Result<usize, PolicyError> {
+        // Keep duplicate drains from acknowledging the same item before the first
+        // caller has completed session release and retirement.
+        let _drain = self.disconnect_drain.lock().await;
+        // SQLite is synchronous. Keep its one blocking worker permit through the
+        // in-memory handoff, even if this caller is dropped while the query is running.
+        let permit = Arc::clone(&self.store_worker)
+            .acquire_owned()
+            .await
+            .map_err(|_| PolicyError::Store(StoreError::Database))?;
+        let store = Arc::clone(&self.store);
+        let (work, permit) = tokio::task::spawn_blocking(move || {
+            let store = lock(&store);
+            let work = store.policy_work()?;
+            Ok::<_, PolicyError>((work, permit))
+        })
+        .await
+        .map_err(|_| PolicyError::Store(StoreError::Database))??;
         let mut ended = Vec::new();
         let mut released = Vec::new();
         let mut done = Vec::new();
         {
-            let store = lock(&self.store);
-            let work = store.policy_work()?;
+            // Session issuance uses the same permit, so no generation can be issued
+            // between reading durable work and cancelling its pending/live sessions.
             let mut state = lock(&self.slots);
             for item in work {
                 if item.kind != WorkKind::Disconnect {
@@ -205,18 +226,36 @@ impl SessionOwner {
                 done.push(item.seq);
             }
         }
+        // From here cleanup waits are asynchronous; do not hold up new store work.
+        drop(permit);
+        for current in ended {
+            current.retire();
+        }
+        if done.is_empty() {
+            return Ok(0);
+        }
         let deadline = Instant::now() + self.cleanup_timeout;
         for released in released {
             self.await_release(released, deadline).await;
         }
-        for current in ended {
-            current.retire();
-        }
-        let mut store = lock(&self.store);
-        for seq in &done {
-            store.complete_policy_work(*seq)?;
-        }
-        Ok(done.len())
+        // Acknowledge only after sessions have been cancelled and retired. The permit
+        // again belongs to the blocking job so cancellation cannot free a worker while
+        // SQLite is still running.
+        let permit = Arc::clone(&self.store_worker)
+            .acquire_owned()
+            .await
+            .map_err(|_| PolicyError::Store(StoreError::Database))?;
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut store = lock(&store);
+            for seq in &done {
+                store.complete_policy_work(*seq)?;
+            }
+            Ok::<_, PolicyError>(done.len())
+        })
+        .await
+        .map_err(|_| PolicyError::Store(StoreError::Database))?
     }
 
     /// Stop issuing and activating, cancel every live and pending session with

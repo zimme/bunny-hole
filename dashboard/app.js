@@ -1,11 +1,16 @@
 import { digest } from "./digest.js";
+import { createGrant, createGrantListLoader, revokeGrant } from "./grants.js";
 const API = "/api/v1";
 let csrf = null;
+let loadedEnrollments = [];
 const $ = (id) => document.getElementById(id);
 const dec = (s) =>
   Uint8Array.from(
     atob(
-      s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "="),
+      s.replace(/-/g, "+").replace(/_/g, "/").padEnd(
+        Math.ceil(s.length / 4) * 4,
+        "=",
+      ),
     ),
     (c) => c.charCodeAt(0),
   );
@@ -39,6 +44,10 @@ function showLogin() {
   $("sign-in").hidden = false;
   $("sign-out").hidden = true;
   csrf = null;
+  loadedEnrollments = [];
+  $("grant-device").value = "";
+  grantListLoader.clear();
+  refreshGrantForm();
   for (const id of ["devices", "activity", "reservations", "notice"]) {
     $(id).replaceChildren();
   }
@@ -127,7 +136,11 @@ async function registerFirstPasskey() {
         publicKey: {
           challenge: dec(options.challenge),
           rp: { id: options.rpId, name: "Bunny Hole" },
-          user: { id: dec(options.userId), name: "owner", displayName: "Owner" },
+          user: {
+            id: dec(options.userId),
+            name: "owner",
+            displayName: "Owner",
+          },
           pubKeyCredParams: [{ type: "public-key", alg: -7 }, {
             type: "public-key",
             alg: -8,
@@ -186,6 +199,108 @@ const text = (tag, cls, value) => {
   n.textContent = value;
   return n;
 };
+function grantScopeLabel(grant) {
+  return grant.scope.protocol === "http"
+    ? `HTTP · ${grant.scope.hostname}`
+    : `${grant.scope.protocol.toUpperCase()} · ${grant.scope.ports.first}–${grant.scope.ports.last}`;
+}
+function renderGrantList(state) {
+  const host = $("grant-list");
+  const message = $("grant-list-message");
+  host.replaceChildren();
+  if (!state.enrollmentId) {
+    message.textContent = "Choose an active device to load its grants.";
+    return;
+  }
+  if (state.loading) {
+    message.textContent = "Loading active grants…";
+    return;
+  }
+  if (state.error) {
+    message.textContent = state.error;
+    return;
+  }
+  const enrollment = loadedEnrollments.find((item) =>
+    item.id === state.enrollmentId && item.status === "active"
+  );
+  if (!enrollment) {
+    message.textContent = "Choose an active device to load its grants.";
+    return;
+  }
+  if (!state.grants.length) {
+    message.textContent = `No active grants for ${enrollment.label}.`;
+    return;
+  }
+  message.textContent = `Active grants for ${enrollment.label}.`;
+  for (const grant of state.grants) {
+    const row = text("article", "grant-item", "");
+    const details = text("div", "grant-item-details", "");
+    details.append(
+      text("strong", "", grantScopeLabel(grant)),
+      text(
+        "span",
+        "meta",
+        grant.consent === "confirm"
+          ? "Owner confirmation required for each route"
+          : "Matching route requests are automatically allowed",
+      ),
+      text(
+        "span",
+        "meta",
+        `Grant expires ${new Date(grant.expiresAt * 1000).toLocaleString()}`,
+      ),
+      text(
+        "span",
+        "meta",
+        `Routes may last up to ${
+          grant.maxLifetimeSeconds / 3600
+        } hour(s) · quota ${grant.quota}`,
+      ),
+      text(
+        "span",
+        "meta",
+        [
+          grant.privateNetwork
+            ? "Private network allowed"
+            : "Loopback destinations only",
+          grant.persistent ? "Persistent routes allowed" : "Temporary routes only",
+        ].join(" · "),
+      ),
+    );
+    const revoke = text("button", "danger", "Revoke");
+    revoke.type = "button";
+    revoke.setAttribute("aria-label", `Revoke ${grantScopeLabel(grant)} grant`);
+    revoke.addEventListener("click", async () => {
+      const current = loadedEnrollments.find((item) => item.id === state.enrollmentId);
+      if (!current || current.status !== "active") {
+        note("Refresh the active device before revoking this grant.", true);
+        return;
+      }
+      if (
+        !confirm(
+          `Revoke ${
+            grantScopeLabel(grant)
+          } for ${current.label}? This ends the grant and its route authority.`,
+        )
+      ) return;
+      revoke.disabled = true;
+      try {
+        await revokeGrant(current, grant, { request: req, getAssertion });
+        note(`${grantScopeLabel(grant)} grant revoked.`);
+        await load();
+      } catch (error) {
+        note(error.message || "Grant revocation failed.", true);
+        revoke.disabled = false;
+      }
+    });
+    row.append(details, revoke);
+    host.append(row);
+  }
+}
+const grantListLoader = createGrantListLoader(req, renderGrantList);
+function loadSelectedGrantList() {
+  return grantListLoader.load($("grant-device").value);
+}
 async function mutate(e, action) {
   if (
     !confirm(
@@ -233,6 +348,111 @@ async function mutate(e, action) {
     await load();
   } catch (x) {
     note(x.message, true);
+  }
+}
+function selectedGrant() {
+  const protocol = $("grant-protocol").value;
+  const scope = protocol === "http"
+    ? { protocol, hostname: $("grant-host").value.trim().toLowerCase() }
+    : {
+      protocol,
+      ports: {
+        first: Number($("grant-port-first").value),
+        last: Number($("grant-port-last").value),
+      },
+    };
+  const lifetime = Number($("grant-expiry").value);
+  return {
+    scope,
+    consent: $("grant-consent").value,
+    privateNetwork: $("grant-private").checked,
+    persistent: $("grant-persistent").checked,
+    maxLifetimeSeconds: Number($("grant-route-lifetime").value),
+    quota: Number($("grant-quota").value),
+    expiresAt: Math.floor(Date.now() / 1000) + lifetime,
+  };
+}
+function refreshGrantForm() {
+  const http = $("grant-protocol").value === "http";
+  $("grant-host-field").hidden = !http;
+  $("grant-host").required = http;
+  $("grant-ports-field").hidden = http;
+  for (const id of ["grant-port-first", "grant-port-last"]) {
+    $(id).required = !http;
+  }
+  const device = loadedEnrollments.find((item) => item.id === $("grant-device").value);
+  const grant = selectedGrant();
+  const scope = http
+    ? (grant.scope.hostname || "[exact hostname]")
+    : `${grant.scope.ports.first}–${grant.scope.ports.last}`;
+  const protocol = http ? "HTTP" : grant.scope.protocol.toUpperCase();
+  const expires = new Date(grant.expiresAt * 1000).toLocaleString();
+  const consent = grant.consent === "confirm"
+    ? "each route request needs owner confirmation"
+    : "matching route requests are automatically allowed";
+  const terms = [
+    `${protocol} · ${scope}`,
+    consent,
+    `grant ends ${expires}`,
+    `each route can last up to ${grant.maxLifetimeSeconds / 3600} hour(s)`,
+    `up to ${grant.quota} open request(s)`,
+    grant.privateNetwork
+      ? "private network destinations allowed"
+      : "loopback destinations only",
+    grant.persistent ? "persistent routes allowed" : "routes are temporary",
+  ];
+  $("grant-review").textContent = device
+    ? `Grant for ${device.label}: ${terms.join(" · ")}.`
+    : `Choose an active device. ${terms.join(" · ")}.`;
+  $("grant-submit").disabled = !device;
+}
+async function submitGrant(event) {
+  event.preventDefault();
+  const form = $("grant-form");
+  if (!form.reportValidity()) return;
+  const enrollment = loadedEnrollments.find((item) =>
+    item.id === $("grant-device").value
+  );
+  if (!enrollment || enrollment.status !== "active") {
+    note("Choose an active device before creating a grant.", true);
+    return;
+  }
+  const grant = selectedGrant();
+  if (
+    grant.scope.protocol !== "http" &&
+    grant.scope.ports.first > grant.scope.ports.last
+  ) {
+    note("The first port must not be greater than the last port.", true);
+    return;
+  }
+  if (
+    grant.scope.protocol !== "http" &&
+    grant.scope.ports.last - grant.scope.ports.first + 1 > 4096
+  ) {
+    note("A grant can cover at most 4,096 public ports.", true);
+    return;
+  }
+  if (
+    grant.scope.protocol === "http" &&
+    !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+      .test(grant.scope.hostname)
+  ) {
+    note(
+      "Enter one exact public hostname, without a scheme, port, or wildcard.",
+      true,
+    );
+    return;
+  }
+  const submit = $("grant-submit");
+  submit.disabled = true;
+  try {
+    await createGrant(enrollment, grant, { request: req, getAssertion });
+    note(`Grant created for ${enrollment.label}.`);
+    await load();
+  } catch (e) {
+    note(e.message || "Grant creation failed.", true);
+  } finally {
+    refreshGrantForm();
   }
 }
 async function loadOverview() {
@@ -295,6 +515,12 @@ async function load() {
     $("active-count").textContent = items.filter((x) => x.status === "active").length;
     host.replaceChildren();
     if (!items.length) {
+      loadedEnrollments = [];
+      const picker = $("grant-device");
+      picker.replaceChildren(new Option("No active devices", ""));
+      picker.disabled = true;
+      refreshGrantForm();
+      await grantListLoader.load("");
       host.append(
         text(
           "div",
@@ -305,7 +531,8 @@ async function load() {
       return;
     }
     for (const e of items) {
-      const row = text("article", "device", ""), info = text("div", "device-main", "");
+      const row = text("article", "device", ""),
+        info = text("div", "device-main", "");
       info.append(
         text("strong", "", e.label),
         text(
@@ -342,11 +569,46 @@ async function load() {
       if (actions.childNodes.length) row.append(actions);
       host.append(row);
     }
+    const active = items.filter((item) => item.status === "active");
+    const picker = $("grant-device"), previous = picker.value;
+    picker.replaceChildren();
+    if (!active.length) {
+      picker.append(new Option("No active devices", ""));
+      picker.disabled = true;
+    } else {
+      picker.append(new Option("Choose a device", ""));
+      for (const item of active) picker.append(new Option(item.label, item.id));
+      picker.disabled = false;
+      if (active.some((item) => item.id === previous)) picker.value = previous;
+    }
+    loadedEnrollments = active;
+    refreshGrantForm();
+    await grantListLoader.load(picker.value);
   } catch (e) {
     host.replaceChildren(text("div", "empty", e.message));
   }
 }
 $("sign-in-button").addEventListener("click", signIn);
+$("grant-protocol").addEventListener("change", refreshGrantForm);
+$("grant-device").addEventListener("change", loadSelectedGrantList);
+for (
+  const id of [
+    "grant-device",
+    "grant-host",
+    "grant-port-first",
+    "grant-port-last",
+    "grant-consent",
+    "grant-expiry",
+    "grant-route-lifetime",
+    "grant-quota",
+    "grant-private",
+    "grant-persistent",
+  ]
+) {
+  $(id).addEventListener("input", refreshGrantForm);
+  $(id).addEventListener("change", refreshGrantForm);
+}
+$("grant-form").addEventListener("submit", submitGrant);
 $("challenge-button").addEventListener("click", registerFirstPasskey);
 $("refresh").addEventListener("click", load);
 $("sign-out").addEventListener("click", async () => {

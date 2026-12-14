@@ -231,19 +231,18 @@ pub(super) async fn handle(
         let Some(now) = now() else {
             return error(StatusCode::INTERNAL_SERVER_ERROR, "internal");
         };
-        let Ok(mut state) = site.state.clone().try_lock_owned() else {
-            return error(StatusCode::SERVICE_UNAVAILABLE, "busy");
-        };
+
         let authority = site.owner.clone();
-        return tokio::task::spawn_blocking(move || {
-            let options = match authority.begin_sign_in(&mut state.store, now, &mut OsEntropy) {
-                Ok(v) => v,
-                Err(e) => return owner_status(e),
-            };
-            reply(StatusCode::OK, request_options_json(&options))
-        })
-        .await
-        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "internal"));
+        return site
+            .database
+            .run(move |store| {
+                let options = match authority.begin_sign_in(store, now, &mut OsEntropy) {
+                    Ok(v) => v,
+                    Err(e) => return owner_status(e),
+                };
+                reply(StatusCode::OK, request_options_json(&options))
+            })
+            .await;
     }
     if req.method() == Method::POST && path == "/api/v1/owner/sign-in/finish" {
         if let Err(r) = admission(site, Purpose::OwnerCeremonyFinish, peer) {
@@ -279,31 +278,30 @@ pub(super) async fn handle(
         let Some(now) = now() else {
             return error(StatusCode::INTERNAL_SERVER_ERROR, "internal");
         };
-        let Ok(mut state) = site.state.clone().try_lock_owned() else {
-            return error(StatusCode::SERVICE_UNAVAILABLE, "busy");
-        };
+
         let authority = site.owner.clone();
-        return tokio::task::spawn_blocking(move || {
-            let session = match authority.finish_sign_in(
-                &mut state.store,
-                &ceremony,
-                &assertion,
-                now,
-                &mut OsEntropy,
-            ) {
-                Ok(v) => v,
-                Err(e) => return owner_status(e),
-            };
-            Response::builder()
-                .status(StatusCode::NO_CONTENT)
-                .header(header::CACHE_CONTROL, "no-store")
-                .header("Set-Cookie", session.cookie(now))
-                .header("X-Bunny-Hole-CSRF", session.csrf.expose())
-                .body(Full::new(Bytes::new()))
-                .unwrap()
-        })
-        .await
-        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "internal"));
+        return site
+            .database
+            .run(move |store| {
+                let session = match authority.finish_sign_in(
+                    store,
+                    &ceremony,
+                    &assertion,
+                    now,
+                    &mut OsEntropy,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return owner_status(e),
+                };
+                Response::builder()
+                    .status(StatusCode::NO_CONTENT)
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header("Set-Cookie", session.cookie(now))
+                    .header("X-Bunny-Hole-CSRF", session.csrf.expose())
+                    .body(Full::new(Bytes::new()))
+                    .unwrap()
+            })
+            .await;
     }
     if req.method() == Method::DELETE && path == "/api/v1/owner/session" {
         let Some(origin) = has_single_header(&req, header::ORIGIN) else {
@@ -323,35 +321,34 @@ pub(super) async fn handle(
         let Some(now) = now() else {
             return error(StatusCode::INTERNAL_SERVER_ERROR, "internal");
         };
-        let Ok(mut state) = site.state.clone().try_lock_owned() else {
-            return error(StatusCode::SERVICE_UNAVAILABLE, "busy");
-        };
+
         let authority = site.owner.clone();
-        return tokio::task::spawn_blocking(move || {
-            let authenticated = authority.authenticate_write(
-                &mut state.store,
-                cookie.as_deref(),
-                Some(&csrf),
-                Some(&origin),
-                now,
-                &mut OsEntropy,
-            );
-            let session = match authenticated {
-                Ok(v) => v.session,
-                Err(e) => return owner_status(e),
-            };
-            if let Err(e) = authority.sign_out(&mut state.store, session, now) {
-                return owner_status(e);
-            }
-            Response::builder()
-                .status(StatusCode::NO_CONTENT)
-                .header(header::CACHE_CONTROL, "no-store")
-                .header("Set-Cookie", clear_session_cookie())
-                .body(Full::new(Bytes::new()))
-                .unwrap()
-        })
-        .await
-        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "internal"));
+        return site
+            .database
+            .run(move |store| {
+                let authenticated = authority.authenticate_write(
+                    store,
+                    cookie.as_deref(),
+                    Some(&csrf),
+                    Some(&origin),
+                    now,
+                    &mut OsEntropy,
+                );
+                let session = match authenticated {
+                    Ok(v) => v.session,
+                    Err(e) => return owner_status(e),
+                };
+                if let Err(e) = authority.sign_out(store, session, now) {
+                    return owner_status(e);
+                }
+                Response::builder()
+                    .status(StatusCode::NO_CONTENT)
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header("Set-Cookie", clear_session_cookie())
+                    .body(Full::new(Bytes::new()))
+                    .unwrap()
+            })
+            .await;
     }
     error(StatusCode::NOT_FOUND, "not-found")
 }
@@ -449,13 +446,11 @@ async fn first_passkey(
         }
         _ => return invalid(),
     };
-    let Ok(mut state) = site.state.clone().try_lock_owned() else {
-        return reject(503, "busy");
-    };
+
     let owner = site.owner.clone();
-    tokio::task::spawn_blocking(move || {
+    site.database.run(move |store| {
         let Some(now)=now() else {return reject(500,"internal")};
-        let store=&mut state.store;
+
         let (subject,revision)=match owner.credential_set(store){
             Ok(v)=>v,Err(e)=>return owner_status(e)
         };
@@ -486,5 +481,5 @@ async fn first_passkey(
                 }
             }
         }
-    }).await.unwrap_or_else(|_|reject(500,"internal"))
+    }).await
 }

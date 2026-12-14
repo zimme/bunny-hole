@@ -578,6 +578,12 @@ require_failed_test shutdown_fences_issuance_and_activation --test sessions
 require_failed_test shutdown_fences_an_issuance_blocked_in_the_store --test sessions
 cp src/session/owner.rs "$work/src/session/owner.rs"
 
+# A05 review: concurrent disconnect drains cannot acknowledge before cleanup settles.
+sed 's/let _drain = self.disconnect_drain.lock().await;/let _drain = ();/' \
+  src/session/owner.rs > "$work/src/session/owner.rs"
+require_failed_test overlapping_disconnect_drains_wait_for_the_first_acknowledgement --test sessions
+cp src/session/owner.rs "$work/src/session/owner.rs"
+
 # A pending session that drops unbound leaves the live one in place.
 sed 's/let removed = slot.pending.remove(&self.generation);/let removed = slot.active.take();/' \
   src/session/owner.rs > "$work/src/session/owner.rs"
@@ -843,10 +849,20 @@ sed 's/s.next == token \&\& s.filter == query.status/s.next == token/' src/api/s
 require_failed_test api::server::devices::tests::snapshots_are_immutable_query_bound_and_single_use --lib
 cp src/api/server/devices.rs "$work/src/api/server/devices.rs"
 
+# Grant requests must bind the actual terms to the challenged digest.
+sed 's/if subject != expected_subject {/if false {/' src/api/server/devices.rs > "$work/src/api/server/devices.rs"
+require_failed_test dashboard::passkey_dashboard_requires_session_csrf_and_fresh_device_proof --test owner
+cp src/api/server/devices.rs "$work/src/api/server/devices.rs"
+
+# A cancelled HTTP request cannot release a still-running database job.
+sed 's/let _permit = permit;/drop(permit);/' src/api/server.rs > "$work/src/api/server.rs"
+require_failed_test api::server::tests::database_keeps_capacity_until_cancelled_work_finishes --lib
+cp src/api/server.rs "$work/src/api/server.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 141 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 141), ran $rejected" >&2
+[ "$rejected" -ge 144 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 144), ran $rejected" >&2
   exit 1
 }
 

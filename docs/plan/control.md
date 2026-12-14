@@ -178,7 +178,16 @@ revocation, and `shutdown` on drain. C02 supplies the pinned host key, enrollmen
 a `DeviceSigner`, and loops with `ReconnectPolicy`. Issuance uses one blocking job per
 session owner with a phase deadline. The [shutdown race test](../../tests/sessions.rs)
 covers a blocked store and the post-transaction shutdown check. Disconnect processing
-still runs synchronous SQLite queries on its async caller; a connector that confirms the
+uses the same single-permit blocking worker for SQLite reads and acknowledgements. The
+[`disconnect_store_work_does_not_block_the_async_runtime` test](../../tests/sessions.rs)
+holds the store lock under contention while a session replacement queues, and verifies
+the Tokio runtime continues advancing. The
+[`cancelling_disconnect_query_does_not_remove_session_ownership` test](../../tests/sessions.rs)
+checks that cancelling a blocked query leaves the durable work and live owner intact.
+Concurrent drains serialize through release and acknowledgement. An empty drain skips
+the acknowledgement worker. The A05 session-owner block in
+[`scripts/check-rust.sh`](../../scripts/check-rust.sh) removes the drain lock and
+requires the overlapping-drain behavior test to fail. A connector that confirms the
 admission and then fails to bind still supersedes its predecessor (it holds the device
 key and retries); session issuance is not audited; the connector's admission expiry is
 measured from receipt; `tests/sessions.rs` needs the whole 127.0.0.0/8 on loopback
@@ -257,10 +266,19 @@ hostname. Both sockets speak HTTP/1 behind TLS termination. Each limits concurre
 all requests until route dispatch lands. The descriptor identifies the planned WSS
 authority. The [owner adapter](../../src/api/server/owner.rs) supports first
 registration, passkey sign-in and logout. The
-[device adapter](../../src/api/server/devices.rs) authenticates owner reads, approval
-and revocation. No connector upgrade handler is available yet. Health means the host
-initialized its identity and store, without checking tunnel readiness. The
-[process test](../../tests/control.rs) checks listener isolation, spoofed headers,
+[device adapter](../../src/api/server/devices.rs) authenticates owner reads, approval,
+active grant listing, grant creation, individual grant revocation and device revocation.
+A fresh passkey assertion binds the device, the current enrollment revision and every
+grant term. The host excludes TCP 80, 443 and both bound HTTP listener ports, plus
+UDP 443. Any additional transport listener must reserve its public port before grants
+become available. The [owner tests](../../tests/owner.rs) check scope substitution,
+CSRF, replay, stale revisions and the same grant digest as the
+[dashboard](../../tests/dashboard_test.ts). Management jobs run one at a time on the
+blocking pool and return busy on session store contention.
+[Cancellation tests](../../src/api/server.rs) check that a dropped request cannot
+release worker capacity early. No connector upgrade handler is available yet. Health
+means the host initialized its identity and store, without checking tunnel readiness.
+The [process test](../../tests/control.rs) checks listener isolation, spoofed headers,
 descriptor verification and identity continuity across restart.
 
 The [enrollment handler](../../src/api/server/enrollment.rs) accepts signed JSON at

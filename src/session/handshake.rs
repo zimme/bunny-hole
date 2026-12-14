@@ -398,7 +398,7 @@ impl HostAuthenticator {
         // One blocking job per store. The job owns the permit even if its caller
         // times out. A result abandoned by the caller drops its pending handle.
         let issued = timeout_at(Instant::now() + phase_timeout, async move {
-            let permit = Arc::clone(&owner.issuance)
+            let permit = Arc::clone(&owner.store_worker)
                 .acquire_owned()
                 .await
                 .map_err(|_| HandshakeError::Internal)?;

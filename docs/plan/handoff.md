@@ -15,12 +15,16 @@ the [process test](../../tests/control.rs) exercises signed enrollment status.
 for application traffic. Do not publish this as a working tunnel.
 
 The [owner dashboard](../rfcs/0002-owner-bootstrap.md) now uses the same SQLite owner
-for first registration, sign-in, device review, approval, revocation and logout. Next,
-add grant actions and bind the authenticated session transport. Tie lease changes and
-revocation to dispatch and cancellation before exposing a public listener. Then exercise
-the packaged host and connector together on Compose. The release workflow still targets
-the reference images. The Release environment has one required reviewer and permits
-stable and evaluation tags. Recheck those protections before tagging.
+for first registration, sign-in, device review, approval, grant creation, revocation and
+logout. Grant creation defaults to temporary loopback routes and confirmation per
+request. A grant alone exposes no service. The host drains durable disconnect work at
+startup, after device revocation and every two seconds to recover abandoned requests.
+The API lists active grants and supports individual grant revocation. Next, bind the
+authenticated session transport. Tie lease changes and revocation to dispatch and
+cancellation before exposing a public listener. Then exercise the packaged host and
+connector together on Compose. The release workflow still targets the reference images.
+The Release environment has one required reviewer and permits stable and evaluation
+tags. Recheck those protections before tagging.
 
 The sections below record earlier checkpoints and their original assignments.
 

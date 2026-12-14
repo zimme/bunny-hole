@@ -112,60 +112,59 @@ pub(super) async fn handle(
     ) else {
         return invalid();
     };
-    let Ok(mut state) = site.state.clone().try_lock_owned() else {
-        return busy();
-    };
-    tokio::task::spawn_blocking(move || {
-        let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-            return internal();
-        };
-        let now = elapsed.as_secs();
-        let (view, created) = if let Some(id) = id {
-            let query = match VerifiedStatusQuery::verify(
-                &state.identity.public_key(),
-                &key,
-                id,
-                input.issued_at,
-                &signature,
-                now,
-            ) {
-                Ok(query) => query,
-                Err(RequestError::Stale) => return error(400, "stale"),
-                Err(RequestError::BadSignature) => return error(400, "bad-signature"),
-                Err(_) => return invalid(),
+
+    let host = site.identity.public_key();
+    site.database
+        .run(move |store| {
+            let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+                return internal();
             };
-            match state.store.device_enrollment_status(&query, now) {
-                Ok(view) => (view, false),
-                Err(EnrollmentError::NotFound) => return error(404, "not-found"),
-                Err(_) => return internal(),
-            }
-        } else {
-            let request = match VerifiedEnrollmentRequest::verify(
-                &state.identity.public_key(),
-                &key,
-                &input.label,
-                input.issued_at,
-                &signature,
-                now,
-            ) {
-                Ok(request) => request,
-                Err(RequestError::BadSignature) => return error(400, "bad-signature"),
-                Err(RequestError::Stale) => return error(400, "stale"),
-                Err(_) => return invalid(),
+            let now = elapsed.as_secs();
+            let (view, created) = if let Some(id) = id {
+                let query = match VerifiedStatusQuery::verify(
+                    &host,
+                    &key,
+                    id,
+                    input.issued_at,
+                    &signature,
+                    now,
+                ) {
+                    Ok(query) => query,
+                    Err(RequestError::Stale) => return error(400, "stale"),
+                    Err(RequestError::BadSignature) => return error(400, "bad-signature"),
+                    Err(_) => return invalid(),
+                };
+                match store.device_enrollment_status(&query, now) {
+                    Ok(view) => (view, false),
+                    Err(EnrollmentError::NotFound) => return error(404, "not-found"),
+                    Err(_) => return internal(),
+                }
+            } else {
+                let request = match VerifiedEnrollmentRequest::verify(
+                    &host,
+                    &key,
+                    &input.label,
+                    input.issued_at,
+                    &signature,
+                    now,
+                ) {
+                    Ok(request) => request,
+                    Err(RequestError::BadSignature) => return error(400, "bad-signature"),
+                    Err(RequestError::Stale) => return error(400, "stale"),
+                    Err(_) => return invalid(),
+                };
+                match store.admit_enrollment(&request, now, &mut OsEntropy) {
+                    Ok(result) => result,
+                    Err(EnrollmentError::AlreadyActive) => return error(409, "already-active"),
+                    Err(EnrollmentError::Conflict) => return error(409, "conflict"),
+                    Err(EnrollmentError::Revoked) => return error(409, "revoked"),
+                    Err(EnrollmentError::Saturated) => return busy(),
+                    Err(_) => return internal(),
+                }
             };
-            match state.store.admit_enrollment(&request, now, &mut OsEntropy) {
-                Ok(result) => result,
-                Err(EnrollmentError::AlreadyActive) => return error(409, "already-active"),
-                Err(EnrollmentError::Conflict) => return error(409, "conflict"),
-                Err(EnrollmentError::Revoked) => return error(409, "revoked"),
-                Err(EnrollmentError::Saturated) => return busy(),
-                Err(_) => return internal(),
-            }
-        };
-        reply(if created { 201 } else { 200 }, render(&view))
-    })
-    .await
-    .unwrap_or_else(|_| internal())
+            reply(if created { 201 } else { 200 }, render(&view))
+        })
+        .await
 }
 
 pub(super) fn render(view: &crate::store::EnrollmentView) -> Value {

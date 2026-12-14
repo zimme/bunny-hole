@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use bunny_hole::Consent;
 use bunny_hole::identity::{
     Entropy, EntropyUnavailable, PublicKey, VerifiedEnrollmentRequest, enrollment_request_message,
 };
@@ -20,7 +21,7 @@ use bunny_hole::owner::{
     WriteSession, check_origin, clear_session_cookie, owner_proof_message, session_cookie,
     webauthn_challenge,
 };
-use bunny_hole::policy::PolicyError;
+use bunny_hole::policy::{GrantScope, GrantSpec, Hostname, PolicyError};
 use bunny_hole::store::{EnrollmentStatus, HostState, Store, open_host_state};
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
@@ -3179,8 +3180,9 @@ mod dashboard {
                 .0,
             403
         );
-        browser.csrf = csrf;
-        for (verb, revision, status) in [("approve", 0, "active"), ("revoke", 1, "revoked")] {
+        browser.csrf = csrf.clone();
+        {
+            let (verb, revision, status) = ("approve", 0, "active");
             command["action"] = json!(format!("enrollment.{verb}"));
             command["expectedRevision"] = json!(revision);
             let (code, _, challenge) = browser
@@ -3202,9 +3204,205 @@ mod dashboard {
                 .await;
             assert_eq!(device["status"], status);
         }
+        let grant = GrantSpec {
+            scope: GrantScope::Http(Hostname::parse("app.example.com").unwrap()),
+            consent: Consent::Confirm,
+            private_network: false,
+            persistent: false,
+            max_lifetime: 3600,
+            quota: 4,
+            expires_at: now + 86_400,
+        };
+        let grant_subject = grant.creation_digest(&view.id);
+        let grant_subject_hex = grant_subject
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let start = json!({"verifier":"passkey","subject":grant_subject_hex,"action":"grant.change","expectedRevision":1});
+        let (code, _, challenge) = browser
+            .send("POST", "commands/challenges", Some(&start))
+            .await;
+        assert_eq!(code, 200);
+        let mut authorization = sign(&mut auth, &challenge["options"]);
+        authorization["verifier"] = json!("passkey");
+        authorization["action"] = json!("grant.change");
+        authorization["subject"] = json!(grant_subject_hex);
+        authorization["expectedRevision"] = json!(1);
+        let grant_input = json!({
+            "scope":{"protocol":"http","hostname":"app.example.com"},
+            "consent":"confirm","privateNetwork":false,"persistent":false,
+            "maxLifetimeSeconds":3600,"quota":4,"expiresAt":now+86_400,
+            "authorization":authorization
+        });
+        browser.csrf = "invalid".into();
+        assert_eq!(
+            browser
+                .send(
+                    "POST",
+                    &format!("enrollments/{id}/grants"),
+                    Some(&grant_input)
+                )
+                .await
+                .0,
+            403
+        );
+        browser.csrf = csrf.clone();
+        let mut ambiguous = grant_input.clone();
+        ambiguous["scope"]["ports"] = Value::Null;
+        assert_eq!(
+            browser
+                .send(
+                    "POST",
+                    &format!("enrollments/{id}/grants"),
+                    Some(&ambiguous)
+                )
+                .await
+                .0,
+            400
+        );
+        let mut substituted = grant_input.clone();
+        substituted["scope"]["hostname"] = json!("evil.example.com");
+        assert_eq!(
+            browser
+                .send(
+                    "POST",
+                    &format!("enrollments/{id}/grants"),
+                    Some(&substituted)
+                )
+                .await
+                .0,
+            403
+        );
+        let (code, _, created) = browser
+            .send(
+                "POST",
+                &format!("enrollments/{id}/grants"),
+                Some(&grant_input),
+            )
+            .await;
+        assert_eq!(code, 201);
+        assert_eq!(created["enrollmentId"], id);
+        assert_eq!(created["revision"], 2);
+        assert_eq!(created["scope"]["hostname"], "app.example.com");
+        let stale_start = json!({"verifier":"passkey","subject":grant_subject_hex,"action":"grant.change","expectedRevision":1});
+        let (code, _, stale_challenge) = browser
+            .send("POST", "commands/challenges", Some(&stale_start))
+            .await;
+        assert_eq!(code, 200);
+        let mut stale_authorization = sign(&mut auth, &stale_challenge["options"]);
+        stale_authorization["verifier"] = json!("passkey");
+        stale_authorization["action"] = json!("grant.change");
+        stale_authorization["subject"] = json!(grant_subject_hex);
+        stale_authorization["expectedRevision"] = json!(1);
+        let mut stale_input = grant_input.clone();
+        stale_input["authorization"] = stale_authorization;
+        assert_eq!(
+            browser
+                .send(
+                    "POST",
+                    &format!("enrollments/{id}/grants"),
+                    Some(&stale_input)
+                )
+                .await
+                .0,
+            409
+        );
+        assert_eq!(
+            browser
+                .send(
+                    "POST",
+                    &format!("enrollments/{id}/grants"),
+                    Some(&grant_input)
+                )
+                .await
+                .0,
+            401
+        );
+        let list = format!("enrollments/{id}/grants");
+        let (code, _, grants) = browser.send("GET", &list, None).await;
+        assert_eq!(code, 200);
+        assert_eq!(grants, json!([created]));
+        let revoke = json!({"verifier":"passkey","subject":created["digest"],"action":"grant.change","expectedRevision":2});
+        let (code, _, challenge) = browser
+            .send("POST", "commands/challenges", Some(&revoke))
+            .await;
+        assert_eq!(code, 200);
+        let mut proof = sign(&mut auth, &challenge["options"]);
+        proof
+            .as_object_mut()
+            .unwrap()
+            .extend(revoke.as_object().unwrap().clone());
+        let target = format!("grants/{}/revoke", created["id"].as_str().unwrap());
+        let (code, _, revoked) = browser.send("POST", &target, Some(&proof)).await;
+        assert_eq!(code, 200);
+        assert_eq!(revoked["status"], "revoked");
+        assert_eq!(browser.send("GET", &list, None).await.2, json!([]));
+        assert_ne!(browser.send("POST", &target, Some(&proof)).await.0, 200);
+        command["action"] = json!("enrollment.revoke");
+        command["expectedRevision"] = json!(3);
+        let (code, _, challenge) = browser
+            .send("POST", "commands/challenges", Some(&command))
+            .await;
+        assert_eq!(code, 200);
+        let mut proof = sign(&mut auth, &challenge["options"]);
+        proof
+            .as_object_mut()
+            .unwrap()
+            .extend(command.as_object().unwrap().clone());
+        let (code, _, result) = browser
+            .send("POST", &format!("enrollments/{id}/revoke"), Some(&proof))
+            .await;
+        assert_eq!(code, 200);
+        assert_eq!(result["revision"], 4);
+        assert_ne!(
+            browser
+                .send("POST", &format!("enrollments/{id}/revoke"), Some(&proof))
+                .await
+                .0,
+            200
+        );
+        let (_, _, device) = browser
+            .send("GET", &format!("enrollments/{id}"), None)
+            .await;
+        assert_eq!(device["status"], "revoked");
         assert_eq!(browser.send("DELETE", "session", None).await.0, 204);
         assert_eq!(browser.send("GET", "enrollments", None).await.0, 401);
         server.abort();
         let _ = server.await;
+        let reopened = open_host_state(&host.state_dir, &mut Constant(7), BUSY).unwrap();
+        assert!(
+            !reopened
+                .store
+                .policy_work()
+                .unwrap()
+                .iter()
+                .any(|work| work.kind == bunny_hole::policy::WorkKind::Disconnect)
+        );
     }
+}
+
+#[test]
+fn web_grant_digest_matches_the_dashboard_vector() {
+    let enrollment =
+        bunny_hole::identity::EnrollmentId::parse("enr_00112233445566778899aabbccddeeff").unwrap();
+    let spec = GrantSpec {
+        scope: GrantScope::Tcp(bunny_hole::policy::PortRange::new(8000, 8001).unwrap()),
+        consent: Consent::Confirm,
+        private_network: false,
+        persistent: false,
+        max_lifetime: 3600,
+        quota: 1,
+        expires_at: 1800000000,
+    };
+    let digest = spec.creation_digest(&enrollment);
+    let actual = digest
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    assert_eq!(
+        actual,
+        "91d70da14cea78779b5571ee34ad2733d03fd510db70175833b104f7ed6ad2dc"
+    );
 }

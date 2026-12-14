@@ -23,11 +23,50 @@ struct Management {
     owner: Arc<crate::owner::OwnerAuthority>,
     readers: tokio::sync::Semaphore,
     pages: Arc<std::sync::Mutex<devices::Pages>>,
-    state: Arc<tokio::sync::Mutex<crate::store::HostState>>,
+    identity: Arc<crate::identity::HostIdentity>,
+    database: Database<crate::store::Store>,
+    sessions: Arc<crate::session::SessionOwner>,
     limiter: std::sync::Mutex<super::PreAuthLimiter>,
     started: std::time::Instant,
     host: String,
     descriptor: Bytes,
+    reserved: crate::policy::Reserved,
+}
+
+struct Database<T> {
+    store: Arc<std::sync::Mutex<T>>,
+    jobs: Arc<tokio::sync::Semaphore>,
+}
+
+impl<T: Send + 'static> Database<T> {
+    fn new(store: T) -> Self {
+        Self {
+            store: Arc::new(std::sync::Mutex::new(store)),
+            jobs: Arc::new(tokio::sync::Semaphore::new(1)),
+        }
+    }
+
+    // At most one management job can be queued or executing, even if its
+    // request times out while the blocking worker is still running.
+    async fn run(
+        &self,
+        operation: impl FnOnce(&mut T) -> Response<Full<Bytes>> + Send + 'static,
+    ) -> Response<Full<Bytes>> {
+        let Ok(permit) = self.jobs.clone().try_acquire_owned() else {
+            return enrollment::error(503, "busy");
+        };
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            match store.try_lock() {
+                Ok(mut store) => operation(&mut store),
+                Err(std::sync::TryLockError::WouldBlock) => enrollment::error(503, "busy"),
+                Err(std::sync::TryLockError::Poisoned(_)) => enrollment::error(500, "internal"),
+            }
+        })
+        .await
+        .unwrap_or_else(|_| enrollment::error(500, "internal"))
+    }
 }
 
 async fn handle(
@@ -70,9 +109,20 @@ async fn handle(
     if path == "/api/v1/owner/overview"
         || path == "/api/v1/owner/enrollments"
         || path.starts_with("/api/v1/owner/enrollments/")
+        || path.starts_with("/api/v1/owner/grants/")
         || path == "/api/v1/owner/commands/challenges"
     {
-        return devices::handle(site, req).await;
+        let revoking = req.method() == Method::POST
+            && path.starts_with("/api/v1/owner/enrollments/")
+            && path.ends_with("/revoke");
+        let response = devices::handle(site, req).await;
+        if revoking
+            && response.status().is_success()
+            && site.sessions.process_disconnects().await.is_err()
+        {
+            return enrollment::error(503, "busy");
+        }
+        return response;
     }
     if req.uri().query().is_some() {
         return missing();
@@ -114,6 +164,11 @@ async fn handle(
             StatusCode::OK,
             "text/javascript",
             Bytes::from_static(include_bytes!("../../dashboard/app.js")),
+        ),
+        "/dashboard/grants.js" => reply(
+            StatusCode::OK,
+            "text/javascript",
+            Bytes::from_static(include_bytes!("../../dashboard/grants.js")),
         ),
         "/dashboard/digest.js" => reply(
             StatusCode::OK,
@@ -169,6 +224,7 @@ async fn serve(listener: TcpListener, management: Option<Arc<Management>>) -> io
 /// SQLite connection alive for the lifetime of the host.
 pub async fn run(config: HostConfig) -> io::Result<()> {
     let host = config.management_host();
+    let domain = config.domain.clone();
     let management = TcpListener::bind(config.management_listen).await?;
     let application = TcpListener::bind(config.application_listen).await?;
     let rp = crate::owner::RelyingParty::new(&host, &format!("https://{host}"))
@@ -204,18 +260,122 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
     )
     .and_then(|d| d.sign(&state.identity))
     .map_err(|_| io::Error::other("invalid descriptor"))?;
+    // Reserve the web and transport listener ports from explicit owner grants.
+    let reserved = crate::policy::Reserved::new(
+        crate::policy::Hostname::parse(&domain)
+            .map_err(|_| io::Error::other("invalid domain policy"))?,
+        crate::policy::Hostname::parse(&host)
+            .map_err(|_| io::Error::other("invalid management policy"))?,
+        [
+            80,
+            443,
+            management.local_addr()?.port(),
+            application.local_addr()?.port(),
+        ]
+        .into_iter()
+        .filter_map(std::num::NonZeroU16::new)
+        .collect(),
+        [443]
+            .into_iter()
+            .filter_map(std::num::NonZeroU16::new)
+            .collect(),
+    );
+    let database = Database::new(state.store);
+    let sessions = Arc::new(crate::session::SessionOwner::new(
+        database.store.clone(),
+        Duration::from_secs(2),
+        Box::new(crate::identity::SystemClock),
+    ));
+    sessions
+        .process_disconnects()
+        .await
+        .map_err(|_| io::Error::other("disconnect recovery failed"))?;
     let site = Management {
         owner: Arc::new(owner),
         readers: tokio::sync::Semaphore::new(32),
         pages: Default::default(),
-        state: Arc::new(tokio::sync::Mutex::new(state)),
+        identity: Arc::new(state.identity),
+        database,
+        sessions: sessions.clone(),
         limiter: std::sync::Mutex::new(super::PreAuthLimiter::new()),
         started: std::time::Instant::now(),
         host,
         descriptor: descriptor.into(),
+        reserved,
     };
     tokio::select! {
         result = serve(management, Some(Arc::new(site))) => result,
         result = serve(application, None) => result,
+        // A request can disappear after its blocking transaction commits but
+        // before its handler acknowledges the durable disconnect.
+        result = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                sessions.process_disconnects().await.map_err(|_|io::Error::other("disconnect processing failed"))?;
+            }
+        } => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn database_keeps_capacity_until_cancelled_work_finishes() {
+        let db = Arc::new(Database::new(0));
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let running = db.clone();
+        let request = tokio::spawn(async move {
+            running
+                .run(move |value| {
+                    entered.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    *value = 1;
+                    Response::default()
+                })
+                .await
+        });
+        started.await.unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        assert_eq!(db.jobs.available_permits(), 0);
+        assert_eq!(
+            db.run(|_| panic!("overlapping operation")).await.status(),
+            503
+        );
+        release.send(()).unwrap();
+        drop(
+            timeout(Duration::from_secs(5), db.jobs.acquire())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(
+            db.run(|value| {
+                assert_eq!(*value, 1);
+                Response::default()
+            })
+            .await
+            .status(),
+            200
+        );
+    }
+
+    #[tokio::test]
+    async fn database_contention_never_queues_behind_session_work() {
+        let db = Database::new(());
+        let store = db.store.clone();
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let session = tokio::task::spawn_blocking(move || {
+            let _guard = store.lock().unwrap();
+            entered.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        started.await.unwrap();
+        assert_eq!(db.run(|_| panic!("busy database")).await.status(), 503);
+        release.send(()).unwrap();
+        session.await.unwrap();
     }
 }

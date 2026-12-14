@@ -668,6 +668,30 @@ impl Store {
         Ok(load_enrollment(self.reader(), id)?.revision)
     }
 
+    /// A browser session may list the current grants only. Do not materialize
+    /// the device's unbounded history of expired or revoked grants.
+    pub(crate) fn dashboard_grants(
+        &self,
+        session: &crate::owner::ReadSession,
+        enrollment: &EnrollmentId,
+        now: u64,
+    ) -> Result<Vec<GrantView>, PolicyError> {
+        if now >= session.expires_at() {
+            return Err(PolicyError::NotFound);
+        }
+        let conn = self.reader();
+        load_enrollment(conn, enrollment)?;
+        let mut statement = conn.prepare(&format!(
+            "SELECT {GRANT_COLUMNS} FROM grants WHERE enrollment = ?1 AND status = 'active'
+             AND expires_at > ?2 ORDER BY created_at, id LIMIT ?3"
+        ))?;
+        let rows = statement.query_map(
+            params![enrollment.as_bytes().as_slice(), sql_time(now)?, MAX_GRANTS],
+            RawGrant::read,
+        )?;
+        rows.map(|row| row?.view()).collect()
+    }
+
     /// Every grant of an enrollment, oldest first. Grants past their expiry show as
     /// expired even before the next write sweeps them.
     pub fn grants(
