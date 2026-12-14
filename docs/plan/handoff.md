@@ -14,8 +14,8 @@ the [process test](../../tests/control.rs) exercises signed enrollment status.
 [UDP](../../tests/udp.rs) forwarding include library components. The
 [local TCP check](../development.md#local-tcp-check) also exercises the host and
 connector. The [local HTTP check](../development.md#local-http-check) exercises the same
-session with an exact grant and streaming events. Application sockets outside loopback
-still return 404. Do not publish this as a working tunnel.
+session with an exact grant and streaming events. Non-loopback HTTP routing requires
+[explicit opt-in](../development.md#http-through-a-separate-application-cdn).
 
 The [owner dashboard](../rfcs/0002-owner-bootstrap.md) now uses the same SQLite owner
 for first registration, sign-in, device review, approval, grant creation, revocation and
@@ -26,12 +26,34 @@ The dashboard lists active grants and supports individual grant revocation. It a
 [reviews pending requests](control.md#owner-route-decisions) with a fresh passkey proof
 per decision. The [foreground QUIC connector](../development.md#rust-connector-check)
 authenticates and monitors a session. It carries device requests, queries and releases
-from the [local socket](../../src/client/ipc.rs). Next, connect the application listener
-to a current authorization. Tie lease changes and revocation to dispatch and
-cancellation before exposing a public listener. Then exercise the packaged host and
-connector together on Compose. The release workflow still targets the reference images.
-The Release environment has one required reviewer and permits stable and evaluation
-tags. Recheck those protections before tagging.
+from the [local socket](../../src/client/ipc.rs). The evaluation workflow also publishes
+the tested Rust host image. The Release environment has one required reviewer and
+permits stable and evaluation tags. Recheck those protections before tagging.
+
+### Hosted evaluation on 2026-12-14
+
+[Release 1.0.0-rc.8](https://github.com/zimme/bunny-hole/actions/runs/49382493758)
+published the Rust host from `e2ba360`. Its verified image digest was
+`sha256:260e79cfaa71f52c816e9b2732571a0dcb3ac7e5ab26bb3ddc35927a3c2acd0a`. The test app
+ran one DE instance. Management used CDN port 8080 and the application CDN used
+port 8081. The original paired device authenticated through the management CDN with
+`connector --wss` before and after a listener restart. Anycast was absent. The
+application CDN returned 502 with a loopback-only origin. After binding the application
+listener to the container network, HTTPS returned 404 for unbound requests, including
+management paths. Device approval alone did not authorize the HTTP request. Verify a
+granted HTTP route and SSE timing separately.
+
+Keep the original region pinned. A volume with the same name in another region presented
+a different host identity. Returning to the original DE volume restored the original
+pairing without changing the client pin. Check actual deployment state after any partial
+save error, including whether requested endpoints exist.
+
+### Release maintenance
+
+Migrate both SBOM steps in the [release workflow](../../.github/workflows/release.yml)
+from [the deprecated wrapper](https://github.com/actions/attest-sbom) to a commit-pinned
+`actions/attest`. Preserve the exact image subjects, digests and SBOM inputs. Check the
+workflow policy and verify both attestations on the next approved evaluation release.
 
 The sections below record earlier checkpoints and their original assignments.
 
