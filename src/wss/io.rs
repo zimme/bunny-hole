@@ -22,7 +22,6 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{Bytes, Error as WsError, Message};
 
 pub(super) type TlsIo = tokio_rustls::TlsStream<TcpStream>;
-pub(super) type Ws = WebSocketStream<Bounded<TlsIo>>;
 
 /// How the peer ended the WebSocket, as observed by the reader.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -201,8 +200,8 @@ fn write_error(error: WsError) -> io::Error {
 
 /// The adapter Yamux runs on. Yamux flushes after every frame, so each frame becomes one
 /// binary message of at most [`MAX_MESSAGE_BYTES`].
-pub(super) struct WsIo {
-    ws: Ws,
+pub(super) struct WsIo<S = Bounded<TlsIo>> {
+    ws: WebSocketStream<S>,
     ctl: Arc<Ctl>,
     rbuf: Bytes,
     wbuf: Vec<u8>,
@@ -289,11 +288,14 @@ impl<T: TokioWrite + Unpin> AsyncWrite for TokioToFutures<T> {
 
 type InnerClient = tokio_rustls::client::TlsStream<FuturesToTokio<WsIo>>;
 type InnerServer = tokio_rustls::server::TlsStream<FuturesToTokio<WsIo>>;
+pub(super) type UpgradedWsIo = WsIo<Bounded<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>>;
+type InnerUpgradedServer = tokio_rustls::server::TlsStream<FuturesToTokio<UpgradedWsIo>>;
 
 /// TLS 1.3 layered over the WebSocket byte stream. Yamux carries only this protected IO.
 pub(super) enum InnerTlsIo {
     Client(InnerClient),
     Server(InnerServer),
+    UpgradedServer(InnerUpgradedServer),
 }
 
 impl InnerTlsIo {
@@ -301,6 +303,7 @@ impl InnerTlsIo {
         match self {
             Self::Client(stream) => stream.get_ref().1.alpn_protocol(),
             Self::Server(stream) => stream.get_ref().1.alpn_protocol(),
+            Self::UpgradedServer(stream) => stream.get_ref().1.alpn_protocol(),
         }
     }
 
@@ -312,6 +315,11 @@ impl InnerTlsIo {
                 .export_keying_material(out, label, None)
                 .map(|_| ()),
             Self::Server(stream) => stream
+                .get_ref()
+                .1
+                .export_keying_material(out, label, None)
+                .map(|_| ()),
+            Self::UpgradedServer(stream) => stream
                 .get_ref()
                 .1
                 .export_keying_material(out, label, None)
@@ -329,6 +337,7 @@ impl TokioRead for InnerTlsIo {
         match &mut *self {
             Self::Client(stream) => Pin::new(stream).poll_read(cx, buf),
             Self::Server(stream) => Pin::new(stream).poll_read(cx, buf),
+            Self::UpgradedServer(stream) => Pin::new(stream).poll_read(cx, buf),
         }
     }
 }
@@ -342,6 +351,7 @@ impl TokioWrite for InnerTlsIo {
         match &mut *self {
             Self::Client(stream) => Pin::new(stream).poll_write(cx, buf),
             Self::Server(stream) => Pin::new(stream).poll_write(cx, buf),
+            Self::UpgradedServer(stream) => Pin::new(stream).poll_write(cx, buf),
         }
     }
 
@@ -349,6 +359,7 @@ impl TokioWrite for InnerTlsIo {
         match &mut *self {
             Self::Client(stream) => Pin::new(stream).poll_flush(cx),
             Self::Server(stream) => Pin::new(stream).poll_flush(cx),
+            Self::UpgradedServer(stream) => Pin::new(stream).poll_flush(cx),
         }
     }
 
@@ -356,12 +367,16 @@ impl TokioWrite for InnerTlsIo {
         match &mut *self {
             Self::Client(stream) => Pin::new(stream).poll_shutdown(cx),
             Self::Server(stream) => Pin::new(stream).poll_shutdown(cx),
+            Self::UpgradedServer(stream) => Pin::new(stream).poll_shutdown(cx),
         }
     }
 }
 
-impl WsIo {
-    pub(super) fn new(ws: Ws, ctl: Arc<Ctl>) -> Self {
+impl<S> WsIo<S>
+where
+    S: TokioRead + TokioWrite + Unpin,
+{
+    pub(super) fn new(ws: WebSocketStream<S>, ctl: Arc<Ctl>) -> Self {
         Self {
             ws,
             ctl,
@@ -400,7 +415,10 @@ impl WsIo {
     }
 }
 
-impl AsyncRead for WsIo {
+impl<S> AsyncRead for WsIo<S>
+where
+    S: TokioRead + TokioWrite + Unpin,
+{
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -461,7 +479,10 @@ impl AsyncRead for WsIo {
     }
 }
 
-impl WsIo {
+impl<S> WsIo<S>
+where
+    S: TokioRead + TokioWrite + Unpin,
+{
     /// Queue and flush the close frame requested by the driver. Nothing is sent after it.
     fn send_close(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if !self.close_sent {
@@ -495,7 +516,10 @@ impl WsIo {
     }
 }
 
-impl AsyncWrite for WsIo {
+impl<S> AsyncWrite for WsIo<S>
+where
+    S: TokioRead + TokioWrite + Unpin,
+{
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,

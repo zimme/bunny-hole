@@ -933,10 +933,23 @@ sed 's/if !pin.verify(\&message, signature) {/if false {/' src/identity/quic_dis
 require_failed_test identity::quic_discovery::tests::swapping_certificate_or_descriptor_is_rejected --lib
 cp src/identity/quic_discovery.rs "$work/src/identity/quic_discovery.rs"
 
+sed 's/self.application_listen.ip().is_loopback() || self.public_http/true/' src/config.rs > "$work/src/config.rs"
+require_failed_test public_http_requires_explicit_opt_in --test config
+cp src/config.rs "$work/src/config.rs"
+
+sed '/|| req.headers().contains_key(header::ORIGIN)/d' src/wss/host_adapter.rs > "$work/src/wss/host_adapter.rs"
+require_failed_test wss::host_adapter::tests::only_exact_non_browser_upgrades_are_accepted --lib
+cp src/wss/host_adapter.rs "$work/src/wss/host_adapter.rs"
+
+# Advertising the generic QUIC stream limit must break the WSS integration.
+sed 's/crate::wss::effective_stream_cap(limits).map_err(|_| HandshakeError::Protocol)/Ok(limits.max_streams_per_session())/' src/session/handshake.rs > "$work/src/session/handshake.rs"
+require_failed_test client::tests::paired_device_uses_signed_ephemeral_bundle_for_wss_sessions --lib
+cp src/session/handshake.rs "$work/src/session/handshake.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 164 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 164), ran $rejected" >&2
+[ "$rejected" -ge 167 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 167), ran $rejected" >&2
   exit 1
 }
 

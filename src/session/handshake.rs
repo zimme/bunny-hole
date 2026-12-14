@@ -24,6 +24,17 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, timeout_at};
 
+// A WSS data stream consumes a Yamux receive window. Sign only terms
+// that both the configured session limit and the receive budget can support.
+fn stream_cap(transport: Transport, limits: &Limits) -> Result<u32, HandshakeError> {
+    match transport {
+        Transport::Quic => Ok(limits.max_streams_per_session()),
+        Transport::Wss => {
+            crate::wss::effective_stream_cap(limits).map_err(|_| HandshakeError::Protocol)
+        }
+    }
+}
+
 /// Bound on the best-effort `Close` sent after a failed handshake.
 const CLOSE_GRACE: Duration = Duration::from_millis(250);
 
@@ -382,7 +393,7 @@ impl HostAuthenticator {
         }
 
         // Negotiated limits: the minimum of both sides.
-        let streams = max_streams.min(limits.max_streams_per_session());
+        let streams = max_streams.min(stream_cap(transport, limits)?);
         let datagram_bytes = if negotiated.udp_available() {
             max_datagram_bytes.min(limits.max_datagram_bytes())
         } else {
@@ -609,7 +620,7 @@ impl<K: DeviceSigner> ConnectorAuthenticator<K> {
         let binding = binder
             .channel_binding(session)
             .ok_or(HandshakeError::Internal)?;
-        let max_streams = limits.max_streams_per_session();
+        let max_streams = stream_cap(transport, limits)?;
         let max_datagram_bytes = if offer.datagrams() {
             limits.max_datagram_bytes()
         } else {
@@ -662,6 +673,9 @@ impl<K: DeviceSigner> ConnectorAuthenticator<K> {
         else {
             return Err(HandshakeError::Protocol);
         };
+        if streams > max_streams {
+            return Err(HandshakeError::Protocol);
+        }
         let negotiated = offer
             .bind_ack(&capabilities, limits, streams, datagram_bytes)
             .map_err(|_| HandshakeError::Protocol)?;

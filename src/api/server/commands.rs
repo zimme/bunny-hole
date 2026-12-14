@@ -14,8 +14,8 @@ use std::{
 };
 use tokio::time::timeout;
 
-pub(super) async fn serve(
-    session: Arc<crate::quic::QuicSession>,
+pub(super) async fn serve<S: ReliableSession + 'static>(
+    session: Arc<S>,
     site: Arc<Management>,
     handle: Arc<SessionHandle>,
 ) -> CloseReason {

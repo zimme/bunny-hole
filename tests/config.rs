@@ -235,3 +235,23 @@ fn unknown_prefixed_settings_are_rejected_but_foreign_names_are_ignored() {
     );
     assert_eq!(reject_unknown(["PATH", DOMAIN], &HostConfig::KEYS), Ok(()));
 }
+
+#[test]
+fn public_http_requires_explicit_opt_in() {
+    let mut env = host_env();
+    assert!(host(&env).unwrap().application_enabled());
+    for listener in ["0.0.0.0:8081", "[::]:8081", "10.0.0.1:8081"] {
+        env.insert(APPLICATION_LISTEN, listener);
+        env.remove(PUBLIC_HTTP);
+        assert!(!host(&env).unwrap().application_enabled());
+        env.insert(PUBLIC_HTTP, "false");
+        assert!(!host(&env).unwrap().application_enabled());
+        env.insert(PUBLIC_HTTP, "true");
+        assert!(host(&env).unwrap().application_enabled());
+        env.insert(PUBLIC_HTTP, "1");
+        assert_eq!(
+            host(&env),
+            Err(ConfigError::Invalid(PUBLIC_HTTP, Invalid::NotBoolean))
+        );
+    }
+}

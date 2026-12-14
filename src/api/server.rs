@@ -31,9 +31,14 @@ mod devices;
 mod enrollment;
 mod listener;
 mod owner;
+use crate::wss::Upgrade;
 struct Management {
+    wss: Option<(
+        crate::wss::UpgradeAcceptor,
+        tokio::sync::mpsc::Sender<Upgrade>,
+    )>,
     application: application::Registry,
-    loopback_application: bool,
+    application_enabled: bool,
     tcp_loopback: bool,
     route_jobs: Arc<tokio::sync::Semaphore>,
     owner: Arc<crate::owner::OwnerAuthority>,
@@ -90,7 +95,7 @@ impl<T: Send + 'static> Database<T> {
 
 async fn handle(
     peer: std::net::IpAddr,
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     management: Option<&Management>,
 ) -> Response<Full<Bytes>> {
     let reply = |status, mime, body| {
@@ -115,6 +120,19 @@ async fn handle(
         || req.uri().authority().is_some()
     {
         return missing();
+    }
+    if req.uri().path() == crate::wss::PATH {
+        let Some((acceptor, sender)) = &site.wss else {
+            return missing();
+        };
+        let Ok(slot) = sender.try_reserve() else {
+            return reply(StatusCode::SERVICE_UNAVAILABLE, "text/plain", Bytes::new());
+        };
+        let Ok((response, pending)) = acceptor.upgrade(&mut req) else {
+            return missing();
+        };
+        slot.send(pending);
+        return response;
     }
     let _permit = if req.method() == Method::POST {
         let Ok(permit) = site.readers.try_acquire() else {
@@ -269,7 +287,8 @@ async fn serve(
                 .max_buf_size(16384);
             let _ = timeout(
                 Duration::from_secs(if is_management { 5 } else { 60 }),
-                http.serve_connection(TokioIo::new(socket), service),
+                http.serve_connection(TokioIo::new(socket), service)
+                    .with_upgrades(),
             )
             .await;
         });
@@ -296,20 +315,25 @@ async fn serve(
 pub async fn run(config: HostConfig) -> io::Result<()> {
     let mut signals = crate::shutdown::Signals::new()?;
     let host = config.management_host();
+    let application_enabled = config.application_enabled();
     let domain = config.domain.clone();
     let management = TcpListener::bind(config.management_listen).await?;
     let application = TcpListener::bind(config.application_listen).await?;
     let mut quic_certificate = None;
+    let (sender, upgrades) = tokio::sync::mpsc::channel(16);
+    let mut wss = None;
     let quic = if let Some(settings) = &config.quic {
-        let (tls, certificate) = load_quic_tls(settings)?;
-        quic_certificate = certificate;
         let limits = crate::transport::Limits::default();
+        let budget = crate::quic::StreamBudget::host(&limits);
+        let materials = load_quic_tls(settings, &host, budget.clone())?;
+        quic_certificate = materials.certificate;
+        wss = materials.upgrade.map(|acceptor| (acceptor, sender));
         Some(Arc::new(
             crate::quic::QuicListener::bind_addr(
                 settings.listen,
-                &tls,
+                &materials.tls,
                 limits,
-                crate::quic::StreamBudget::host(&limits),
+                budget,
                 crate::quic::QuicOptions::default(),
             )
             .map_err(|_| io::Error::other("QUIC listener unavailable"))?,
@@ -415,8 +439,9 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         .await
         .map_err(|_| io::Error::other("disconnect recovery failed"))?;
     let site = Arc::new(Management {
+        wss,
         application: Default::default(),
-        loopback_application: application.local_addr()?.ip().is_loopback(),
+        application_enabled,
         tcp_loopback: config.quic.as_ref().is_some_and(|c| c.tcp_loopback),
         route_jobs: Arc::new(tokio::sync::Semaphore::new(32)),
         zone: domain,
@@ -442,12 +467,14 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         false,
         Box::new(OsEntropy),
     ));
+    let wss_auth = host_authenticator.clone();
     let (closing, drain) = tokio::sync::watch::channel(false);
     let management = serve(management, site.clone(), true, drain.clone());
     let application = serve(application, site.clone(), false, drain);
     tokio::pin!(management, application);
     let result = tokio::select! {
         result=&mut management=>result,
+        result=serve_upgrades(upgrades,wss_auth,site.clone()), if site.wss.is_some()=>result,
         result=&mut application=>result,
         _=signals.wait()=>{
            closing.send_replace(true);
@@ -469,6 +496,9 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
             }
         } => result,
     };
+    if let Some((acceptor, _)) = &site.wss {
+        acceptor.close(crate::transport::CloseReason::Normal).await;
+    }
     let quic_result = if let Some(listener) = quic {
         listener
             .close(crate::transport::CloseReason::Normal)
@@ -481,7 +511,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         .shutdown(crate::transport::CloseReason::Normal)
         .await;
     if blocked != 0 {
-        return Err(io::Error::other("QUIC sessions did not drain"));
+        return Err(io::Error::other("connector sessions did not drain"));
     }
     result.and(quic_result)
 }
@@ -489,9 +519,18 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
 const MAX_QUIC_CERTIFICATE_BYTES: usize = 64 * 1024;
 const MAX_QUIC_KEY_BYTES: usize = 16 * 1024;
 
+struct TransportTls {
+    tls: crate::quic::ServerTls,
+    certificate: Option<Vec<u8>>,
+    upgrade: Option<crate::wss::UpgradeAcceptor>,
+}
+
 fn load_quic_tls(
     settings: &crate::config::QuicHostConfig,
-) -> io::Result<(crate::quic::ServerTls, Option<Vec<u8>>)> {
+    host: &str,
+    budget: Arc<crate::quic::StreamBudget>,
+) -> io::Result<TransportTls> {
+    let mut upgrade = None;
     let (certificate_bytes, key, discovery_certificate) = match &settings.credentials {
         QuicCredentials::Files {
             certificate_der,
@@ -506,9 +545,12 @@ fn load_quic_tls(
                 .authority
                 .parse()
                 .map_err(|_| io::Error::other("invalid QUIC authority"))?;
-            let certified =
-                rcgen::generate_simple_self_signed(vec![authority.host().to_owned()])
-                    .map_err(|_| io::Error::other("ephemeral QUIC certificate unavailable"))?;
+            let certified = rcgen::generate_simple_self_signed(if authority.host() == host {
+                vec![host.to_owned()]
+            } else {
+                vec![authority.host().to_owned(), host.to_owned()]
+            })
+            .map_err(|_| io::Error::other("ephemeral QUIC certificate unavailable"))?;
             let certificate = certified.cert.der().to_vec();
             let key = certified.signing_key.serialize_der();
             if certificate.len() > MAX_QUIC_CERTIFICATE_BYTES || key.len() > MAX_QUIC_KEY_BYTES {
@@ -516,13 +558,26 @@ fn load_quic_tls(
                     "ephemeral QUIC TLS material exceeds limit",
                 ));
             }
+            let limits = crate::transport::Limits::default();
+            let acceptor = crate::wss::ManagementAuthority::parse(host)
+                .and_then(|authority| {
+                    let inner =
+                        crate::wss::ServerTls::from_der(vec![certificate.clone()], key.clone())?;
+                    crate::wss::UpgradeAcceptor::new(authority, &inner, limits, budget)
+                })
+                .map_err(|_| io::Error::other("WSS transport unavailable"))?;
+            upgrade = Some(acceptor);
             (certificate.clone(), key, Some(certificate))
         }
     };
     let chain = vec![certificate_bytes];
     let tls = crate::quic::ServerTls::from_der(chain, key)
         .map_err(|_| io::Error::other("invalid QUIC TLS material"))?;
-    Ok((tls, discovery_certificate))
+    Ok(TransportTls {
+        tls,
+        certificate: discovery_certificate,
+        upgrade,
+    })
 }
 
 fn read_configured_der(
@@ -554,6 +609,34 @@ fn read_configured_der(
     Ok(bytes)
 }
 
+async fn serve_upgrades(
+    mut upgrades: tokio::sync::mpsc::Receiver<Upgrade>,
+    auth: Arc<crate::session::HostAuthenticator>,
+    site: Arc<Management>,
+) -> io::Result<()> {
+    let mut workers = JoinSet::new();
+    loop {
+        tokio::select! {
+            pending = upgrades.recv(), if workers.len() < 128 => {
+                let Some(pending) = pending else { return Ok(()) };
+                let auth = auth.clone();
+                let site = site.clone();
+                workers.spawn(async move {
+                    let Ok(connection) = pending.await else { return };
+                    if let Ok((session,control,handle))=crate::session::accept_wss(&auth,connection).await {
+                        serve_authenticated(session,control,handle,site).await;
+                    }
+                });
+            }
+            joined = workers.join_next(), if !workers.is_empty() => {
+                if joined.is_some_and(|result|result.is_err()) {
+                    return Err(io::Error::other("WSS worker failed"));
+                }
+            }
+        }
+    }
+}
+
 async fn serve_quic(
     listener: Arc<crate::quic::QuicListener>,
     auth: Arc<crate::session::HostAuthenticator>,
@@ -568,7 +651,7 @@ async fn serve_quic(
                     let site=site.clone();
                     sessions.spawn(async move {
                         if let Ok((session, control, handle)) = crate::session::accept_quic(&auth, pending).await {
-                            serve_authenticated_quic(session, control, handle,site).await;
+                            serve_authenticated(session, control, handle,site).await;
                         }
                     });
                 }
@@ -585,9 +668,9 @@ async fn serve_quic(
 }
 
 /// Run authenticated heartbeats and route dispatch for one session generation.
-async fn serve_authenticated_quic(
-    session: crate::quic::QuicSession,
-    mut control: crate::quic::QuicStream,
+async fn serve_authenticated<S: ReliableSession + 'static>(
+    session: S,
+    mut control: S::Stream,
     handle: crate::session::SessionHandle,
     site: Arc<Management>,
 ) {

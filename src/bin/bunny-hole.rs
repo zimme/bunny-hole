@@ -7,6 +7,7 @@ const HELP: &str = "Bunny Hole — Rust development build
 Usage
   bunny-hole login <domain-or-https-url>
   bunny-hole connector
+  bunny-hole connector --wss
   bunny-hole connector --trust-cert <absolute-public-der-path>
   bunny-hole owner-init
   bunny-hole owner-passkey
@@ -38,7 +39,7 @@ async fn main() -> ExitCode {
     match args.as_slice() {
         ["--version"] => println!("bunny-hole {}", env!("CARGO_PKG_VERSION")),
         ["--help" | "-h"] => println!("{HELP}"),
-        ["connector"] | ["connector", "--trust-cert", _] => {
+        ["connector"] | ["connector", "--wss"] | ["connector", "--trust-cert", _] => {
             let Ok(config) =
                 bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
             else {
@@ -46,10 +47,15 @@ async fn main() -> ExitCode {
                 return ExitCode::from(78);
             };
             let ready = || println!("Connector authenticated. No routes are published.");
-            let result = if let ["connector", "--trust-cert", path] = args.as_slice() {
-                bunny_hole::client::connector::run(&config, std::path::Path::new(path), ready).await
-            } else {
-                bunny_hole::client::connector::run_discovered(&config, ready).await
+            let result = match args.as_slice() {
+                ["connector", "--trust-cert", path] => {
+                    bunny_hole::client::connector::run(&config, std::path::Path::new(path), ready)
+                        .await
+                }
+                ["connector", "--wss"] => {
+                    bunny_hole::client::connector::run_discovered_wss(&config, ready).await
+                }
+                _ => bunny_hole::client::connector::run_discovered(&config, ready).await,
             };
             if let Err(error) = result {
                 eprintln!("bunny-hole: {error}");

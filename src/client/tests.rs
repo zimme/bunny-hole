@@ -5,15 +5,20 @@ use tokio_rustls::TlsAcceptor;
 
 #[tokio::test]
 async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
-    exercise_connector(false).await;
+    exercise_connector(false, crate::identity::descriptor::Transport::Quic).await;
 }
 
 #[tokio::test]
 async fn paired_device_discovers_temporary_quic_certificate_after_restart() {
-    exercise_connector(true).await;
+    exercise_connector(true, crate::identity::descriptor::Transport::Quic).await;
 }
 
-async fn exercise_connector(discover: bool) {
+#[tokio::test]
+async fn paired_device_uses_signed_ephemeral_bundle_for_wss_sessions() {
+    exercise_connector(true, crate::identity::descriptor::Transport::Wss).await;
+}
+
+async fn exercise_connector(discover: bool, transport: crate::identity::descriptor::Transport) {
     let mut random = [0; 12];
     getrandom::fill(&mut random).unwrap();
     let dir = std::env::temp_dir().join(hex(&random));
@@ -59,11 +64,15 @@ async fn exercise_connector(discover: bool) {
         .unwrap()
         .write_all(&cert.signing_key.serialize_der())
         .unwrap();
-    let app = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let app_bind = if transport == crate::identity::descriptor::Transport::Wss {
+        "0.0.0.0:0"
+    } else {
+        "127.0.0.1:0"
+    };
+    let app_listener = TcpListener::bind(app_bind).await.unwrap();
+    let app_listen = app_listener.local_addr().unwrap();
+    let app = std::net::SocketAddr::from(([127, 0, 0, 1], app_listen.port()));
+    drop(app_listener);
     let config = HostConfig {
         domain: "example.test".into(),
         quic: Some(crate::config::QuicHostConfig {
@@ -77,7 +86,8 @@ async fn exercise_connector(discover: bool) {
         }),
         state_dir: dir.join("host"),
         management_listen: target,
-        application_listen: app,
+        application_listen: app_listen,
+        public_http: transport == crate::identity::descriptor::Transport::Wss,
         owner_public_key: PublicKey::from_slice(
             ed25519_dalek::SigningKey::from_bytes(&[13; 32])
                 .verifying_key()
@@ -289,15 +299,27 @@ async fn exercise_connector(discover: bool) {
         } else {
             connector::TrustSource::File(&public)
         };
-        connector::run_at(&client_state, source, Some(direct), move || {
-            ready.send(()).unwrap()
-        })
+        let override_address = if transport == crate::identity::descriptor::Transport::Wss {
+            address
+        } else {
+            Some(direct)
+        };
+        connector::run_at_transport(
+            &client_state,
+            source,
+            override_address,
+            transport,
+            move || ready.send(()).unwrap(),
+        )
         .await
     });
-    timeout(Duration::from_secs(8), wait)
+    if timeout(Duration::from_secs(8), wait)
         .await
         .unwrap()
-        .unwrap();
+        .is_err()
+    {
+        panic!("connector exited before readiness: {:?}", connector.await);
+    }
     assert!(ipc::bind(&local).is_err());
     let ask = |port: &str| crate::cli::parse(&["tcp", "22", "--public-port", port]).unwrap();
     let (a, b) = tokio::join!(submit(&local, ask("3100")), submit(&local, ask("3101")));
@@ -412,7 +434,7 @@ async fn exercise_connector(discover: bool) {
         assert!(head.starts_with("GET /events HTTP/1.1"));
         assert!(!head.contains("forged"));
         service
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: ping\n\n")
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: public, max-age=3600\r\n\r\ndata: ping\n\n")
             .await
             .unwrap();
         let mut data = Vec::new();
@@ -420,6 +442,9 @@ async fn exercise_connector(discover: bool) {
             data.push(viewer.read_u8().await.unwrap());
             assert!(data.len() < 8192);
         }
+        let response = String::from_utf8_lossy(&data).to_ascii_lowercase();
+        assert!(response.contains("cache-control: no-store"));
+        assert!(!response.contains("max-age=3600"));
         let request = web.split_whitespace().next().unwrap();
         assert!(
             submit(&local, crate::cli::parse(&["stop", request]).unwrap())

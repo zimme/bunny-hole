@@ -6,7 +6,7 @@ use super::conn::{
     registry_closed,
 };
 use super::io::{Bounded, Ctl, FuturesToTokio, InnerTlsIo, TlsIo, WsIo};
-use super::tls::{ALPN_HTTP1, ALPN_INNER, client_config_for_certificate};
+use super::tls::{ALPN_HTTP1, ALPN_INNER, client_config_for_certificate, client_config_for_roots};
 use super::{
     MAX_HANDSHAKE_BYTES, MAX_MESSAGE_BYTES, ManagementAuthority, PATH, Plan, SUBPROTOCOL,
     ServerTls, TrustRoot, WssError, WssOptions,
@@ -32,7 +32,7 @@ use tokio_tungstenite::{accept_hdr_async_with_config, client_async_with_config};
 const ACCEPT_BACKLOG: usize = 32;
 
 /// Message and buffer sizes are enforced by the WebSocket library, not by this crate.
-fn ws_config() -> WebSocketConfig {
+pub(super) fn ws_config() -> WebSocketConfig {
     WebSocketConfig::default()
         .read_buffer_size(MAX_MESSAGE_BYTES)
         .write_buffer_size(MAX_MESSAGE_BYTES)
@@ -43,7 +43,7 @@ fn ws_config() -> WebSocketConfig {
 }
 
 /// Both ends derive the same 32 bytes from the TLS 1.3 exporter of this connection.
-fn export(tls: &InnerTlsIo) -> Result<[u8; 32], WssError> {
+pub(super) fn export(tls: &InnerTlsIo) -> Result<[u8; 32], WssError> {
     let mut out = [0u8; 32];
     let result = tls.export(&mut out, EXPORTER_LABEL);
     result.map_err(|_| WssError::Handshake)?;
@@ -319,6 +319,26 @@ pub struct WssConnector {
 }
 
 impl WssConnector {
+    /// Configure outer TLS trust from a root store, independently from the pinned host
+    /// identity used for the inner TLS session.
+    pub fn new_with_outer_roots(
+        outer: rustls::RootCertStore,
+        inner_trust: &crate::quic::TrustRoot,
+        limits: Limits,
+        budget: Arc<StreamBudget>,
+    ) -> Result<Self, WssError> {
+        Ok(Self {
+            tls: TlsConnector::from(client_config_for_roots(outer, ALPN_HTTP1)?),
+            inner_tls: TlsConnector::from(client_config_for_certificate(
+                inner_trust.certificate(),
+                ALPN_INNER,
+            )?),
+            plan: Plan::new(&limits)?,
+            limits,
+            budget,
+        })
+    }
+
     /// Configure outer TLS trust independently from the host identity used by QUIC.
     pub fn new_with_inner_trust_root(
         outer_trust: &TrustRoot,

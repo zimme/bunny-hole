@@ -500,9 +500,17 @@ owner approval, `bunny-hole status` should report an active enrollment.
   No new pairing is required after the host restarts with the same identity. A stale
   response can prevent a connection. Disable caching for this path.
 
-Both commands run in the foreground and replace any existing session for this
+- To use WebSocket transport with temporary certificates, run
+  `bunny-hole connector --wss`. The client uses the same signed discovery response, then
+  connects to the management origin on HTTPS port 443. Enable WebSocket upgrades on the
+  management CDN and preserve the original Host header. A second TLS connection inside
+  the WebSocket authenticates the host behind the CDN. No public UDP mapping or Anycast
+  address is required for this mode. The host still needs the QUIC settings above for
+  certificate generation. Its UDP listener can bind to loopback.
+
+All three commands run in the foreground and replace any existing session for this
 enrollment. The connector exits on peer loss. Automatic reconnection and publication are
-pending. The direct UDP port must be reachable separately from the HTTPS CDN.
+pending. Direct QUIC requires a reachable UDP port separate from the HTTPS CDN.
 
 ### Review a route request
 
@@ -559,6 +567,17 @@ Wait for the serving response. From the host network namespace, send
 application listener port and path. Stop it with `bunny-hole stop <request-id>`. This
 check lasts at most 60 seconds. It does not configure DNS, TLS or public ingress.
 Approval after a pending decision does not start forwarding automatically.
+
+### HTTP through a separate application CDN
+
+For a non-loopback application listener, explicitly enable
+`BUNNY_HOLE_PUBLIC_HTTP=true`. Leave this unset until the application endpoint is
+isolated from management. Use a separate CDN endpoint on the application port with
+caching and retries disabled, preserve the viewer Host header, and provision TLS and DNS
+for the exact granted hostname. Never point application hostnames at the management
+listener. The same grant, route lifetime, and local destination checks apply to both
+transports. A WebSocket carrying the connector session does not enable viewer WebSocket
+upgrades.
 
 ### Local TCP check
 

@@ -1,15 +1,17 @@
-//! Loopback application routing. The session task owns each lease.
+//! Exact-host application routing. The session task owns each lease.
 use super::listener::Runtime;
 use crate::{
     http_bridge::{self, HttpLimits, HttpRoute, OriginScheme},
     policy::{Authorization, Destination, PublicBinding, RequestId},
     quic::{CancelToken, cancel_pair},
-    stream::ReliableSession,
+    stream::{ReliableSession, ReliableStream, StreamError},
 };
 use std::{
     collections::HashMap,
+    future::Future,
     io,
     num::NonZeroU16,
+    pin::Pin,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -17,20 +19,42 @@ use tokio::{io::AsyncWriteExt, task::JoinSet};
 
 #[derive(Default)]
 pub(super) struct Registry(Mutex<HashMap<String, Weak<Lease>>>);
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+trait HttpSessionRuntime: Send + Sync {
+    fn current<'a>(&'a self, auth: &'a Authorization) -> BoxFuture<'a, bool>;
+    fn open<'a>(&'a self) -> BoxFuture<'a, Result<Box<dyn ReliableStream>, StreamError>>;
+}
+
+impl<S: ReliableSession + 'static> HttpSessionRuntime for Runtime<S> {
+    fn current<'a>(&'a self, auth: &'a Authorization) -> BoxFuture<'a, bool> {
+        Box::pin(Runtime::current(self, auth))
+    }
+
+    fn open<'a>(&'a self) -> BoxFuture<'a, Result<Box<dyn ReliableStream>, StreamError>> {
+        Box::pin(async move {
+            self.session
+                .open()
+                .await
+                .map(|stream| Box::new(stream) as Box<dyn ReliableStream>)
+        })
+    }
+}
+
 struct Lease {
-    runtime: Runtime,
+    runtime: Arc<dyn HttpSessionRuntime>,
     auth: Authorization,
     cancel: CancelToken,
 }
-struct Registration(Arc<Lease>, String);
+struct Registration(Arc<Lease>, Arc<super::Management>, String);
 impl Drop for Registration {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.0.runtime.site.application.0.lock() {
-            map.remove(&self.1);
+        if let Ok(mut map) = self.1.application.0.lock() {
+            map.remove(&self.2);
         }
     }
 }
-impl Runtime {
+impl<S: ReliableSession + 'static> Runtime<S> {
     pub(super) async fn attach_http(
         &self,
         id: RequestId,
@@ -38,10 +62,10 @@ impl Runtime {
         local: NonZeroU16,
         routes: &mut JoinSet<()>,
     ) -> Option<()> {
-        if !self.site.loopback_application || routes.len() >= 16 {
+        if !self.site.application_enabled || routes.len() >= 16 {
             return None;
         }
-        let runtime = self.clone();
+        let runtime = Arc::new(self.clone());
         let (trigger, cancel) = cancel_pair();
         let registration = self
             .check(move |store, h, now| {
@@ -61,7 +85,7 @@ impl Runtime {
                 // hold the application registry lock during a SQLite operation.
                 let site = runtime.site.clone();
                 let lease = Arc::new(Lease {
-                    runtime,
+                    runtime: runtime.clone(),
                     auth,
                     cancel,
                 });
@@ -72,7 +96,7 @@ impl Runtime {
                     }
                     map.insert(hostname.clone(), Arc::downgrade(&lease));
                 }
-                let registration = Registration(lease, hostname);
+                let registration = Registration(lease, site, hostname);
                 let auth = &registration.0.auth;
                 store.reserve_route(auth, h, now).ok()?;
                 store.activate_route(auth, h, true, true, now).ok()?;
@@ -107,7 +131,7 @@ impl Registry {
             return http_bridge::empty_response(http::StatusCode::NOT_FOUND);
         };
         let mut cancel = lease.cancel.clone();
-        http_bridge::forward_request(
+        let mut response = http_bridge::forward_request(
             req,
             route,
             move |_| {
@@ -118,7 +142,6 @@ impl Registry {
                         return Err(io::ErrorKind::PermissionDenied.into());
                     }
                     let mut stream = runtime
-                        .session
                         .open()
                         .await
                         .map_err(|_| io::ErrorKind::ConnectionAborted)?;
@@ -136,6 +159,11 @@ impl Registry {
             HttpLimits::default(),
             &mut cancel,
         )
-        .await
+        .await;
+        response.headers_mut().insert(
+            http::header::CACHE_CONTROL,
+            http::HeaderValue::from_static("no-store"),
+        );
+        response
     }
 }

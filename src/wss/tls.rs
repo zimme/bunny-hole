@@ -47,6 +47,21 @@ pub(super) fn client_config_for_certificate(
         .map_err(WssError::Config)
 }
 
+pub(super) fn client_config_for_roots(
+    roots: rustls::RootCertStore,
+    alpn: &[u8],
+) -> Result<Arc<rustls::ClientConfig>, WssError> {
+    let mut config = rustls::ClientConfig::builder_with_provider(crate::tls_config::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| WssError::Config("TLS 1.3 unavailable"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![alpn.to_vec()];
+    config.resumption = rustls::client::Resumption::disabled();
+    config.enable_early_data = false;
+    Ok(Arc::new(config))
+}
+
 impl fmt::Debug for TrustRoot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("TrustRoot(..)")

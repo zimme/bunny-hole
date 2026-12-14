@@ -2,7 +2,6 @@
 use super::Management;
 use crate::{
     policy::{Authorization, Destination, PublicBinding, RequestId},
-    quic::QuicSession,
     session::SessionHandle,
     store::Store,
     stream::ReliableSession,
@@ -19,14 +18,23 @@ use tokio::{
     time::timeout,
 };
 
-#[derive(Clone)]
-pub(super) struct Runtime {
+pub(super) struct Runtime<S: ReliableSession> {
     pub site: Arc<Management>,
     pub handle: Arc<SessionHandle>,
-    pub session: Arc<QuicSession>,
+    pub session: Arc<S>,
 }
 
-impl Runtime {
+impl<S: ReliableSession> Clone for Runtime<S> {
+    fn clone(&self) -> Self {
+        Self {
+            site: self.site.clone(),
+            handle: self.handle.clone(),
+            session: self.session.clone(),
+        }
+    }
+}
+
+impl<S: ReliableSession + 'static> Runtime<S> {
     pub(super) async fn check<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Store, &SessionHandle, u64) -> Option<T> + Send + 'static,

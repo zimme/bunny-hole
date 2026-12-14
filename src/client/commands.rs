@@ -452,9 +452,7 @@ pub async fn submit(
         Reply::ServingV1 { request, hostname }
             if RequestId::parse(&request).is_some() && Hostname::parse(&hostname).is_ok() =>
         {
-            Ok(format!(
-                "{request} serving {hostname} on host loopback for up to 60 seconds"
-            ))
+            Ok(format!("{request} serving {hostname} for up to 60 seconds"))
         }
         Reply::ListeningV1 { request, public } if RequestId::parse(&request).is_some() => Ok(
             format!("{request} listening on host loopback 127.0.0.1:{public} for up to 60 seconds"),

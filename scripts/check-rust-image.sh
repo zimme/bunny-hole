@@ -28,6 +28,15 @@ test "$(probe --fail --output /dev/null --write-out '%{content_type}' "http://$m
 test "$(probe --output /dev/null --write-out '%{http_code}' "http://$application$path")" = 404
 test "$(probe --fail --output /dev/null --write-out '%{content_type}' "http://$management$path/quic")" = application/vnd.bunny-hole.quic
 test "$(probe --output /dev/null --write-out '%{http_code}' "http://$application$path/quic")" = 404
+# The connector endpoint must reject browser origins and application ingress.
+upgrade_status() {
+  probe --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Protocol: bunny-hole.v1' \
+    -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+    --output /dev/null --write-out '%{http_code}' "$@"
+}
+test "$(upgrade_status -H 'Origin: https://example.test' "http://$management/bunny-hole/v1/connect")" = 404
+test "$(upgrade_status "http://$application/bunny-hole/v1/connect")" = 404
 container=$(compose_rust ps -q rust-host)
 image_id=$(docker inspect --format '{{.Image}}' "$container")
 test "$(docker image inspect --format '{{.Config.User}}' "$image_id")" = 65532:65532

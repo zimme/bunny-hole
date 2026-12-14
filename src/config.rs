@@ -21,6 +21,7 @@ pub const CONTROL_SOCKET: &str = "BUNNY_HOLE_CONTROL_SOCKET";
 /// in a human-operated client (A03).
 pub const OWNER_PUBLIC_KEY: &str = "BUNNY_HOLE_OWNER_PUBLIC_KEY";
 pub const TCP_LOOPBACK: &str = "BUNNY_HOLE_TCP_LOOPBACK";
+pub const PUBLIC_HTTP: &str = "BUNNY_HOLE_PUBLIC_HTTP";
 pub const QUIC_LISTEN: &str = "BUNNY_HOLE_QUIC_LISTEN";
 pub const QUIC_CERT_DER: &str = "BUNNY_HOLE_QUIC_CERT_DER";
 pub const QUIC_KEY_DER: &str = "BUNNY_HOLE_QUIC_KEY_DER";
@@ -70,6 +71,8 @@ pub struct HostConfig {
     pub management_listen: SocketAddr,
     /// Separate listener for exact application hostnames.
     pub application_listen: SocketAddr,
+    /// Explicit operator opt-in for approved routes on a non-loopback HTTP listener.
+    pub public_http: bool,
     /// Offline owner key that authorizes recovery and owner commands.
     pub owner_public_key: PublicKey,
     /// Direct QUIC endpoint. Disabled unless a complete credential mode is supplied.
@@ -101,7 +104,7 @@ impl HostConfig {
         APPLICATION_LISTEN,
         OWNER_PUBLIC_KEY,
     ];
-    pub const KEYS: [&'static str; 11] = [
+    pub const KEYS: [&'static str; 12] = [
         DOMAIN,
         STATE_DIR,
         MANAGEMENT_LISTEN,
@@ -113,7 +116,12 @@ impl HostConfig {
         QUIC_AUTHORITY,
         TCP_LOOPBACK,
         QUIC_EPHEMERAL,
+        PUBLIC_HTTP,
     ];
+
+    pub fn application_enabled(&self) -> bool {
+        self.application_listen.ip().is_loopback() || self.public_http
+    }
 
     pub fn management_host(&self) -> String {
         format!("bunny-hole.{}", self.domain)
@@ -134,6 +142,11 @@ impl HostConfig {
             ));
         }
         let owner_public_key = public_key(OWNER_PUBLIC_KEY, &required(&get, OWNER_PUBLIC_KEY)?)?;
+        let public_http = match optional(&get, PUBLIC_HTTP)?.as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            _ => return Err(ConfigError::Invalid(PUBLIC_HTTP, Invalid::NotBoolean)),
+        };
         let tcp_loopback = match optional(&get, TCP_LOOPBACK)?.as_deref() {
             None | Some("false") => false,
             Some("true") => true,
@@ -197,6 +210,7 @@ impl HostConfig {
             state_dir,
             management_listen,
             application_listen,
+            public_http,
             owner_public_key,
             quic,
         })

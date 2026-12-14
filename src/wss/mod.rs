@@ -85,13 +85,14 @@
 //!
 //! # Not covered here
 //!
-//! No public bind configuration (the only listener is
-//! [`WssListener::bind_loopback`]), datagrams, compression, resumption, or unidirectional
+//! The standalone listener binds only to loopback. The management adapter accepts
+//! upgrades behind CDN TLS termination. No datagrams, compression, resumption, or unidirectional
 //! streams. No `Debug` or error output includes certificates, keys, peer addresses, host
 //! names or the channel binding.
 
 mod conn;
 mod endpoint;
+mod host_adapter;
 mod io;
 mod select;
 mod stream;
@@ -99,6 +100,7 @@ mod tls;
 
 pub use conn::{PendingConnection, WssSession};
 pub use endpoint::{WssConnector, WssListener};
+pub(crate) use host_adapter::{Upgrade, UpgradeAcceptor};
 pub use select::{
     FailureClass, Identity, Selection, classify_quic, classify_stream, classify_wss,
     select_after_quic, select_after_quic_handshake,
