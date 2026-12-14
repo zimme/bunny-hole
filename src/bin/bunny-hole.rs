@@ -6,6 +6,7 @@ const HELP: &str = "Bunny Hole — Rust development build
 
 Usage
   bunny-hole login <domain-or-https-url>
+  bunny-hole connector --trust-cert <absolute-public-der-path>
   bunny-hole owner-init
   bunny-hole owner-passkey
   bunny-hole http <local-port> [--name <label>] [--persistent]
@@ -18,6 +19,7 @@ The local port selects the service on this device. A public port must be
 granted by the host. Omit --public-port to request an available granted port.
 
 Login requires BUNNY_HOLE_STATE_DIR and interactive host fingerprint confirmation.
+Status reports device enrollment only. It does not indicate live tunnels.
 Publishing and session management are unavailable in this build.";
 
 #[tokio::main(flavor = "current_thread")]
@@ -34,6 +36,24 @@ async fn main() -> ExitCode {
     match args.as_slice() {
         ["--version"] => println!("bunny-hole {}", env!("CARGO_PKG_VERSION")),
         ["--help" | "-h"] => println!("{HELP}"),
+        ["connector", "--trust-cert", path] => {
+            let Ok(config) =
+                bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
+            else {
+                eprintln!("bunny-hole: connector requires a private absolute BUNNY_HOLE_STATE_DIR");
+                return ExitCode::from(78);
+            };
+            if let Err(error) = bunny_hole::client::connector::run(
+                &config.state_dir,
+                std::path::Path::new(path),
+                || println!("Connector authenticated. No routes are published."),
+            )
+            .await
+            {
+                eprintln!("bunny-hole: {error}");
+                return ExitCode::from(69);
+            }
+        }
         [action @ ("owner-init" | "owner-passkey")] => {
             use bunny_hole::client::bootstrap;
             use std::io::{BufRead, IsTerminal, Read};
@@ -96,11 +116,28 @@ async fn main() -> ExitCode {
                     }
                 }
             }
+            Ok(Intent::Status) => {
+                let Ok(config) =
+                    bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
+                else {
+                    eprintln!(
+                        "bunny-hole: enrollment status unavailable without BUNNY_HOLE_STATE_DIR"
+                    );
+                    return ExitCode::from(69);
+                };
+                match bunny_hole::client::status(&config.state_dir).await {
+                    Ok((id, state)) => println!("Enrollment {id} is {state}"),
+                    Err(error) => {
+                        eprintln!("bunny-hole: {error}");
+                        return ExitCode::from(69);
+                    }
+                }
+            }
             Ok(intent) => {
                 let operation = match intent {
-                    Intent::Login { .. } => unreachable!(),
+                    Intent::Login { .. } | Intent::Status => unreachable!(),
                     Intent::Publish { .. } => "publishing",
-                    Intent::Status | Intent::Stop { .. } => "session management",
+                    Intent::Stop { .. } => "session management",
                 };
                 eprintln!("bunny-hole: {operation} is unavailable in this development build");
                 return ExitCode::from(69);

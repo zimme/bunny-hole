@@ -3014,6 +3014,7 @@ mod dashboard {
         drop(listener);
         let server = tokio::spawn(bunny_hole::api::server::run(
             bunny_hole::config::HostConfig {
+                quic: None,
                 domain: "example.com".into(),
                 state_dir: temp.path().join("server"),
                 management_listen: addr,
@@ -3131,6 +3132,7 @@ mod dashboard {
         drop(listener);
         let server = tokio::spawn(bunny_hole::api::server::run(
             bunny_hole::config::HostConfig {
+                quic: None,
                 domain: "example.com".into(),
                 state_dir: host.state_dir.clone(),
                 management_listen: addr,

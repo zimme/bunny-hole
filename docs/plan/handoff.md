@@ -19,12 +19,14 @@ for first registration, sign-in, device review, approval, grant creation, revoca
 logout. Grant creation defaults to temporary loopback routes and confirmation per
 request. A grant alone exposes no service. The host drains durable disconnect work at
 startup, after device revocation and every two seconds to recover abandoned requests.
-The API lists active grants and supports individual grant revocation. Next, bind the
-authenticated session transport. Tie lease changes and revocation to dispatch and
-cancellation before exposing a public listener. Then exercise the packaged host and
-connector together on Compose. The release workflow still targets the reference images.
-The Release environment has one required reviewer and permits stable and evaluation
-tags. Recheck those protections before tagging.
+The API lists active grants and supports individual grant revocation. The
+[foreground QUIC connector](../development.md#rust-connector-check) authenticates and
+monitors a session. Next, carry device route requests over this session and connect the
+application listener to a current authorization. Tie lease changes and revocation to
+dispatch and cancellation before exposing a public listener. Then exercise the packaged
+host and connector together on Compose. The release workflow still targets the reference
+images. The Release environment has one required reviewer and permits stable and
+evaluation tags. Recheck those protections before tagging.
 
 The sections below record earlier checkpoints and their original assignments.
 
@@ -89,4 +91,23 @@ O03 so that only new code is tested.
 
 - Require the CI checks `rust`, `supply-chain`, `workflow-policy`, `secret-scan` and
   `review` in branch protection. None has been confirmed to run on GitHub yet.
-- Decide the Pull Zone topology (O0
+- Decide the Pull Zone topology (O06): the worker key can detach the management hostname
+  while it shares a Pull Zone with application hostnames.
+- Decide ring versus a post-quantum key exchange provider before public endpoints.
+- Approve the hosted report (G2) and the stable release (G3) in GitHub Actions.
+- Update `docs/threat-model.md`; it still describes the Deno and FRP design.
+
+## Working practice that paid off
+
+- No local Rust toolchain is required: `sh scripts/rust-docker.sh '<cmd>'` runs any
+  command in the pinned CI container.
+- Every security ticket got an independent adversarial review with probes and extra
+  mutants; each review found real defects. Keep doing this for A06, A07, R04–R06 and the
+  inner TLS change.
+- Serialize edits to `Cargo.toml`, `Cargo.lock`, `scripts/check-rust.sh`, schema
+  migrations and this queue. Witness-count conflicts are resolved by keeping all
+  witnesses and setting the minimum to the declared count.
+- A witness whose test awaits a peer must bound the wait with a timeout, or a broken
+  guard hangs the whole check instead of failing it.
+- When stopping an agent, also stop any Docker container it started; the container keeps
+  running otherwise.

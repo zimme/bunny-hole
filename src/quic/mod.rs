@@ -64,8 +64,9 @@
 //! # Not covered here
 //!
 //! No unidirectional streams, 0-RTT or session resumption, datagram handling (R06),
-//! address-validation retry, or public bind configuration: the only listener is
-//! [`QuicListener::bind_loopback`]. No `Debug` or error output includes certificates,
+//! address-validation retry. [`QuicListener::bind_loopback`] remains the local test
+//! adapter; a host may use [`QuicListener::bind_addr`] only with explicit configuration.
+//! This does not establish Bunny endpoint readiness. No `Debug` or error output includes certificates,
 //! keys, peer addresses, host names or the channel binding.
 
 mod conn;
@@ -115,7 +116,7 @@ impl Default for QuicOptions {
 pub enum QuicError {
     /// Invalid TLS material or options.
     Config(&'static str),
-    /// The loopback socket could not be bound.
+    /// The configured socket could not be bound.
     Bind,
     /// The handshake (or the pending-admission phase) outlived its deadline.
     HandshakeTimeout,
@@ -157,7 +158,7 @@ impl fmt::Display for QuicError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Config(what) => write!(f, "invalid QUIC configuration: {what}"),
-            Self::Bind => f.write_str("could not bind the loopback socket"),
+            Self::Bind => f.write_str("could not bind the QUIC socket"),
             Self::HandshakeTimeout => f.write_str("handshake deadline exceeded"),
             Self::Tls => f.write_str("TLS handshake failed"),
             Self::Handshake => f.write_str("QUIC handshake failed"),

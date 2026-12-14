@@ -35,8 +35,29 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
             });
         }
     });
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let direct = udp.local_addr().unwrap();
+    drop(udp);
+    let public = dir.join("public.der");
+    let private = dir.join("private.der");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(&public, cert.cert.der()).unwrap();
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&private)
+        .unwrap()
+        .write_all(&cert.signing_key.serialize_der())
+        .unwrap();
     let config = HostConfig {
         domain: "example.test".into(),
+        quic: Some(crate::config::QuicHostConfig {
+            listen: direct,
+            certificate_der: public.clone(),
+            private_key_der: private,
+            authority: format!("{name}:{}", direct.port()),
+        }),
         state_dir: dir.join("host"),
         management_listen: target,
         application_listen: "127.0.0.1:0".parse().unwrap(),
@@ -79,8 +100,36 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
             .unwrap(),
         result
     );
+    assert_eq!(
+        status::query(&state, roots.clone(), address).await,
+        Ok((result.0, "pending"))
+    );
+    let registered = state.join("pairing/registered");
+    let saved = fs::read(&registered).unwrap();
+    let mut altered: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    altered["device"] = serde_json::json!("wrong");
+    fs::write(&registered, altered.to_string()).unwrap();
+    assert_eq!(
+        status::query(&state, roots.clone(), address).await,
+        Err(STATE)
+    );
+    fs::write(&registered, &saved).unwrap();
     let pin = state.join("pairing/pin");
     let original = fs::read(&pin).unwrap();
+    assert_eq!(
+        persist(&state.join("pairing"), "pin", b"replacement", false),
+        Err(STATE)
+    );
+    assert_eq!(fs::read(&pin).unwrap(), original);
+    assert_eq!(fs::metadata(&registered).unwrap().mode() & 0o777, 0o600);
+    fs::remove_file(&registered).unwrap();
+    std::os::unix::fs::symlink(&pin, &registered).unwrap();
+    assert_eq!(
+        status::query(&state, roots.clone(), address).await,
+        Err(STATE)
+    );
+    persist(&state.join("pairing"), "registered", &saved, true).unwrap();
+    assert_eq!(fs::read(&pin).unwrap(), original);
     assert_eq!(fs::metadata(&pin).unwrap().mode() & 0o777, 0o600);
     assert_eq!(
         pair(
@@ -95,12 +144,99 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
     );
     host.abort();
     let _ = host.await;
+    {
+        use crate::identity::{VerifiedStatusQuery, status_request_message};
+        use crate::owner::{ObjectDigest, OwnerAction, OwnerAuthority, RelyingParty};
+        use ed25519_dalek::Signer;
+        let mut stored = crate::store::open_host_state(
+            &config.state_dir,
+            &mut OsEntropy,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let owner = OwnerAuthority::bootstrap(
+            &mut stored.store,
+            config.owner_public_key,
+            RelyingParty::for_management_host(name).unwrap(),
+            now,
+        )
+        .unwrap()
+        .0;
+        let (pin, id, key) = status::registration(&state).unwrap();
+        let device = key.public_key();
+        let sig = key.sign(&status_request_message(&pin.host_key, &device, &id, now));
+        let query =
+            VerifiedStatusQuery::verify(&pin.host_key, device.as_bytes(), id, now, &sig, now)
+                .unwrap();
+        let view = stored.store.device_enrollment_status(&query, now).unwrap();
+        let cmd = owner
+            .begin_key_command(
+                &mut stored.store,
+                OwnerAction::ApproveEnrollment,
+                ObjectDigest::enrollment(&view),
+                0,
+                now,
+                &mut OsEntropy,
+            )
+            .unwrap();
+        let signature = ed25519_dalek::SigningKey::from_bytes(&[13; 32])
+            .sign(&cmd.message(&pin.host_key))
+            .to_bytes();
+        let proof = owner
+            .finish_key_command(&mut stored.store, &cmd.ceremony, &signature, now)
+            .unwrap();
+        stored.store.approve_device(proof, &id, now).unwrap();
+    }
+    let host = tokio::spawn(server::run(config.clone()));
+    assert_eq!(
+        status::query(&state, roots.clone(), address).await,
+        Ok((result.0, "active"))
+    );
+    let (ready, wait) = tokio::sync::oneshot::channel();
+    let client_state = state.clone();
+    let connector = tokio::spawn(async move {
+        connector::run_at(&client_state, &public, Some(direct), move || {
+            ready.send(()).unwrap()
+        })
+        .await
+    });
+    timeout(Duration::from_secs(8), wait)
+        .await
+        .unwrap()
+        .unwrap();
+    connector.abort();
+    let _ = connector.await;
+    host.abort();
+    let _ = host.await;
+    // The QUIC driver can still be draining when the outer host task exits.
+    // It must give the port back within a bounded interval.
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match tokio::net::UdpSocket::bind(direct).await {
+                Ok(socket) => break drop(socket),
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                    tokio::time::sleep(Duration::from_millis(20)).await
+                }
+                Err(e) => panic!("QUIC socket reuse failed: {e}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
     let host = tokio::spawn(server::run(HostConfig {
         state_dir: dir.join("replacement"),
         ..config
     }));
     assert_eq!(
         pair(&discovery, &state, never, roots.clone(), address).await,
+        Err(PIN)
+    );
+    assert_eq!(
+        status::query(&state, roots.clone(), address).await,
         Err(PIN)
     );
     assert_eq!(fs::read(&pin).unwrap(), original);

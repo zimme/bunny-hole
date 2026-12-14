@@ -7,7 +7,9 @@ compose_rust() {
   docker compose -f compose.rust.yaml "$@"
 }
 trap 'compose_rust rm --stop --force rust-host' EXIT
-compose_rust up --build --detach rust-host
+compose_rust build rust-host rust-connector
+compose_rust run --rm --no-deps -T rust-connector --help | grep -q 'connector --trust-cert'
+compose_rust up --no-build --detach rust-host
 management=$(compose_rust port rust-host 8080)
 application=$(compose_rust port rust-host 8081)
 host=bunny-hole.example.test

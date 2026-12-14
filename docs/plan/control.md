@@ -269,10 +269,9 @@ registration, passkey sign-in and logout. The
 [device adapter](../../src/api/server/devices.rs) authenticates owner reads, approval,
 active grant listing, grant creation, individual grant revocation and device revocation.
 A fresh passkey assertion binds the device, the current enrollment revision and every
-grant term. The host excludes TCP 80, 443 and both bound HTTP listener ports, plus
-UDP 443. Any additional transport listener must reserve its public port before grants
-become available. The [owner tests](../../tests/owner.rs) check scope substitution,
-CSRF, replay, stale revisions and the same grant digest as the
+grant term. The host excludes TCP 80, 443 and both bound HTTP listener ports, plus UDP
+443 and both bound and advertised QUIC ports. The [owner tests](../../tests/owner.rs)
+check scope substitution, CSRF, replay, stale revisions and the same grant digest as the
 [dashboard](../../tests/dashboard_test.ts). Management jobs run one at a time on the
 blocking pool and return busy on session store contention.
 [Cancellation tests](../../src/api/server.rs) check that a dropped request cannot
@@ -294,4 +293,7 @@ owner returns 503. Approval remains a separate operation.
 The [admission limiter](../../src/api/mod.rs) uses separate one-minute windows for
 enrollment (10), ceremony starts (6), finishes (10) and failed device proofs (20). These
 initial budgets are local defaults. Check device capacity before verification and charge
-only failed proofs. Use the trusted peer address and a process-monotonic clock
+only failed proofs. Use the trusted peer address and a process-monotonic clock. A proxy
+integration must establish client identity before enabling this policy behind the CDN.
+Never take a viewer-supplied forwarding header as identity. Table saturation refuses new
+identities for that purpose until the next window.

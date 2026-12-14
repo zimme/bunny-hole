@@ -1,5 +1,6 @@
 //! Separate HTTP origins. Only the management socket can serve discovery.
 //! The edge terminates HTTPS. Never infer the public authority from proxy headers.
+use crate::stream::ReliableSession;
 use crate::{
     config::HostConfig,
     identity::{
@@ -13,7 +14,15 @@ use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::Full;
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use std::{convert::Infallible, io, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    fs::OpenOptions,
+    io::{self, Read},
+    os::unix::fs::MetadataExt,
+    os::unix::fs::OpenOptionsExt,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 
 mod devices;
@@ -227,6 +236,22 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
     let domain = config.domain.clone();
     let management = TcpListener::bind(config.management_listen).await?;
     let application = TcpListener::bind(config.application_listen).await?;
+    let quic = if let Some(settings) = &config.quic {
+        let tls = load_quic_tls(settings)?;
+        let limits = crate::transport::Limits::default();
+        Some(Arc::new(
+            crate::quic::QuicListener::bind_addr(
+                settings.listen,
+                &tls,
+                limits,
+                crate::quic::StreamBudget::host(&limits),
+                crate::quic::QuicOptions::default(),
+            )
+            .map_err(|_| io::Error::other("QUIC listener unavailable"))?,
+        ))
+    } else {
+        None
+    };
     let rp = crate::owner::RelyingParty::new(&host, &format!("https://{host}"))
         .map_err(|_| io::Error::other("invalid management origin"))?;
     let (state, owner) = tokio::task::spawn_blocking(move || {
@@ -250,17 +275,39 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         "Bunny Hole host fingerprint {}",
         crate::identity::host_fingerprint(&state.identity.public_key())
     );
+    let mut endpoints = Vec::new();
+    if let Some(settings) = &config.quic {
+        endpoints.push(ConnectorEndpoint {
+            transport: Transport::Quic,
+            authority: settings.authority.clone(),
+        });
+    }
+    endpoints.push(ConnectorEndpoint {
+        transport: Transport::Wss,
+        authority: host.clone(),
+    });
     let descriptor = Descriptor::new(
         &format!("https://{host}"),
         state.identity.public_key(),
-        vec![ConnectorEndpoint {
-            transport: Transport::Wss,
-            authority: host.clone(),
-        }],
+        endpoints,
     )
     .and_then(|d| d.sign(&state.identity))
     .map_err(|_| io::Error::other("invalid descriptor"))?;
     // Reserve the web and transport listener ports from explicit owner grants.
+    let mut udp_ports = vec![443];
+    if let (Some(listener), Some(settings)) = (&quic, &config.quic) {
+        udp_ports.push(
+            listener
+                .local_addr()
+                .map_err(|_| io::Error::other("QUIC listener address unavailable"))?
+                .port(),
+        );
+        let authority: http::uri::Authority = settings
+            .authority
+            .parse()
+            .map_err(|_| io::Error::other("invalid QUIC authority"))?;
+        udp_ports.push(authority.port_u16().unwrap_or(443));
+    }
     let reserved = crate::policy::Reserved::new(
         crate::policy::Hostname::parse(&domain)
             .map_err(|_| io::Error::other("invalid domain policy"))?,
@@ -275,7 +322,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         .into_iter()
         .filter_map(std::num::NonZeroU16::new)
         .collect(),
-        [443]
+        udp_ports
             .into_iter()
             .filter_map(std::num::NonZeroU16::new)
             .collect(),
@@ -303,9 +350,23 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         descriptor: descriptor.into(),
         reserved,
     };
-    tokio::select! {
+    let host_authenticator = Arc::new(crate::session::HostAuthenticator::new(
+        Arc::clone(&site.identity),
+        Arc::clone(&sessions),
+        crate::transport::Limits::default(),
+        crate::session::HandshakeConfig::default(),
+        false,
+        Box::new(OsEntropy),
+    ));
+    let result = tokio::select! {
         result = serve(management, Some(Arc::new(site))) => result,
         result = serve(application, None) => result,
+        result = async {
+            match quic.clone() {
+                Some(listener) => serve_quic(listener, host_authenticator).await,
+                _ => std::future::pending().await,
+            }
+        } => result,
         // A request can disappear after its blocking transaction commits but
         // before its handler acknowledges the durable disconnect.
         result = async {
@@ -314,12 +375,129 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
                 sessions.process_disconnects().await.map_err(|_|io::Error::other("disconnect processing failed"))?;
             }
         } => result,
+    };
+    if let Some(listener) = quic {
+        listener
+            .close(crate::transport::CloseReason::Normal)
+            .await
+            .map_err(|_| io::Error::other("QUIC listener did not drain"))?;
     }
+    let blocked = sessions
+        .shutdown(crate::transport::CloseReason::Normal)
+        .await;
+    if blocked != 0 {
+        return Err(io::Error::other("QUIC sessions did not drain"));
+    }
+    result
+}
+
+const MAX_QUIC_CERTIFICATE_BYTES: usize = 64 * 1024;
+const MAX_QUIC_KEY_BYTES: usize = 16 * 1024;
+
+fn load_quic_tls(settings: &crate::config::QuicHostConfig) -> io::Result<crate::quic::ServerTls> {
+    let certificate_bytes =
+        read_configured_der(&settings.certificate_der, false, MAX_QUIC_CERTIFICATE_BYTES)?;
+    let key = read_configured_der(&settings.private_key_der, true, MAX_QUIC_KEY_BYTES)?;
+    let chain = vec![certificate_bytes];
+    crate::quic::ServerTls::from_der(chain, key)
+        .map_err(|_| io::Error::other("invalid QUIC TLS material"))
+}
+
+fn read_configured_der(
+    path: &std::path::Path,
+    private: bool,
+    max_bytes: usize,
+) -> io::Result<Vec<u8>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_file() || metadata.len() > max_bytes as u64 {
+        return Err(io::Error::other("invalid QUIC DER file"));
+    }
+    if private
+        && (metadata.mode() & 0o077 != 0
+            || crate::identity::effective_uid() != Some(metadata.uid()))
+    {
+        return Err(io::Error::other(
+            "QUIC private key permissions are not private",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.is_empty() || bytes.len() > max_bytes {
+        return Err(io::Error::other("invalid QUIC DER file"));
+    }
+    Ok(bytes)
+}
+
+async fn serve_quic(
+    listener: Arc<crate::quic::QuicListener>,
+    auth: Arc<crate::session::HostAuthenticator>,
+) -> io::Result<()> {
+    let mut sessions = JoinSet::new();
+    loop {
+        tokio::select! {
+            pending = listener.accept(), if sessions.len() < 128 => match pending {
+                Ok(pending) => {
+                    let auth = Arc::clone(&auth);
+                    sessions.spawn(async move {
+                        if let Ok((session, control, handle)) = crate::session::accept_quic(&auth, pending).await {
+                            serve_authenticated_quic(session, control, handle).await;
+                        }
+                    });
+                }
+                Err(crate::quic::QuicError::Closed) => return Ok(()),
+                Err(_) => return Err(io::Error::other("QUIC accept failed")),
+            },
+            joined = sessions.join_next(), if !sessions.is_empty() => {
+                if joined.is_some_and(|result| result.is_err()) {
+                    return Err(io::Error::other("QUIC session worker failed"));
+                }
+            }
+        }
+    }
+}
+
+/// Keep the authenticated control stream for heartbeat and the route-less QUIC
+/// session alive. Data-plane dispatch is intentionally not connected yet.
+pub(crate) async fn serve_authenticated_quic(
+    session: crate::quic::QuicSession,
+    mut control: crate::quic::QuicStream,
+    handle: crate::session::SessionHandle,
+) {
+    let reason = tokio::select! {
+        reason = session.closed() => reason,
+        reason = crate::session::heartbeat::respond(&mut control) => reason,
+    };
+    drop(control);
+    let _ = session.close(reason).await;
+    drop(handle);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_der_requires_owner_only_regular_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut random = [0; 12];
+        getrandom::fill(&mut random).unwrap();
+        let dir = std::env::temp_dir().join(crate::identity::hex(&random));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("fixture");
+        std::fs::write(&path, b"test").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_configured_der(&path, true, 10).is_err());
+        assert_eq!(read_configured_der(&path, false, 10).unwrap(), b"test");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(read_configured_der(&path, true, 3).is_err());
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(read_configured_der(&link, true, 10).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[tokio::test]
     async fn database_keeps_capacity_until_cancelled_work_finishes() {
         let db = Arc::new(Database::new(0));

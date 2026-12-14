@@ -28,13 +28,74 @@ fn complete_host_configuration_is_accepted() {
 
 #[test]
 fn every_missing_or_blank_required_host_setting_is_rejected() {
-    for key in HostConfig::KEYS {
+    for key in HostConfig::REQUIRED_KEYS {
         let mut env = host_env();
         env.remove(key);
         assert_eq!(host(&env), Err(ConfigError::Missing(key)));
         env.insert(key, "  ");
         assert_eq!(host(&env), Err(ConfigError::Missing(key)));
     }
+}
+
+#[test]
+fn quic_settings_are_opt_in_and_must_be_complete() {
+    let mut env = host_env();
+    assert_eq!(host(&env).unwrap().quic, None);
+
+    env.extend([
+        (QUIC_LISTEN, "0.0.0.0:443"),
+        (QUIC_CERT_DER, "/etc/bunny-hole/quic-chain.der"),
+        (QUIC_KEY_DER, "/etc/bunny-hole/quic-key.der"),
+        (QUIC_AUTHORITY, "quic.example.com"),
+    ]);
+    let quic = host(&env).unwrap().quic.unwrap();
+    assert_eq!(quic.listen.to_string(), "0.0.0.0:443");
+    assert_eq!(
+        quic.certificate_der.to_str(),
+        Some("/etc/bunny-hole/quic-chain.der")
+    );
+    assert_eq!(
+        quic.private_key_der.to_str(),
+        Some("/etc/bunny-hole/quic-key.der")
+    );
+    assert_eq!(quic.authority, "quic.example.com");
+
+    env.remove(QUIC_KEY_DER);
+    assert_eq!(
+        host(&env),
+        Err(ConfigError::Invalid(QUIC_LISTEN, Invalid::IncompleteQuic))
+    );
+}
+
+#[test]
+fn invalid_quic_authorities_paths_and_blank_settings_are_rejected() {
+    let mut env = host_env();
+    for bad in [
+        "Example.com",
+        "https://quic.example.com",
+        "quic.example.com:0",
+    ] {
+        env.insert(QUIC_LISTEN, "127.0.0.1:443");
+        env.insert(QUIC_CERT_DER, "/cert.der");
+        env.insert(QUIC_KEY_DER, "/key.der");
+        env.insert(QUIC_AUTHORITY, bad);
+        assert_eq!(
+            host(&env),
+            Err(ConfigError::Invalid(QUIC_AUTHORITY, Invalid::NotAuthority))
+        );
+    }
+    env.insert(QUIC_AUTHORITY, "quic.example.com");
+    env.insert(QUIC_CERT_DER, "relative.der");
+    assert_eq!(
+        host(&env),
+        Err(ConfigError::Invalid(
+            QUIC_CERT_DER,
+            Invalid::NotAbsolutePath
+        ))
+    );
+    env.insert(QUIC_CERT_DER, "/cert.der");
+    env.insert(QUIC_KEY_DER, " ");
+    assert_eq!(host(&env), Err(ConfigError::Missing(QUIC_KEY_DER)));
 }
 
 #[test]

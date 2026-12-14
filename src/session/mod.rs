@@ -364,3 +364,5 @@ pub fn admission_message(t: &Transcript, terms: &AdmissionTerms) -> Vec<u8> {
     m.extend_from_slice(&terms.admission_ms.to_be_bytes());
     m
 }
+
+pub(crate) mod heartbeat;

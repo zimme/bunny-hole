@@ -47,8 +47,8 @@ absence, boundary ports, duplicate/missing/unknown options, and proof the parser
 IO dependency. Downstream C02/C03 consume only typed intents.
 
 **Executable evidence.** The [process tests](../../tests/cli_process.rs) verify help,
-usage errors, redaction and missing login state. Publication and session commands exit
-with 69 pending daemon integration.
+usage errors, redaction and missing login state. Publication and stop still exit with 69
+pending daemon integration. Status reports enrollment only.
 
 ## C02 — Login discovery, first pairing, and pinned origin
 
@@ -77,8 +77,11 @@ access. One state directory pins one origin and host key. The
 [TLS fixture](../../src/client/tests.rs) checks confirmation, signed registration,
 retry, untrusted certificates, changed identities and missing or corrupt pins. The
 system resolver cannot prove authoritative absence, so the CLI currently fails closed on
-DNS errors. Use an explicit HTTPS origin for apex deployments. CLI polling of the device
-status endpoint and recovery for interrupted pin writes remain open.
+DNS errors. Use an explicit HTTPS origin for apex deployments. The CLI now queries the
+status endpoint using the saved enrollment ID and a fresh device signature. First
+pairing installs the pin via a hard link after syncing its contents. Registration
+updates use atomic replacement. See the
+[foreground connector](../development.md#rust-connector-check).
 
 ## C03 — Local daemon and restricted control socket
 
@@ -255,4 +258,14 @@ wrapper. Also expose an optional library `tunnel(port)` helper that owns a lease
 returns a handle with explicit `close()` and `abort()` operations; ensure failed setup
 and either termination path release or expire the lease without leaking it. The npm
 package invokes the pinned Bunny Hole executable and does not implement auth, discovery,
-route pol
+route policy, or a second daemon. Publish stable artifacts by default; require an
+explicit opt-in for documented RC versions. Keep checksums and provenance tied to
+release artifacts.
+
+**Failure behavior:** fail clearly for unsupported platform/architecture, failed
+download or checksum mismatch; never run an unverified binary or silently substitute
+another version. Avoid embedding credentials in npm configuration or install logs.
+
+**Test handoff:** platform selection, checksum rejection, offline installation behavior,
+stable versus explicit RC selection, executable handoff, and package contents free of
+secrets and unrelated generated files.

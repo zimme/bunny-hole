@@ -126,15 +126,33 @@ fn read_pin(dir: &Path, origin: &str) -> Result<Option<Descriptor>, &'static str
         .map_err(|_| PIN)
 }
 
-fn save_pin(dir: &Path, data: &[u8]) -> std::io::Result<()> {
+// A crash can strand a private temporary file, but cannot publish a partial pin.
+// Hard-linking a pin also prevents concurrent first logins from overwriting trust.
+fn persist(dir: &Path, name: &str, data: &[u8], replace: bool) -> Result<(), &'static str> {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|_| STATE)?;
+    let temp = dir.join(format!(".pairing-{}", hex(&random)));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(dir.join("pin"))?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    fs::File::open(dir)?.sync_all()
+        .open(&temp)
+        .map_err(|_| STATE)?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(data)?;
+        file.sync_all()?;
+        if replace {
+            fs::rename(&temp, dir.join(name))?;
+        } else {
+            fs::hard_link(&temp, dir.join(name))?;
+            fs::remove_file(&temp)?;
+        }
+        fs::File::open(dir)?.sync_all()
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(|_| STATE)
 }
 
 pub async fn login(
@@ -188,7 +206,7 @@ async fn pair(
         if !confirm(origin, &host_fingerprint(host)) {
             return Err("pairing declined");
         }
-        save_pin(&dir, &data).map_err(|_| STATE)?;
+        persist(&dir, "pin", &data, false)?;
     }
     let device = load_or_create(
         &dir,
@@ -228,15 +246,7 @@ async fn pair(
         .as_str()
         .and_then(EnrollmentId::parse)
         .ok_or(RESPONSE)?;
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .mode(0o600)
-        .open(dir.join("registered"))
-        .map_err(|_| STATE)?
-        .sync_all()
-        .map_err(|_| STATE)?;
+    status::save_registration(&dir, origin, &id, &key)?;
     Ok((id, phrase.as_str().to_owned()))
 }
 
@@ -244,3 +254,8 @@ async fn pair(
 mod tests;
 
 pub mod bootstrap;
+
+mod status;
+pub use status::status;
+
+pub mod connector;

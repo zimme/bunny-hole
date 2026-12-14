@@ -54,9 +54,26 @@ impl QuicListener {
         budget: Arc<StreamBudget>,
         options: QuicOptions,
     ) -> Result<Self, QuicError> {
+        Self::bind_addr(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+            tls,
+            limits,
+            budget,
+            options,
+        )
+    }
+
+    /// Bind an explicitly configured socket address. The caller owns exposure policy;
+    /// handshake and per-peer limits are identical to the loopback adapter.
+    pub fn bind_addr(
+        addr: SocketAddr,
+        tls: &ServerTls,
+        limits: Limits,
+        budget: Arc<StreamBudget>,
+        options: QuicOptions,
+    ) -> Result<Self, QuicError> {
         let mut server = tls.server_config()?;
         server.transport_config(transport_config(&limits, &options));
-        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
         let endpoint = quinn::Endpoint::server(server, addr).map_err(|_| QuicError::Bind)?;
         let (tx, rx) = mpsc::channel(ACCEPT_BACKLOG);
         if options.max_pending_per_peer == 0 {

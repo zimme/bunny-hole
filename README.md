@@ -1,15 +1,17 @@
 # Bunny Hole
 
-Bunny Hole is starting fresh in Rust. The
-[runtime decision](docs/decisions/rust-runtime.md) and
-[implementation plan](docs/plan/README.md) describe the direction. The new project
-currently contains an in-memory device and route policy model, CLI argument parsing and
-login discovery rules. It has no network listener, authenticated dashboard or deployable
-tunnel yet.
+The Rust development build has a management host, a passkey dashboard and a CLI. You can
+pair a device, approve it, create or revoke exact grants and check its enrollment
+status. The opt-in QUIC connector authenticates and exchanges heartbeats. The
+application listener still returns 404. Publishing a tunnel and deploying the Rust
+runtime to Bunny remain unfinished.
 
-Run `sh scripts/check-rust.sh` with Rust 1.93.1, rustfmt and Clippy. Open the
-[interactive dashboard preview](docs/previews/dashboard.html) locally to try device and
-route approvals using synthetic data. The preview has no backend.
+See the [runtime decision](docs/decisions/rust-runtime.md),
+[implementation plan](docs/plan/README.md) and
+[local test instructions](docs/development.md#rust-connector-check). Run
+`sh scripts/check-rust.sh` with Rust 1.93.1, rustfmt and Clippy. The
+[dashboard preview](docs/previews/dashboard.html) uses synthetic data. The live
+dashboard is served at the management origin.
 
 ## Earlier Deno and FRP implementation
 

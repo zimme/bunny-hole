@@ -859,10 +859,27 @@ sed 's/let _permit = permit;/drop(permit);/' src/api/server.rs > "$work/src/api/
 require_failed_test api::server::tests::database_keeps_capacity_until_cancelled_work_finishes --lib
 cp src/api/server.rs "$work/src/api/server.rs"
 
+# Status must recheck the pinned host and the saved device binding.
+sed 's/Some(\&pin.host_key)/None/' src/client/status.rs > "$work/src/client/status.rs"
+require_failed_test client::tests::pairing_requires_tls_confirmation_and_persistent_host_identity --lib
+sed 's/if record.device != hex(key.public_key().as_bytes()) {/if false {/' src/client/status.rs > "$work/src/client/status.rs"
+require_failed_test client::tests::pairing_requires_tls_confirmation_and_persistent_host_identity --lib
+cp src/client/status.rs "$work/src/client/status.rs"
+
+# A stale Pong cannot establish readiness.
+sed 's/if n == nonce =>/if true =>/' src/session/heartbeat.rs > "$work/src/session/heartbeat.rs"
+require_failed_test session::heartbeat::tests::rejects_stale_reply_and_wrong_direction --lib
+cp src/session/heartbeat.rs "$work/src/session/heartbeat.rs"
+
+# Direct transport keys must remain private.
+sed 's/metadata.mode() \& 0o077 != 0/false/' src/api/server.rs > "$work/src/api/server.rs"
+require_failed_test api::server::tests::private_der_requires_owner_only_regular_files --lib
+cp src/api/server.rs "$work/src/api/server.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 144 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 144), ran $rejected" >&2
+[ "$rejected" -ge 148 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 148), ran $rejected" >&2
   exit 1
 }
 

@@ -451,3 +451,46 @@ Never use these settings or temporary storage in a live deployment.
 
 This covers the host image only. The existing default Dockerfile and release workflow
 still package the reference implementation. A hosted t
+
+## Rust connector check
+
+Use `sh scripts/check-rust-image.sh` to build the non-root host and connector images and
+check their entry points, dashboard assets and listener isolation. The Compose smoke
+test uses temporary state. It publishes only random loopback ports.
+
+Run the authenticated local test with synthetic identities and certificates.
+
+```sh
+sh scripts/rust-docker.sh 'cargo test --locked --lib client::tests'
+```
+
+The [fixture](../src/client/tests.rs) pairs over a test HTTPS gateway, checks the
+pending status, approves the device, restarts the same host, then connects over QUIC
+using a loopback address in place of DNS. Readiness requires a matching heartbeat reply.
+The fixture checks that the socket is released and a replacement signing identity is
+refused. It does not exercise Bunny DNS, Anycast or application routing.
+
+For a separate private lab, complete the [owner setup](rfcs/0002-owner-bootstrap.md).
+Configure these four host variables together before pairing. Omit all four to disable
+the direct transport.
+
+| Host setting                | Meaning                                                                                 |
+| --------------------------- | --------------------------------------------------------------------------------------- |
+| `BUNNY_HOLE_QUIC_LISTEN`    | UDP socket address on the host                                                          |
+| `BUNNY_HOLE_QUIC_AUTHORITY` | Canonical DNS name and optional public port, with 443 omitted                           |
+| `BUNNY_HOLE_QUIC_CERT_DER`  | Absolute path to a single DER certificate for that name                                 |
+| `BUNNY_HOLE_QUIC_KEY_DER`   | Absolute path to the host-only PKCS#8 DER key, owned by the runtime user with mode 0600 |
+
+Use a DNS name resolving directly to the host for QUIC. The management origin needs
+HTTPS and its exact Host header. Keep the private key on the host. Independently verify
+the public certificate before installing it on the device. Paths to both certificate and
+key must be regular files. Do not use symlinks.
+
+With a private absolute `BUNNY_HOLE_STATE_DIR` on the device, run
+`bunny-hole login example.com` and compare the host fingerprint independently. After
+owner approval, `bunny-hole status` should report an active enrollment. Use
+`bunny-hole connector --trust-cert /absolute/path/to/public.der` to start the foreground
+session. It replaces any existing session for this enrollment. It exits on loss of the
+peer. Automatic reconnection and publication are pending. The paired descriptor fixes
+the QUIC authority at login. There is no automatic trust rotation or migration from
+older development builds with an empty registration file.

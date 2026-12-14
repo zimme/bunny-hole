@@ -19,3 +19,17 @@ services:
     ports:
       - "127.0.0.1::8080"
       - "127.0.0.1::8081"
+
+  rust-connector:
+    build:
+      context: .
+      dockerfile: Dockerfile.rust
+      target: connector
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /state:uid=65532,gid=65532,mode=0700,size=32m
+    environment:
+      BUNNY_HOLE_STATE_DIR: /state
+    command: ["--help"]

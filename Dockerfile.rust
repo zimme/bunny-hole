@@ -6,8 +6,14 @@ COPY src/ src/
 COPY dashboard/ dashboard/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
-    cargo build --offline --locked --release --bin bunny-hole-host && \
-    cp target/release/bunny-hole-host /bunny-hole-host
+    cargo build --offline --locked --release --bin bunny-hole-host --bin bunny-hole && \
+    cp target/release/bunny-hole-host /bunny-hole-host && \
+    cp target/release/bunny-hole /bunny-hole
+
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS connector
+COPY --from=build /bunny-hole /usr/local/bin/bunny-hole
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/bunny-hole"]
 
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS host
 COPY --from=build /bunny-hole-host /usr/local/bin/bunny-hole-host

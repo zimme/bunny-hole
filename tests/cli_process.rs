@@ -61,3 +61,11 @@ fn login_requires_private_state_before_contacting_the_host() {
             .contains("BUNNY_HOLE_STATE_DIR")
     );
 }
+
+#[test]
+fn connector_refuses_missing_state_without_echoing_certificate_path() {
+    let output = run(&["connector", "--trust-cert", "/synthetic-sensitive-path"]);
+    assert_eq!(output.status.code(), Some(78));
+    assert!(output.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("sensitive"));
+}
