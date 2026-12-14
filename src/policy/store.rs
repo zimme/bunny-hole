@@ -17,7 +17,8 @@ use super::{
 use crate::Consent;
 use crate::identity::{EnrollmentId, Entropy, PublicKey, verification_phrase};
 use crate::owner::{
-    CommandSigner, ObjectDigest, OwnerAction, OwnerError, VerifiedOwner, VerifiedOwnerCommand,
+    CommandSigner, ObjectDigest, OwnerAction, OwnerError, ReadSession, VerifiedOwner,
+    VerifiedOwnerCommand,
 };
 use crate::store::{EnrollmentStatus, EnrollmentView, Store, StoreError, Tx};
 
@@ -63,7 +64,7 @@ const GRANT_COLUMNS: &str = "id, enrollment, revision, status, protocol, hostnam
 const REQUEST_COLUMNS: &str = "r.id, r.digest, r.enrollment, r.grant_id, r.operation, r.intent,
      r.policy_revision, r.protocol, r.hostname, r.public_port, r.scheme, r.address, r.port,
      r.server_name, r.trust_root, r.private_network, r.persistent, r.lifetime, r.status,
-     r.created_at, r.confirm_by, r.expires_at";
+     r.created_at, r.confirm_by, r.expires_at, r.denied";
 
 const OPEN: &str = "('awaiting', 'approved')";
 
@@ -375,7 +376,7 @@ impl Store {
             }
             match view.status {
                 RequestStatus::Awaiting => {}
-                RequestStatus::Approved | RequestStatus::Released => {
+                RequestStatus::Approved | RequestStatus::Released | RequestStatus::Denied => {
                     return Err(PolicyError::AlreadyDecided);
                 }
                 RequestStatus::Expired => return Err(PolicyError::Expired),
@@ -397,6 +398,60 @@ impl Store {
                 revision,
             )?;
             current_authorization(conn, request, now)
+        })
+    }
+
+    /// Owner denial of one awaiting route request. A denial advances the
+    /// enrollment revision but creates no route authorization or cleanup work.
+    pub fn deny_route(
+        &mut self,
+        command: VerifiedOwnerCommand,
+        request: &RequestId,
+        now: u64,
+    ) -> Result<RouteRequestView, PolicyError> {
+        let now_sql = sql_time(now)?;
+        self.transaction(|tx| {
+            let conn = tx.connection();
+            begin(conn, now_sql)?;
+            let view = load_request(conn, request, now)?;
+            let e = load_enrollment(conn, &view.enrollment)?;
+            authorize(
+                tx,
+                &command,
+                OwnerAction::DenyRequest,
+                &view.digest,
+                e.revision,
+            )?;
+            match e.status.as_str() {
+                "active" => {}
+                "revoked" => return Err(PolicyError::Revoked),
+                _ => return Err(PolicyError::NotActive),
+            }
+            match view.status {
+                RequestStatus::Awaiting => {}
+                RequestStatus::Approved | RequestStatus::Denied | RequestStatus::Released => {
+                    return Err(PolicyError::AlreadyDecided);
+                }
+                RequestStatus::Expired => return Err(PolicyError::Expired),
+                RequestStatus::Revoked => return Err(PolicyError::Revoked),
+            }
+            conn.execute(
+                "UPDATE route_requests SET status = 'released', denied = 1
+                 WHERE id = ?1 AND status = 'awaiting' AND denied = 0",
+                [request.as_bytes().as_slice()],
+            )?;
+            let revision = e.revision + 1;
+            advance(conn, &view.enrollment)?;
+            owner_audit(
+                conn,
+                now,
+                "route-denied",
+                &command,
+                &view.enrollment,
+                Some(&view.digest),
+                revision,
+            )?;
+            load_request(conn, request, now)
         })
     }
 
@@ -581,7 +636,9 @@ impl Store {
             }
             match view.status {
                 RequestStatus::Awaiting | RequestStatus::Approved => {}
-                RequestStatus::Released => return Err(PolicyError::AlreadyDecided),
+                RequestStatus::Released | RequestStatus::Denied => {
+                    return Err(PolicyError::AlreadyDecided);
+                }
                 RequestStatus::Expired => return Err(PolicyError::Expired),
                 RequestStatus::Revoked => return Err(PolicyError::Revoked),
             }
@@ -721,7 +778,25 @@ impl Store {
         enrollment: &EnrollmentId,
         now: u64,
     ) -> Result<Vec<RouteRequestView>, PolicyError> {
+        self.read_route_requests(enrollment, now)
+    }
+
+    pub fn dashboard_route_requests(
+        &self,
+        _session: &ReadSession,
+        enrollment: &EnrollmentId,
+        now: u64,
+    ) -> Result<Vec<RouteRequestView>, PolicyError> {
+        self.read_route_requests(enrollment, now)
+    }
+
+    fn read_route_requests(
+        &self,
+        enrollment: &EnrollmentId,
+        now: u64,
+    ) -> Result<Vec<RouteRequestView>, PolicyError> {
         let conn = self.reader();
+        load_enrollment(conn, enrollment)?;
         let mut statement = conn.prepare(&format!(
             "SELECT {REQUEST_COLUMNS} FROM route_requests r WHERE r.enrollment = ?1
              ORDER BY r.created_at, r.id"
@@ -959,8 +1034,8 @@ fn current_authorization(
             |r| {
                 Ok((
                     RawRequest::read(r)?,
-                    r.get::<_, i64>(22)?,
                     r.get::<_, i64>(23)?,
+                    r.get::<_, i64>(24)?,
                 ))
             },
         )
@@ -970,7 +1045,7 @@ fn current_authorization(
         return Err(match view.status {
             RequestStatus::Revoked => PolicyError::Revoked,
             RequestStatus::Expired => PolicyError::Expired,
-            RequestStatus::Released => PolicyError::AlreadyDecided,
+            RequestStatus::Released | RequestStatus::Denied => PolicyError::AlreadyDecided,
             RequestStatus::Awaiting | RequestStatus::Approved => PolicyError::NotActive,
         });
     };
@@ -1339,6 +1414,7 @@ struct RawRequest {
     created_at: i64,
     confirm_by: Option<i64>,
     expires_at: i64,
+    denied: bool,
 }
 
 impl RawRequest {
@@ -1366,6 +1442,7 @@ impl RawRequest {
             created_at: r.get(19)?,
             confirm_by: r.get(20)?,
             expires_at: r.get(21)?,
+            denied: r.get(22)?,
         })
     }
 
@@ -1412,7 +1489,11 @@ impl RawRequest {
         };
         let confirm_by = self.confirm_by.map(from_sql).transpose()?;
         let expires_at = from_sql(self.expires_at)?;
-        let mut status = RequestStatus::parse(&self.status).ok_or_else(corrupt)?;
+        let mut status = if self.denied {
+            RequestStatus::Denied
+        } else {
+            RequestStatus::parse(&self.status).ok_or_else(corrupt)?
+        };
         // Time has ended it even if no write has swept it yet.
         if (status == RequestStatus::Awaiting && confirm_by.is_some_and(|at| now >= at))
             || (matches!(status, RequestStatus::Awaiting | RequestStatus::Approved)

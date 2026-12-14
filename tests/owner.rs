@@ -2447,7 +2447,7 @@ fn a_version_one_database_upgrades_in_place() {
         .unwrap();
     }
     let mut store = Store::open(&path, &host, BUSY).unwrap();
-    assert_eq!(store.schema_version(), Ok(5));
+    assert_eq!(store.schema_version(), Ok(6));
     let (_, outcome) =
         OwnerAuthority::bootstrap(&mut store, public(&owner_key()), rp(), NOW).unwrap();
     assert_eq!(outcome, Bootstrap::Created);
@@ -3381,6 +3381,342 @@ mod dashboard {
                 .iter()
                 .any(|work| work.kind == bunny_hole::policy::WorkKind::Disconnect)
         );
+    }
+
+    #[tokio::test]
+    async fn route_request_dashboard_is_enrollment_scoped_and_decisions_need_fresh_proofs() {
+        use bunny_hole::policy::{
+            Destination, GrantScope, GrantSpec, Hostname, OperationId, PortRange, PublicRequest,
+            Reserved, RouteSpec,
+        };
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut host = Host::new("route-dashboard");
+        let mut auth = Authenticator::es256(22);
+        let options = host.recover(now);
+        host.register(&options, &auth, now);
+        let host_key = host.host_key();
+        let device_key = SigningKey::from_bytes(&[23; 32]);
+        let device_public = public(&device_key);
+        let message = enrollment_request_message(&host_key, &device_public, "route-device", now);
+        let signed = VerifiedEnrollmentRequest::verify(
+            &host_key,
+            device_public.as_bytes(),
+            "route-device",
+            now,
+            &device_key.sign(&message).to_bytes(),
+            now,
+        )
+        .unwrap();
+        let mut entropy = Seeded(300);
+        let enrollment_view = host
+            .state
+            .store
+            .request_enrollment(&signed, now, &mut entropy)
+            .unwrap();
+        let enrollment = enrollment_view.id;
+
+        let proof = host
+            .owner
+            .begin_key_command(
+                &mut host.state.store,
+                OwnerAction::ApproveEnrollment,
+                ObjectDigest::enrollment(&enrollment_view),
+                0,
+                now,
+                &mut host.ids,
+            )
+            .unwrap();
+        let signature = owner_key().sign(&proof.message(&host_key)).to_bytes();
+        let verified = host
+            .owner
+            .finish_key_command(&mut host.state.store, &proof.ceremony, &signature, now)
+            .unwrap();
+        host.state
+            .store
+            .approve_device(verified, &enrollment, now)
+            .unwrap();
+
+        let grant = GrantSpec {
+            scope: GrantScope::Tcp(PortRange::new(3100, 3101).unwrap()),
+            consent: Consent::Confirm,
+            private_network: false,
+            persistent: false,
+            max_lifetime: 3600,
+            quota: 4,
+            expires_at: now + 86_400,
+        };
+        let proof = host
+            .owner
+            .begin_key_command(
+                &mut host.state.store,
+                OwnerAction::ChangeGrant,
+                grant.creation_digest(&enrollment),
+                1,
+                now,
+                &mut host.ids,
+            )
+            .unwrap();
+        let signature = owner_key().sign(&proof.message(&host_key)).to_bytes();
+        let verified = host
+            .owner
+            .finish_key_command(&mut host.state.store, &proof.ceremony, &signature, now)
+            .unwrap();
+        let reserved = Reserved::new(
+            Hostname::parse("example.com").unwrap(),
+            Hostname::parse(RP_ID).unwrap(),
+            [443, 8443]
+                .into_iter()
+                .filter_map(std::num::NonZeroU16::new)
+                .collect(),
+            [443]
+                .into_iter()
+                .filter_map(std::num::NonZeroU16::new)
+                .collect(),
+        );
+        host.state
+            .store
+            .create_grant(verified, &enrollment, &grant, &reserved, now, &mut entropy)
+            .unwrap();
+        let route = |port: u16| RouteSpec {
+            public: PublicRequest::Tcp(std::num::NonZeroU16::new(port)),
+            destination: Destination::Tcp("127.0.0.1:22".parse().unwrap()),
+            private_network: false,
+            persistent: false,
+            lifetime: 600,
+        };
+        let first = host
+            .state
+            .store
+            .request_route(
+                &device_public,
+                &enrollment,
+                &OperationId::from_bytes([1; 16]),
+                route(3100),
+                &reserved,
+                now,
+                &mut entropy,
+            )
+            .unwrap();
+        let second = host
+            .state
+            .store
+            .request_route(
+                &device_public,
+                &enrollment,
+                &OperationId::from_bytes([2; 16]),
+                route(3101),
+                &reserved,
+                now,
+                &mut entropy,
+            )
+            .unwrap();
+        let other_key = SigningKey::from_bytes(&[24; 32]);
+        let other_device = public(&other_key);
+        let message = enrollment_request_message(&host_key, &other_device, "other", now);
+        let signed = VerifiedEnrollmentRequest::verify(
+            &host_key,
+            other_device.as_bytes(),
+            "other",
+            now,
+            &other_key.sign(&message).to_bytes(),
+            now,
+        )
+        .unwrap();
+        let other_enrollment = host
+            .state
+            .store
+            .request_enrollment(&signed, now, &mut entropy)
+            .unwrap()
+            .id;
+        let id = enrollment.to_string();
+        let other_id = other_enrollment.to_string();
+        let first_id = first.id.to_string();
+        let second_id = second.id.to_string();
+        let first_digest = first
+            .digest
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let second_digest = second
+            .digest
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        drop(host.state);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let server = tokio::spawn(bunny_hole::api::server::run(
+            bunny_hole::config::HostConfig {
+                quic: None,
+                domain: "example.com".into(),
+                state_dir: host.state_dir.clone(),
+                management_listen: addr,
+                application_listen: "127.0.0.1:0".parse().unwrap(),
+                owner_public_key: public(&owner_key()),
+            },
+        ));
+        let mut browser = Browser {
+            addr,
+            cookie: String::new(),
+            csrf: String::new(),
+        };
+        assert_eq!(
+            browser
+                .send("GET", &format!("enrollments/{id}/route-requests"), None)
+                .await
+                .0,
+            401
+        );
+        let (status, _, options) = browser.send("POST", "sign-in/challenges", None).await;
+        assert_eq!(status, 200);
+        let assertion = sign(&mut auth, &options);
+        let (status, headers, _) = browser
+            .send("POST", "sign-in/finish", Some(&assertion))
+            .await;
+        assert_eq!(status, 204);
+        let header = |prefix: &str| {
+            headers
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .unwrap()
+                .to_owned()
+        };
+        browser.cookie = header("set-cookie: ").split(';').next().unwrap().to_owned();
+        browser.csrf = header("x-bunny-hole-csrf: ");
+
+        let first_path = format!("enrollments/{id}/route-requests?limit=1");
+        let (status, _, first_page) = browser.send("GET", &first_path, None).await;
+        assert_eq!(status, 200);
+        assert_eq!(first_page["items"].as_array().unwrap().len(), 1);
+        let token = first_page["nextPageToken"].as_str().unwrap().to_owned();
+        assert_eq!(
+            browser
+                .send(
+                    "GET",
+                    &format!("enrollments/{other_id}/route-requests?limit=1&pageToken={token}"),
+                    None
+                )
+                .await
+                .0,
+            400
+        );
+        let (status, _, second_page) = browser
+            .send(
+                "GET",
+                &format!("enrollments/{id}/route-requests?limit=1&pageToken={token}"),
+                None,
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_ne!(first_page["items"][0]["id"], second_page["items"][0]["id"]);
+        assert_eq!(
+            browser
+                .send(
+                    "GET",
+                    &format!("enrollments/{id}/route-requests?limit=1&pageToken={token}"),
+                    None
+                )
+                .await
+                .0,
+            400
+        );
+        let (_, _, other_list) = browser
+            .send(
+                "GET",
+                &format!("enrollments/{other_id}/route-requests"),
+                None,
+            )
+            .await;
+        assert_eq!(other_list["items"].as_array().map(Vec::len), Some(0));
+
+        let start = json!({"verifier":"passkey","action":"request.deny","subject":first_digest,"expectedRevision":2});
+        let (status, _, challenge) = browser
+            .send("POST", "commands/challenges", Some(&start))
+            .await;
+        assert_eq!(status, 200);
+        let mut proof = sign(&mut auth, &challenge["options"]);
+        proof
+            .as_object_mut()
+            .unwrap()
+            .extend(start.as_object().unwrap().clone());
+        browser.csrf = "invalid".into();
+        assert_eq!(
+            browser
+                .send(
+                    "POST",
+                    &format!("route-requests/{first_id}/deny"),
+                    Some(&proof)
+                )
+                .await
+                .0,
+            403
+        );
+        browser.csrf = header("x-bunny-hole-csrf: ");
+        let (status, _, denied) = browser
+            .send(
+                "POST",
+                &format!("route-requests/{first_id}/deny"),
+                Some(&proof),
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(denied["status"], "denied");
+        assert_eq!(
+            browser
+                .send(
+                    "POST",
+                    &format!("route-requests/{first_id}/deny"),
+                    Some(&proof)
+                )
+                .await
+                .0,
+            401
+        );
+
+        let start = json!({"verifier":"passkey","action":"request.confirm","subject":second_digest,"expectedRevision":3});
+        let (status, _, challenge) = browser
+            .send("POST", "commands/challenges", Some(&start))
+            .await;
+        assert_eq!(status, 200);
+        let mut proof = sign(&mut auth, &challenge["options"]);
+        proof
+            .as_object_mut()
+            .unwrap()
+            .extend(start.as_object().unwrap().clone());
+        let (status, _, authorization) = browser
+            .send(
+                "POST",
+                &format!("route-requests/{second_id}/confirm"),
+                Some(&proof),
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(authorization["status"], "authorized");
+        assert_eq!(authorization["policyRevision"], 4);
+        let (_, _, latest) = browser
+            .send(
+                "GET",
+                &format!("enrollments/{id}/route-requests?limit=100"),
+                None,
+            )
+            .await;
+        let statuses = latest["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["status"].as_str().unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(statuses, ["approved", "denied"].into_iter().collect());
+        server.abort();
+        let _ = server.await;
     }
 }
 

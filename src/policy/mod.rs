@@ -678,6 +678,8 @@ impl RouteSpec {
 pub enum RequestStatus {
     /// Waiting for one matching owner confirmation until `confirm_by`.
     Awaiting,
+    /// Ended by an explicit owner denial.
+    Denied,
     Approved,
     Expired,
     Revoked,
@@ -689,6 +691,7 @@ impl RequestStatus {
     fn as_str(&self) -> &'static str {
         match self {
             Self::Awaiting => "awaiting",
+            Self::Denied => "denied",
             Self::Approved => "approved",
             Self::Expired => "expired",
             Self::Revoked => "revoked",
@@ -699,6 +702,7 @@ impl RequestStatus {
     fn parse(text: &str) -> Option<Self> {
         [
             Self::Awaiting,
+            Self::Denied,
             Self::Approved,
             Self::Expired,
             Self::Revoked,

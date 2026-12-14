@@ -297,3 +297,15 @@ only failed proofs. Use the trusted peer address and a process-monotonic clock. 
 integration must establish client identity before enabling this policy behind the CDN.
 Never take a viewer-supplied forwarding header as identity. Table saturation refuses new
 identities for that purpose until the next window.
+
+### Owner route decisions
+
+The [HTTP API](../rfcs/control.openapi.yaml) lists requests per enrollment. Pages retain
+a bounded snapshot. A continuation token works once for the same enrollment and page
+size. Each confirm or deny command requires a fresh proof over the action, immutable
+request digest and current enrollment revision. A denial advances the revision and
+records a terminal decision without creating a dispatch authorization.
+[Schema 6](../../src/store/v6.sql) distinguishes denial from device release while
+retaining the existing open binding constraints. See the
+[policy tests](../../tests/grants.rs) and [HTTP tests](../../tests/owner.rs). The
+dashboard controls and device submission over the live session remain separate work.

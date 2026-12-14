@@ -30,6 +30,8 @@ const LIST: &str = "/api/v1/owner/enrollments";
 const START: &str = "/api/v1/owner/commands/challenges";
 const ITEMS: usize = 1024;
 const SNAPSHOTS: usize = 8;
+const ROUTE_SNAPSHOTS: usize = 4;
+const MAX_ROUTE_SNAPSHOT_ITEMS: usize = 4_352;
 const TTL: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
@@ -144,6 +146,111 @@ impl Pages {
     }
 }
 
+#[derive(Default)]
+pub(super) struct RoutePages(Vec<RouteSnapshot>);
+struct RouteSnapshot {
+    born: Instant,
+    tag: String,
+    next: String,
+    enrollment: String,
+    limit: usize,
+    offset: usize,
+    items: Vec<Value>,
+}
+
+#[derive(Default)]
+struct RouteQuery {
+    limit: Option<usize>,
+    token: Option<String>,
+}
+
+impl RouteQuery {
+    fn parse(raw: Option<&str>) -> Option<Self> {
+        let mut query = Self::default();
+        if let Some(raw) = raw {
+            for pair in raw.split('&') {
+                let (name, value) = pair.split_once('=')?;
+                match name {
+                    "limit"
+                        if query.limit.is_none() && value.bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        let limit = value.parse().ok()?;
+                        if !(1..=100).contains(&limit) {
+                            return None;
+                        }
+                        query.limit = Some(limit);
+                    }
+                    "pageToken" if query.token.is_none() && decode::<16>(value).is_some() => {
+                        query.token = Some(value.to_owned());
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        Some(query)
+    }
+}
+
+impl RoutePages {
+    fn page(
+        &mut self,
+        enrollment: &EnrollmentId,
+        query: RouteQuery,
+        load: impl FnOnce() -> Option<Vec<Value>>,
+    ) -> Output {
+        self.0.retain(|entry| entry.born.elapsed() < TTL);
+        let enrollment = enrollment.to_string();
+        let limit = query.limit.unwrap_or(50);
+        let Some(next) = opaque() else {
+            return internal();
+        };
+        let mut snapshot =
+            if let Some(token) = query.token {
+                let Some(index) = self.0.iter().position(|s| {
+                    s.next == token && s.enrollment == enrollment && s.limit == limit
+                }) else {
+                    return invalid();
+                };
+                self.0.swap_remove(index)
+            } else {
+                let Some(tag) = opaque() else {
+                    return internal();
+                };
+                let Some(items) = load() else {
+                    return internal();
+                };
+                if items.len() > MAX_ROUTE_SNAPSHOT_ITEMS {
+                    return error(503, "busy");
+                }
+                RouteSnapshot {
+                    born: Instant::now(),
+                    tag,
+                    next: String::new(),
+                    enrollment,
+                    limit,
+                    offset: 0,
+                    items,
+                }
+            };
+        let end = (snapshot.offset + limit).min(snapshot.items.len());
+        let more = end < snapshot.items.len();
+        let body = json!({
+            "items":snapshot.items[snapshot.offset..end],
+            "snapshot":snapshot.tag,
+            "nextPageToken":more.then_some(&next)
+        });
+        if more {
+            if self.0.len() >= ROUTE_SNAPSHOTS {
+                return error(503, "busy");
+            }
+            snapshot.offset = end;
+            snapshot.next = next;
+            self.0.push(snapshot);
+        }
+        reply(200, body)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Command {
@@ -247,6 +354,53 @@ fn render_grant(grant: &crate::policy::GrantView) -> Value {
     })
 }
 
+fn render_route_request(request: &crate::policy::RouteRequestView) -> Value {
+    let public = match &request.public {
+        crate::policy::PublicBinding::Http(hostname) => {
+            json!({"protocol":"http","hostname":hostname.as_str()})
+        }
+        crate::policy::PublicBinding::Tcp(port) => json!({"protocol":"tcp","port":port.get()}),
+        crate::policy::PublicBinding::Udp(port) => json!({"protocol":"udp","port":port.get()}),
+    };
+    let destination = match &request.destination {
+        crate::policy::Destination::Http(address) => json!({
+            "scheme":"http","address":address.ip().to_string(),"port":address.port()
+        }),
+        crate::policy::Destination::Https {
+            address,
+            server_name,
+            trust_root,
+        } => json!({
+            "scheme":"https","address":address.ip().to_string(),"port":address.port(),
+            "serverName":server_name.as_str(),"trustRootSha256":hex(&trust_root.0)
+        }),
+        crate::policy::Destination::Tcp(address) => json!({
+            "scheme":"tcp","address":address.ip().to_string(),"port":address.port()
+        }),
+        crate::policy::Destination::Udp(address) => json!({
+            "scheme":"udp","address":address.ip().to_string(),"port":address.port()
+        }),
+    };
+    json!({
+        "id":request.id.to_string(), "digest":hex(request.digest.as_bytes()),
+        "enrollmentId":request.enrollment.to_string(), "grantId":request.grant.to_string(),
+        "operationId":request.operation.to_string(), "policyRevision":request.policy_revision,
+        "public":public, "destination":destination,
+        "privateNetwork":request.private_network, "persistent":request.persistent,
+        "lifetimeSeconds":request.lifetime,
+        "status":match request.status {
+            crate::policy::RequestStatus::Awaiting => "awaiting",
+            crate::policy::RequestStatus::Denied => "denied",
+            crate::policy::RequestStatus::Approved => "approved",
+            crate::policy::RequestStatus::Expired => "expired",
+            crate::policy::RequestStatus::Revoked => "revoked",
+            crate::policy::RequestStatus::Released => "released",
+        },
+        "createdAt":request.created_at, "confirmBy":request.confirm_by,
+        "expiresAt":request.expires_at
+    })
+}
+
 fn create_grant(
     authority: &OwnerAuthority,
     store: &mut Store,
@@ -330,7 +484,9 @@ fn command(
     let Some(
         action @ (OwnerAction::ApproveEnrollment
         | OwnerAction::RevokeEnrollment
-        | OwnerAction::ChangeGrant),
+        | OwnerAction::ChangeGrant
+        | OwnerAction::ConfirmRequest
+        | OwnerAction::DenyRequest),
     ) = OwnerAction::parse(&input.action)
     else {
         return invalid();
@@ -364,6 +520,7 @@ fn command(
     enum Target {
         Grant(crate::policy::GrantId),
         Enrollment(EnrollmentId),
+        Request(crate::policy::RequestId),
     }
     let target = match action {
         OwnerAction::ChangeGrant => path
@@ -371,6 +528,17 @@ fn command(
             .and_then(|s| s.strip_suffix("/revoke"))
             .and_then(crate::policy::GrantId::parse)
             .map(Target::Grant),
+        OwnerAction::ConfirmRequest | OwnerAction::DenyRequest => {
+            let suffix = if action == OwnerAction::ConfirmRequest {
+                "/confirm"
+            } else {
+                "/deny"
+            };
+            path.strip_prefix("/api/v1/owner/route-requests/")
+                .and_then(|s| s.strip_suffix(suffix))
+                .and_then(crate::policy::RequestId::parse)
+                .map(Target::Request)
+        }
         OwnerAction::ApproveEnrollment | OwnerAction::RevokeEnrollment => {
             let suffix = if action == OwnerAction::ApproveEnrollment {
                 "/approve"
@@ -405,6 +573,26 @@ fn command(
     }
     let id = match target {
         Target::Grant(id) => return grant_result(store.revoke_grant(proof, &id, now), 200),
+        Target::Request(id) => {
+            return if action == OwnerAction::ConfirmRequest {
+                match store.confirm_route(proof, &id, now) {
+                    Ok(decision) => reply(
+                        200,
+                        json!({
+                            "version":decision.version(), "requestId":decision.request().to_string(),
+                            "status":"authorized", "policyRevision":decision.policy_revision(),
+                            "expiresAt":decision.expires_at()
+                        }),
+                    ),
+                    Err(error) => policy_error(error),
+                }
+            } else {
+                match store.deny_route(proof, &id, now) {
+                    Ok(request) => reply(200, render_route_request(&request)),
+                    Err(error) => policy_error(error),
+                }
+            };
+        }
         Target::Enrollment(id) => id,
     };
     let result = if action == OwnerAction::ApproveEnrollment {
@@ -426,6 +614,22 @@ fn command(
     }
 }
 
+fn policy_error(failure: PolicyError) -> Output {
+    match failure {
+        PolicyError::NotFound => error(404, "not-found"),
+        PolicyError::Expired => error(410, "expired"),
+        PolicyError::WrongAction | PolicyError::WrongSubject | PolicyError::SignerRevoked => {
+            error(403, "unauthorized")
+        }
+        PolicyError::StaleRevision
+        | PolicyError::AlreadyDecided
+        | PolicyError::Revoked
+        | PolicyError::NotActive
+        | PolicyError::ClockJump => error(409, "conflict"),
+        _ => internal(),
+    }
+}
+
 fn rotated(mut result: Output, token: Option<SessionToken>, remaining: u64) -> Output {
     if let Some(token) = token {
         result.headers_mut().insert(
@@ -441,10 +645,19 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
         return error(401, "unauthorized");
     };
     let path = req.uri().path().to_owned();
-    let Some(query) = Query::parse(req.uri().query()) else {
-        return invalid();
+    let query_text = req.uri().query().map(str::to_owned);
+    let route_list =
+        path.starts_with("/api/v1/owner/enrollments/") && path.ends_with("/route-requests");
+    let query = if route_list {
+        None
+    } else {
+        let Some(query) = Query::parse(req.uri().query()) else {
+            return invalid();
+        };
+        Some(query)
     };
-    if path != LIST && req.uri().query().is_some() {
+    let allows_query = req.method() == Method::GET && (path == LIST || route_list);
+    if req.uri().query().is_some() && !allows_query {
         return invalid();
     }
     let write = if req.method() == Method::POST {
@@ -484,6 +697,7 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
     let authority = site.owner.clone();
     let reserved = site.reserved.clone();
     let pages: Arc<Mutex<Pages>> = site.pages.clone();
+    let route_pages: Arc<Mutex<RoutePages>> = site.route_pages.clone();
     site.database
         .run(move |store| {
             let Ok(clock) = SystemTime::now().duration_since(UNIX_EPOCH) else {
@@ -540,13 +754,37 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
                 overview(store, &authority, &checked.session)
             } else if path == LIST {
                 match pages.lock() {
-                    Ok(mut pages) => pages.page(query, || {
+                    Ok(mut pages) => pages.page(query.expect("enrollment list query"), || {
                         store
                             .dashboard_enrollments(&checked.session, now, ITEMS + 1)
                             .ok()
                             .map(|items| items.iter().map(render).collect())
                     }),
                     Err(_) => internal(),
+                }
+            } else if route_list {
+                let Some(route_query) = RouteQuery::parse(query_text.as_deref()) else {
+                    return invalid();
+                };
+                let Some(id) = path
+                    .strip_prefix("/api/v1/owner/enrollments/")
+                    .and_then(|s| s.strip_suffix("/route-requests"))
+                    .and_then(EnrollmentId::parse)
+                else {
+                    return invalid();
+                };
+                match store.dashboard_enrollment(&checked.session, &id, now) {
+                    Err(crate::store::EnrollmentError::NotFound) => error(404, "not-found"),
+                    Err(_) => internal(),
+                    Ok(_) => match route_pages.lock() {
+                        Ok(mut pages) => pages.page(&id, route_query, || {
+                            store
+                                .dashboard_route_requests(&checked.session, &id, now)
+                                .ok()
+                                .map(|items| items.iter().map(render_route_request).collect())
+                        }),
+                        Err(_) => internal(),
+                    },
                 }
             } else if let Some(id) = path
                 .strip_prefix("/api/v1/owner/enrollments/")

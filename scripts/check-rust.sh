@@ -876,10 +876,22 @@ sed 's/metadata.mode() \& 0o077 != 0/false/' src/api/server.rs > "$work/src/api/
 require_failed_test api::server::tests::private_der_requires_owner_only_regular_files --lib
 cp src/api/server.rs "$work/src/api/server.rs"
 
+# Denial requires a distinct signed action and remains distinguishable from release.
+sed 's/OwnerAction::DenyRequest/OwnerAction::ConfirmRequest/' src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test owner_denial_is_terminal_and_advances_the_current_enrollment_revision --test grants
+sed 's/if self.denied {/if false {/' src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test owner_denial_is_terminal_and_advances_the_current_enrollment_revision --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
+# A page token cannot follow the owner to another device.
+sed 's/s.enrollment == enrollment/true/' src/api/server/devices.rs > "$work/src/api/server/devices.rs"
+require_failed_test dashboard::route_request_dashboard_is_enrollment_scoped_and_decisions_need_fresh_proofs --test owner
+cp src/api/server/devices.rs "$work/src/api/server/devices.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 148 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 148), ran $rejected" >&2
+[ "$rejected" -ge 151 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 151), ran $rejected" >&2
   exit 1
 }
 

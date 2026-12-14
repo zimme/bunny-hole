@@ -489,11 +489,10 @@ paths:
       operationId: listEnrollmentRouteRequests
       summary: List route requests for owner review
       description: |
-        The policy store currently returns the full retained set, oldest first;
-        open requests are bounded by grant quotas, and ended request retention
-        is bounded by the policy store. This page wrapper is proposed so large
-        retained histories do not become unbounded HTTP responses. The adapter
-        must implement a stable snapshot before advertising pagination.
+        Returns an owner-authenticated, enrollment-scoped snapshot. Each page has
+        at most 100 records; opaque single-use page tokens are bound to that
+        enrollment and snapshot and expire after one minute. At most four route
+        snapshots are held per host.
       security: [{ OwnerCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/EnrollmentId"
@@ -542,6 +541,39 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "410": { $ref: "#/components/responses/Gone" }
         "422": { $ref: "#/components/responses/PolicyDenied" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/route-requests/{requestId}/deny:
+    post:
+      tags: [Owner policy]
+      operationId: denyRouteRequest
+      summary: Deny exactly one waiting route request
+      description: |
+        OwnerAction request.deny is bound to the immutable request digest and
+        current enrollment revision. Denial is terminal, advances the owning
+        enrollment revision, creates no authorization and cannot alter the
+        device's requested destination.
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/Origin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OwnerCommandProof" }
+      responses:
+        "200":
+          description: The terminal denied route request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RouteRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "410": { $ref: "#/components/responses/Gone" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/v1/owner/audit:
@@ -819,6 +851,7 @@ components:
             enrollment.revoke,
             grant.change,
             request.confirm,
+            request.deny,
             passkey.register,
             passkey.remove,
           ]
@@ -964,14 +997,14 @@ components:
           required: [scheme, address]
           properties:
             scheme: { type: string, enum: [http, tcp, udp] }
-            address: { type: string, format: ipv4 }
+            address: { type: string, description: IPv4 or IPv6 literal. }
             port: { type: integer, minimum: 1, maximum: 65535 }
         - type: object
           additionalProperties: false
           required: [scheme, address, port, serverName, trustRootSha256]
           properties:
             scheme: { type: string, const: https }
-            address: { type: string, format: ipv4 }
+            address: { type: string, description: IPv4 or IPv6 literal. }
             port: { type: integer, minimum: 1, maximum: 65535 }
             serverName: { type: string, format: hostname, maxLength: 253 }
             trustRootSha256: {
@@ -1025,7 +1058,10 @@ components:
         privateNetwork: { type: boolean }
         persistent: { type: boolean }
         lifetimeSeconds: { type: integer, minimum: 1, maximum: 2592000 }
-        status: { type: string, enum: [awaiting, approved, expired, revoked, released] }
+        status: {
+          type: string,
+          enum: [awaiting, approved, denied, expired, revoked, released],
+        }
         createdAt: { $ref: "#/components/schemas/UnixSeconds" }
         confirmBy: {
           oneOf: [{ $ref: "#/components/schemas/UnixSeconds" }, { type: "null" }],
@@ -1146,4 +1182,4 @@ components:
             currentRevision: {
               oneOf: [{ type: integer, minimum: 0 }, { type: "null" }],
             }
-          description: Value-free typed error. Never echo keys, signature
+          description: Value-free typed error. Never echo keys, signatures or credentials.

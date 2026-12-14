@@ -1179,9 +1179,74 @@ fn a_confirmation_binds_exactly_one_request() {
         host.store().confirm_route(for_a, &b.id, NOW),
         Err(PolicyError::WrongSubject)
     );
+    let deny_a = host.command(OwnerAction::DenyRequest, a.digest, revision, NOW);
+    assert_eq!(
+        host.store().deny_route(deny_a, &b.id, NOW),
+        Err(PolicyError::WrongSubject)
+    );
     assert_eq!(host.authorization(&b.id, NOW), Err(PolicyError::NotActive));
     host.confirm(&device, &a, NOW).unwrap();
     assert_eq!(host.authorization(&b.id, NOW), Err(PolicyError::NotActive));
+}
+
+#[test]
+fn owner_denial_is_terminal_and_advances_the_current_enrollment_revision() {
+    let mut host = Host::new("owner-denial");
+    let device = host.active_device(3);
+    host.grant(&device, &tcp_grant(3100, 3109, Consent::Confirm))
+        .unwrap();
+    let pending = host
+        .request(&device, 1, tcp_route(Some(3100), 22), NOW)
+        .unwrap();
+    let revision = host.revision(&device.enrollment);
+    let denial = host.command(OwnerAction::DenyRequest, pending.digest, revision, NOW);
+    let denied = host
+        .store()
+        .deny_route(denial, &pending.id, NOW + 1)
+        .unwrap();
+    assert_eq!(denied.status, RequestStatus::Denied);
+    assert_eq!(host.revision(&device.enrollment), revision + 1);
+    assert_eq!(
+        host.authorization(&pending.id, NOW + 1),
+        Err(PolicyError::AlreadyDecided)
+    );
+    assert_eq!(
+        host.store()
+            .device_route_request(&device.public, &device.enrollment, &pending.id, NOW + 1)
+            .unwrap()
+            .status,
+        RequestStatus::Denied
+    );
+
+    let stale_confirmation = host.command(
+        OwnerAction::ConfirmRequest,
+        pending.digest,
+        revision,
+        NOW + 2,
+    );
+    assert_eq!(
+        host.store()
+            .confirm_route(stale_confirmation, &pending.id, NOW + 2),
+        Err(PolicyError::StaleRevision)
+    );
+    let repeated_denial = host.command(
+        OwnerAction::DenyRequest,
+        pending.digest,
+        revision + 1,
+        NOW + 2,
+    );
+    assert_eq!(
+        host.store()
+            .deny_route(repeated_denial, &pending.id, NOW + 2),
+        Err(PolicyError::AlreadyDecided)
+    );
+
+    let reader = host.reader();
+    let events = host.store().policy_audit(reader.owner()).unwrap();
+    assert_eq!(
+        events.last().map(|event| event.event.as_str()),
+        Some("route-denied")
+    );
 }
 
 #[test]
@@ -2002,7 +2067,7 @@ fn schema_enforces_terminal_states_and_immutable_terms() {
                  grant_id, zeroblob(16), intent, policy_revision, protocol, hostname,
                  public_port, scheme, address, port, server_name, trust_root,
                  private_network, persistent, lifetime, 'approved', created_at, confirm_by,
-                 expires_at FROM route_requests WHERE id = ?1",
+                 expires_at, 0 FROM route_requests WHERE id = ?1",
             [id(revoked.id.as_bytes())],
         ),
         "route requests require an active grant",
@@ -2050,7 +2115,7 @@ fn policy_survives_restart() {
     host.revoke_grant(&device, &ssh, NOW);
 
     host.restart();
-    assert_eq!(host.store().schema_version(), Ok(5));
+    assert_eq!(host.store().schema_version(), Ok(6));
     // Unchanged except for the enrollment revision it was read at.
     let reread = host.authorization(&web.id, NOW + 1).unwrap();
     assert_eq!(reread.policy_revision(), 4);
@@ -2115,7 +2180,7 @@ fn a_version_two_database_upgrades_with_zero_revisions() {
         .unwrap();
     }
     let store = Store::open(&path, &host, BUSY).unwrap();
-    assert_eq!(store.schema_version(), Ok(5));
+    assert_eq!(store.schema_version(), Ok(6));
     drop(store);
     let revision: i64 = raw(&path)
         .query_row("SELECT revision FROM enrollments", [], |r| r.get(0))
@@ -2684,7 +2749,7 @@ fn schema_enforces_limits_protocols_and_unique_open_bindings() {
                  coalesce(?2, grant_id), randomblob(16), intent, policy_revision, protocol,
                  hostname, coalesce(?3, public_port), scheme, address, port, server_name,
                  trust_root, private_network, persistent, lifetime, status, created_at,
-                 confirm_by, expires_at FROM route_requests WHERE id = ?1",
+                 confirm_by, expires_at, 0 FROM route_requests WHERE id = ?1",
             rusqlite::params![id.as_bytes().as_slice(), grant, public_port],
         )
     };

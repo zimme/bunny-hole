@@ -32,6 +32,7 @@ struct Management {
     owner: Arc<crate::owner::OwnerAuthority>,
     readers: tokio::sync::Semaphore,
     pages: Arc<std::sync::Mutex<devices::Pages>>,
+    route_pages: Arc<std::sync::Mutex<devices::RoutePages>>,
     identity: Arc<crate::identity::HostIdentity>,
     database: Database<crate::store::Store>,
     sessions: Arc<crate::session::SessionOwner>,
@@ -118,6 +119,7 @@ async fn handle(
     if path == "/api/v1/owner/overview"
         || path == "/api/v1/owner/enrollments"
         || path.starts_with("/api/v1/owner/enrollments/")
+        || path.starts_with("/api/v1/owner/route-requests/")
         || path.starts_with("/api/v1/owner/grants/")
         || path == "/api/v1/owner/commands/challenges"
     {
@@ -341,6 +343,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         owner: Arc::new(owner),
         readers: tokio::sync::Semaphore::new(32),
         pages: Default::default(),
+        route_pages: Default::default(),
         identity: Arc::new(state.identity),
         database,
         sessions: sessions.clone(),
