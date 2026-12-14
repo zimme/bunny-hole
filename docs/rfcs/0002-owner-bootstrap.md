@@ -55,8 +55,8 @@ requests no identifying attestation. Invalid or consumed proofs cannot grant a s
 The dashboard signs in with a separate passkey assertion. A refresh or a new tab can
 resume a session without a passkey for up to 15 minutes of inactivity and four hours
 total. Sign-in sets two secure, host-only, HTTP-only cookies with strict same-site
-policy. The second holds the session's random CSRF value. A bodyless POST to
-`/api/v1/owner/sign-in/resume` verifies the exact origin and both cookies before
+policy. The second holds the session's random CSRF value. A POST without a request body
+to `/api/v1/owner/sign-in/resume` verifies the exact origin and both cookies before
 returning that value in a no-store response header. The dashboard keeps its copy in
 memory. All mutations still require an explicit CSRF header. Sign-out invalidates the
 session and expires both cookies. Sessions created before the second cookie was added
