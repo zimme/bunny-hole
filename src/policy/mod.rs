@@ -961,3 +961,34 @@ impl From<rusqlite::Error> for PolicyError {
         Self::Store(error.into())
     }
 }
+
+#[test]
+fn dashboard_route_digest_matches_the_approved_terms() {
+    let request = RouteRequestView {
+        id: RequestId::from_bytes([1; 16]),
+        digest: ObjectDigest([0; 32]),
+        enrollment: EnrollmentId::parse("enr_00112233445566778899aabbccddeeff").unwrap(),
+        grant: GrantId::from_bytes([3; 16]),
+        operation: OperationId::from_bytes([4; 16]),
+        policy_revision: 2,
+        public: PublicBinding::Tcp(NonZeroU16::new(3100).unwrap()),
+        destination: Destination::Tcp("127.0.0.1:22".parse().unwrap()),
+        private_network: false,
+        persistent: false,
+        lifetime: 60,
+        status: RequestStatus::Awaiting,
+        created_at: 1700000000,
+        confirm_by: Some(1700000020),
+        expires_at: 1700000060,
+    };
+    let actual: String = request
+        .compute_digest()
+        .0
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        actual,
+        "8f5a7b7a41bc5a3eb8c645084bc9ffb398b72aadcf0014b30e744f13d65773ef"
+    );
+}

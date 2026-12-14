@@ -308,4 +308,7 @@ records a terminal decision without creating a dispatch authorization.
 [Schema 6](../../src/store/v6.sql) distinguishes denial from device release while
 retaining the existing open binding constraints. See the
 [policy tests](../../tests/grants.rs) and [HTTP tests](../../tests/owner.rs). The
-dashboard controls and device submission over the live session remain separate work.
+[dashboard](../../dashboard/app.js) reviews pending requests for the selected device and
+checks the exact public binding, origin, TLS settings and lifetime against the signed
+subject before asking for a passkey. Device submission over the live session remains
+separate work.

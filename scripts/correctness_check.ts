@@ -1,6 +1,14 @@
 /** Mutation witnesses ensure the security tests actually detect weakened controls. */
 const mutations = [
   {
+    source: "dashboard/grants.js",
+    before: "if (subject !== route.digest) {",
+    after: "if (false) {",
+    test: "tests/dashboard_test.ts",
+    witness:
+      "dashboard route decisions bind the reviewed ports, address, device and revision",
+  },
+  {
     source: "apps/connector/main.ts",
     before: "  for (const name of input.required ?? []) required(flags, name);",
     after: "  // Mutation: skip required options.",

@@ -1,4 +1,4 @@
-import { grantCreationDigest, grantDigest } from "./digest.js";
+import { grantCreationDigest, grantDigest, routeDigest } from "./digest.js";
 
 export async function createGrant(
   enrollment,
@@ -70,6 +70,48 @@ export async function revokeGrant(
     throw Error("Grant details changed. Refresh before revoking.");
   }
   const action = "grant.change";
+  return await signedDecision(
+    enrollment,
+    action,
+    subject,
+    `/owner/grants/${encodeURIComponent(grant.id)}/revoke`,
+    request,
+    getAssertion,
+  );
+}
+
+export async function decideRoute(
+  enrollment,
+  route,
+  choice,
+  { request, getAssertion },
+) {
+  if (
+    enrollment.status !== "active" || route.enrollmentId !== enrollment.id ||
+    route.status !== "awaiting" || !["confirm", "deny"].includes(choice)
+  ) throw Error("Refresh the request before deciding.");
+  const subject = await routeDigest(route);
+  if (subject !== route.digest) {
+    throw Error("Route details changed. Refresh before deciding.");
+  }
+  return await signedDecision(
+    enrollment,
+    "request." + choice,
+    subject,
+    `/owner/route-requests/${encodeURIComponent(route.id)}/${choice}`,
+    request,
+    getAssertion,
+  );
+}
+
+async function signedDecision(
+  enrollment,
+  action,
+  subject,
+  path,
+  request,
+  getAssertion,
+) {
   const challenge = await request("/owner/commands/challenges", {
     method: "POST",
     body: JSON.stringify({
@@ -86,10 +128,10 @@ export async function revokeGrant(
     challenge.scope.expectedRevision !== enrollment.revision ||
     challenge.options?.verifier !== "passkey"
   ) {
-    throw Error("Mismatched grant challenge. No grant was revoked.");
+    throw Error("Mismatched command challenge. No action was taken.");
   }
   const assertion = await getAssertion(challenge.options);
-  return await request(`/owner/grants/${encodeURIComponent(grant.id)}/revoke`, {
+  return await request(path, {
     method: "POST",
     body: JSON.stringify({
       ceremony: challenge.options.ceremony,

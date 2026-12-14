@@ -135,3 +135,72 @@ export async function grantDigest(enrollmentId, grant) {
     ...grantFields(grant),
   ]);
 }
+
+function addressBytes(ip) {
+  if (!ip.includes(":")) {
+    const octets = ip.split(".");
+    if (
+      octets.length !== 4 ||
+      octets.some((n) =>
+        !/^\d{1,3}$/.test(n) || Number(n) > 255 || String(Number(n)) !== n
+      )
+    ) throw Error("Invalid IPv4 address.");
+    return Uint8Array.from(octets, Number);
+  }
+  if (
+    !/^[a-f0-9:]+$/.test(ip) ||
+    new URL("http://[" + ip + "]/").hostname !== "[" + ip + "]"
+  ) throw Error("Invalid IPv6 address.");
+  const [left, right] = ip.split("::");
+  const a = left ? left.split(":") : [], b = right ? right.split(":") : [];
+  const words = [...a, ...Array(8 - a.length - b.length).fill("0"), ...b];
+  return Uint8Array.from(
+    words.flatMap((w) => [parseInt(w, 16) >> 8, parseInt(w, 16) & 255]),
+  );
+}
+
+export async function routeDigest(r) {
+  const port = (n) => {
+    if (!Number.isInteger(n) || n < 1 || n > 65535) throw Error("Invalid route port.");
+    return Uint8Array.of(n >> 8, n & 255);
+  };
+  const d = r.destination, p = r.public;
+  if (
+    !["http", "tcp", "udp"].includes(p.protocol) ||
+    (p.protocol === "http"
+      ? !["http", "https"].includes(d.scheme)
+      : p.protocol !== d.scheme) ||
+    typeof r.privateNetwork !== "boolean" || typeof r.persistent !== "boolean" ||
+    ![r.lifetimeSeconds, r.expiresAt, r.policyRevision].every((n) =>
+      Number.isSafeInteger(n) && n >= 0
+    )
+  ) throw Error("Invalid route terms.");
+  const tls = d.scheme === "https";
+  if (tls && (!/^[a-f0-9]{64}$/.test(d.trustRootSha256) || !d.serverName)) {
+    throw Error("Invalid TLS destination.");
+  }
+  const fields = [
+    idBytes(r.id, "req_"),
+    idBytes(r.enrollmentId, "enr_"),
+    idBytes(r.grantId, "grt_"),
+    bytes(p.protocol),
+    p.protocol === "http" ? bytes(p.hostname) : port(p.port),
+    bytes(d.scheme),
+    addressBytes(d.address),
+    port(d.port),
+    bytes(tls ? d.serverName : ""),
+    tls
+      ? Uint8Array.from(d.trustRootSha256.match(/../g), (v) => parseInt(v, 16))
+      : new Uint8Array(),
+    Uint8Array.of(Number(r.privateNetwork), Number(r.persistent)),
+    integer(r.lifetimeSeconds, 8),
+    integer(r.expiresAt, 8),
+    integer(r.policyRevision, 8),
+  ];
+  const parts = [];
+  for (const field of fields) pushBytes(parts, field);
+  return await objectDigest(
+    "route-request",
+    Uint8Array.from(parts.flatMap((x) => [...x])),
+  );
+}

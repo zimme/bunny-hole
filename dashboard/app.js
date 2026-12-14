@@ -1,5 +1,10 @@
 import { digest } from "./digest.js";
-import { createGrant, createGrantListLoader, revokeGrant } from "./grants.js";
+import {
+  createGrant,
+  createGrantListLoader,
+  decideRoute,
+  revokeGrant,
+} from "./grants.js";
 const API = "/api/v1";
 let csrf = null;
 let loadedEnrollments = [];
@@ -47,6 +52,7 @@ function showLogin() {
   loadedEnrollments = [];
   $("grant-device").value = "";
   grantListLoader.clear();
+  void loadRoutes("");
   refreshGrantForm();
   for (const id of ["devices", "activity", "reservations", "notice"]) {
     $(id).replaceChildren();
@@ -297,9 +303,122 @@ function renderGrantList(state) {
     host.append(row);
   }
 }
+let routeGeneration = 0;
+async function loadRoutes(id) {
+  const generation = ++routeGeneration,
+    host = $("request-list"),
+    message = $("request-message");
+  host.replaceChildren();
+  message.textContent = id
+    ? "Loading requests…"
+    : "Choose an active device to review requests.";
+  if (!id) return;
+  try {
+    let token = null, snapshot = null;
+    const pending = [];
+    for (let page = 0; page < 44; page++) {
+      const result = await req(
+        `/owner/enrollments/${encodeURIComponent(id)}/route-requests?limit=100` +
+          (token ? "&pageToken=" + encodeURIComponent(token) : ""),
+      );
+      if (generation !== routeGeneration) return;
+      if (
+        !result.snapshot || (snapshot && result.snapshot !== snapshot) ||
+        !Array.isArray(result.items) || result.items.length > 100 ||
+        result.items.some((r) => r.enrollmentId !== id)
+      ) throw Error("Invalid request list. Refresh to try again.");
+      snapshot = result.snapshot;
+      pending.push(...result.items.filter((r) => r.status === "awaiting"));
+      token = result.nextPageToken;
+      if (!token) break;
+    }
+    if (token) throw Error("Request history is too large to review.");
+    message.textContent = pending.length
+      ? "Check the destination and terms before approving."
+      : "No requests awaiting approval.";
+    for (const r of pending) {
+      const d = r.destination, p = r.public;
+      const row = text("article", "grant-item", ""),
+        details = text("div", "grant-item-details", "");
+      const ip = d.address.includes(":") ? "[" + d.address + "]" : d.address;
+      details.append(
+        text(
+          "strong",
+          "",
+          p.protocol.toUpperCase() + " " +
+            (p.protocol === "http" ? p.hostname : p.port) + " → " + d.scheme + "://" +
+            ip + ":" + d.port,
+        ),
+        text(
+          "span",
+          "meta",
+          [
+            r.privateNetwork ? "Private network" : "Loopback",
+            r.persistent ? "Persistent" : "Temporary",
+            r.lifetimeSeconds + " seconds",
+            "Expires " + new Date(r.expiresAt * 1000).toLocaleString(),
+            "Decide by " + new Date(r.confirmBy * 1000).toLocaleString(),
+          ].join(" · "),
+        ),
+      );
+      if (d.scheme === "https") {
+        details.append(
+          text(
+            "span",
+            "meta",
+            "TLS name " + d.serverName + " · Trust root SHA-256 " + d.trustRootSha256,
+          ),
+        );
+      }
+      row.append(details);
+      const buttons = [];
+      for (const choice of ["confirm", "deny"]) {
+        const button = text(
+          "button",
+          choice === "deny" ? "danger" : "",
+          choice === "deny" ? "Deny" : "Approve",
+        );
+        buttons.push(button);
+        button.type = "button";
+        button.addEventListener("click", async () => {
+          if (generation !== routeGeneration || $("grant-device").value !== id) return;
+          const enrollment = loadedEnrollments.find((e) => e.id === id);
+          if (!enrollment) return;
+          for (const b of buttons) b.disabled = true;
+          try {
+            await decideRoute(enrollment, r, choice, { request: req, getAssertion });
+            if (generation !== routeGeneration) return;
+            note(
+              choice === "deny"
+                ? "Request denied."
+                : "Request approved. This does not confirm a live tunnel.",
+            );
+            await load();
+          } catch (error) {
+            if (generation === routeGeneration) {
+              note(error.message + " Refresh before trying again.", true);
+            }
+          }
+        });
+        row.append(button);
+      }
+      host.append(row);
+    }
+  } catch (error) {
+    if (generation !== routeGeneration) return;
+    host.replaceChildren();
+    message.textContent = error.message || "Unable to load route requests.";
+  }
+}
 const grantListLoader = createGrantListLoader(req, renderGrantList);
-function loadSelectedGrantList() {
-  return grantListLoader.load($("grant-device").value);
+async function loadSelectedGrantList() {
+  const id = $("grant-device").value;
+  // The host accepts one management database job at a time. Invalidate the
+  // old selection before waiting so a late reply cannot restore its buttons.
+  void loadRoutes("");
+  const selection = routeGeneration;
+  await grantListLoader.load(id);
+  if (selection === routeGeneration && id) await loadRoutes(id);
 }
 async function mutate(e, action) {
   if (
@@ -520,7 +639,7 @@ async function load() {
       picker.replaceChildren(new Option("No active devices", ""));
       picker.disabled = true;
       refreshGrantForm();
-      await grantListLoader.load("");
+      await Promise.all([grantListLoader.load(""), loadRoutes("")]);
       host.append(
         text(
           "div",
@@ -583,7 +702,7 @@ async function load() {
     }
     loadedEnrollments = active;
     refreshGrantForm();
-    await grantListLoader.load(picker.value);
+    await loadSelectedGrantList();
   } catch (e) {
     host.replaceChildren(text("div", "empty", e.message));
   }

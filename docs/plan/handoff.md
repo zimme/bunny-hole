@@ -19,14 +19,15 @@ for first registration, sign-in, device review, approval, grant creation, revoca
 logout. Grant creation defaults to temporary loopback routes and confirmation per
 request. A grant alone exposes no service. The host drains durable disconnect work at
 startup, after device revocation and every two seconds to recover abandoned requests.
-The API lists active grants and supports individual grant revocation. The
-[foreground QUIC connector](../development.md#rust-connector-check) authenticates and
-monitors a session. Next, carry device route requests over this session and connect the
-application listener to a current authorization. Tie lease changes and revocation to
-dispatch and cancellation before exposing a public listener. Then exercise the packaged
-host and connector together on Compose. The release workflow still targets the reference
-images. The Release environment has one required reviewer and permits stable and
-evaluation tags. Recheck those protections before tagging.
+The dashboard lists active grants and supports individual grant revocation. It also
+[reviews pending requests](control.md#owner-route-decisions) with a fresh passkey proof
+per decision. The [foreground QUIC connector](../development.md#rust-connector-check)
+authenticates and monitors a session. Next, carry device route requests over this
+session and connect the application listener to a current authorization. Tie lease
+changes and revocation to dispatch and cancellation before exposing a public listener.
+Then exercise the packaged host and connector together on Compose. The release workflow
+still targets the reference images. The Release environment has one required reviewer
+and permits stable and evaluation tags. Recheck those protections before tagging.
 
 The sections below record earlier checkpoints and their original assignments.
 

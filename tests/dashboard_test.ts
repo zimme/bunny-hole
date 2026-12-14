@@ -1,8 +1,14 @@
 import { assert, assertEquals } from "./assert.ts";
-import { digest, grantCreationDigest, grantDigest } from "../dashboard/digest.js";
+import {
+  digest,
+  grantCreationDigest,
+  grantDigest,
+  routeDigest,
+} from "../dashboard/digest.js";
 import {
   createGrant,
   createGrantListLoader,
+  decideRoute,
   revokeGrant,
 } from "../dashboard/grants.js";
 
@@ -429,6 +435,13 @@ Deno.test("dashboard exchanges the offline signature for a distinct registration
           scope: { purpose: "command", ...JSON.parse(String(options.body)) },
         });
       }
+      if (path.includes("/route-requests?")) {
+        return Response.json({
+          snapshot: "page",
+          items: [sampleRoute],
+          nextPageToken: null,
+        });
+      }
       if (path.endsWith("/grants")) {
         return Response.json(options.method === "POST" ? { id: "synthetic" } : []);
       }
@@ -496,7 +509,12 @@ Deno.test("dashboard exchanges the offline signature for a distinct registration
         "/api/v1/owner/enrollments/enr_00112233445566778899aabbccddeeff/grants",
       ),
     );
+    assertEquals(field("request-list").childNodes.length, 1);
+    const grantIndex = calls.findIndex((path) => path.endsWith("/grants"));
+    const requestIndex = calls.findIndex((path) => path.includes("/route-requests?"));
+    assert(grantIndex >= 0 && requestIndex > grantIndex);
     await field("sign-out").click();
+    assertEquals(field("request-list").childNodes.length, 0);
     assert(field("workspace").hidden);
     assertEquals(field("devices").childNodes.length, 0);
   } finally {
@@ -504,5 +522,69 @@ Deno.test("dashboard exchanges the offline signature for a distinct registration
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else Reflect.deleteProperty(globalThis, key);
     }
+  }
+});
+
+const sampleRoute = {
+  id: "req_" + "01".repeat(16),
+  enrollmentId: "enr_00112233445566778899aabbccddeeff",
+  grantId: "grt_" + "03".repeat(16),
+  public: { protocol: "tcp", port: 3100 },
+  destination: { scheme: "tcp", address: "127.0.0.1", port: 22 },
+  privateNetwork: false,
+  persistent: false,
+  lifetimeSeconds: 60,
+  expiresAt: 1700000060,
+  policyRevision: 2,
+  status: "awaiting",
+  confirmBy: 1700000020,
+};
+Deno.test("dashboard route decisions bind the reviewed ports, address, device and revision", async () => {
+  const route = { ...sampleRoute, digest: await routeDigest(sampleRoute) };
+  assertEquals(
+    route.digest,
+    "8f5a7b7a41bc5a3eb8c645084bc9ffb398b72aadcf0014b30e744f13d65773ef",
+  );
+  const device = { id: route.enrollmentId, revision: 7, status: "active" };
+  for (const choice of ["confirm", "deny"]) {
+    const paths: string[] = [];
+    const deps = {
+      request: (path: string, opts: { body: string }) => {
+        paths.push(path);
+        const data = JSON.parse(opts.body);
+        assertEquals(data.subject, route.digest);
+        assertEquals(data.expectedRevision, 7);
+        assertEquals(data.action, "request." + choice);
+        return {
+          scope: { purpose: "command", ...data },
+          options: { ceremony: "proof", verifier: "passkey" },
+        };
+      },
+      getAssertion: () => ({}),
+    };
+    await decideRoute(device, route, choice, deps);
+    assertEquals(paths, [
+      "/owner/commands/challenges",
+      "/owner/route-requests/" + route.id + "/" + choice,
+    ]);
+    for (
+      const changed of [
+        { destination: { ...route.destination, port: 23 } },
+        { public: { ...route.public, port: 3101 } },
+        { destination: { ...route.destination, address: "::1" } },
+        { privateNetwork: true },
+        { persistent: true },
+        { enrollmentId: "enr_" + "02".repeat(16) },
+      ]
+    ) {
+      let rejected = false;
+      try {
+        await decideRoute(device, { ...route, ...changed }, choice, deps);
+      } catch {
+        rejected = true;
+      }
+      assert(rejected);
+    }
+    assertEquals(paths.length, 2);
   }
 });
