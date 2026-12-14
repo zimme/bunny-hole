@@ -50,6 +50,11 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
         .unwrap()
         .write_all(&cert.signing_key.serialize_der())
         .unwrap();
+    let app = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
     let config = HostConfig {
         domain: "example.test".into(),
         quic: Some(crate::config::QuicHostConfig {
@@ -61,7 +66,7 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
         }),
         state_dir: dir.join("host"),
         management_listen: target,
-        application_listen: "127.0.0.1:0".parse().unwrap(),
+        application_listen: app,
         owner_public_key: PublicKey::from_slice(
             ed25519_dalek::SigningKey::from_bytes(&[13; 32])
                 .verifying_key()
@@ -211,6 +216,14 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
                 GrantSpec {
                     scope: GrantScope::Tcp(PortRange::new(ingress.port(), ingress.port()).unwrap()),
                     consent: crate::Consent::Automatic,
+                    ..spec.clone()
+                },
+            ),
+            (
+                3,
+                GrantSpec {
+                    scope: GrantScope::Http(Hostname::parse("api.example.test").unwrap()),
+                    consent: crate::Consent::Automatic,
                     ..spec
                 },
             ),
@@ -327,6 +340,68 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
         while TcpStream::connect(ingress).await.is_ok() {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
+    })
+    .await
+    .unwrap();
+    let web = submit(
+        &local,
+        crate::cli::parse(&[
+            "http",
+            &origin.local_addr().unwrap().port().to_string(),
+            "--name",
+            "api",
+        ])
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(web.contains("serving api.example.test"), "{web}");
+    timeout(Duration::from_secs(8), async {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let rejected = || async {
+            let mut socket = TcpStream::connect(app).await.unwrap();
+            socket
+                .write_all(b"GET / HTTP/1.1\r\nHost: other.example.test\r\n\r\n")
+                .await
+                .unwrap();
+            let mut data = String::new();
+            socket.read_to_string(&mut data).await.unwrap();
+            assert!(data.starts_with("HTTP/1.1 404"));
+        };
+        rejected().await;
+        let mut viewer = TcpStream::connect(app).await.unwrap();
+        let request = concat!(
+            "GET /events HTTP/1.1\r\n",
+            "Host: api.example.test\r\n",
+            "X-Forwarded-Host: forged\r\n\r\n"
+        );
+        viewer.write_all(request.as_bytes()).await.unwrap();
+        let (mut service, _) = origin.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(service.read_u8().await.unwrap());
+            assert!(head.len() < 8192);
+        }
+        let head = String::from_utf8(head).unwrap();
+        assert!(head.starts_with("GET /events HTTP/1.1"));
+        assert!(!head.contains("forged"));
+        service
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: ping\n\n")
+            .await
+            .unwrap();
+        let mut data = Vec::new();
+        while !data.ends_with(b"data: ping\n\n") {
+            data.push(viewer.read_u8().await.unwrap());
+            assert!(data.len() < 8192);
+        }
+        let request = web.split_whitespace().next().unwrap();
+        assert!(
+            submit(&local, crate::cli::parse(&["stop", request]).unwrap())
+                .await
+                .unwrap()
+                .ends_with(" Released")
+        );
+        assert!(service.read_u8().await.is_err());
     })
     .await
     .unwrap();

@@ -31,7 +31,7 @@ lists the exact finished portion. Treat the examples as design targets.
 | [x]  | A02 → A03 → A04                      | A new device can be verified and granted exact rights. Approval races fail closed. A02 [enrollment](../../tests/enrollment.rs), A03 [owner](../../tests/owner.rs) and A04 [grant](../../tests/grants.rs) tests pass with review fixes; descriptor HTTPS serving moved to A07. Open: see [handoff](handoff.md).                                                                                                                               |
 | [ ]  | R01 → A05 → A06                      | Versioned frames, one authenticated session owner, conditional route leases. Partial: R01 done ([transport tests](../../tests/transport.rs)); A05 done ([session tests](../../tests/sessions.rs)) over QUIC and WSS. A06 durable reservations and lease/quarantine sweep implemented ([lease test](../../tests/grants.rs)), runtime provisioning and dispatch integration remain.                                                            |
 | [ ]  | A07, C02                             | [Proposed API](../rfcs/control.openapi.yaml), [contract tests](../../tests/rust_control_contract_test.ts) and [admission limits](../../src/api/mod.rs) exist. [Local pairing](../../src/client/tests.rs) and [host process](../../tests/control.rs) tests cover pending registration. Signed status reads are available. [Dashboard device commands](../rfcs/0002-owner-bootstrap.md) are wired. Grants and session integration remain open. |
-| [ ]  | R02, R03 → R04, R05, R06 → R07 → R08 | [QUIC](../../tests/quic.rs) and [inner TLS over WSS](../../tests/wss.rs) have local transport tests. [TCP forwarding](../../tests/tcp.rs) still needs live lease cancellation and dispatch integration. [HTTP and SSE](../../tests/http_bridge.rs) and [UDP](../../tests/udp.rs) have isolated bridge tests. Live dispatch, load and hosted validation remain open.                                                                          |
+| [ ]  | R02, R03 → R04, R05, R06 → R07 → R08 | [QUIC](../../tests/quic.rs) and [inner TLS over WSS](../../tests/wss.rs) have local transport tests. The [client test](../../src/client/tests.rs) forwards temporary TCP and HTTP routes over QUIC on loopback, including SSE and release. [UDP](../../tests/udp.rs) has isolated bridge tests. Lease renewal, UDP dispatch, load and hosted validation remain open.                                                                         |
 | [ ]  | C03 → C04, C05 → C06                 | Two CLI callers share a session. An owner sees and controls actual exposure.                                                                                                                                                                                                                                                                                                                                                                 |
 | [ ]  | C07 → C08                            | Compose and Kubernetes apply independent deltas and survive discovery failures.                                                                                                                                                                                                                                                                                                                                                              |
 | [ ]  | O03 → O05, O06, O07 → G1             | Offline packaged deployment and recovery pass without live credentials.                                                                                                                                                                                                                                                                                                                                                                      |
@@ -40,11 +40,11 @@ lists the exact finished portion. Treat the examples as design targets.
 
 **Next parallel assignments.** The control owner can freeze the A07 OpenAPI contract
 while the route owner connects A06 to session cancellation and the provisioning worker.
-The forwarding owner can exercise the R04 stream pump against real lease events and
-connect the HTTP and UDP bridges to admitted sessions. An independent reviewer should
-check the inner TLS and lease boundaries before public traffic. Keep C09 behind the
-executable and local control protocol. See the [coordination handoff](handoff.md) for
-deployment gates.
+The forwarding owner can test renewal and revocation during active HTTP and TCP streams
+and connect the UDP bridge to admitted sessions. An independent reviewer should check
+the inner TLS and lease boundaries before public traffic. Keep C09 behind the executable
+and local control protocol. See the [coordination handoff](handoff.md) for deployment
+gates.
 
 **First demonstration.** After A07, C02–C06, R02 and the HTTP portion of R05, use local
 certificates, a fake provisioner and SQLite. Pair with a test owner, grant a single

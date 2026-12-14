@@ -13,7 +13,7 @@ use http::header::{
     CONNECTION, CONTENT_LENGTH, HOST, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION, TE, TRAILER,
     TRANSFER_ENCODING, UPGRADE,
 };
-use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
@@ -36,7 +36,7 @@ const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: u64 = 1024 * 1024 * 1024;
 
 type BoxError = Box<dyn Error + Send + Sync>;
-type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
+pub(crate) type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
 
 /// A validated public hostname and the fixed origin endpoint for its route.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -192,7 +192,7 @@ where
     }
 }
 
-async fn forward_request<C, CFut, O>(
+pub(crate) async fn forward_request<C, CFut, O>(
     request: Request<Incoming>,
     route: HttpRoute,
     connect: C,
@@ -236,20 +236,8 @@ where
     sanitize_request_headers(request.headers_mut(), &route.public_host, &route.origin)?;
     validate_headers(request.headers())?;
     let is_head = request.method() == Method::HEAD;
-    let path = request.uri().path_and_query().map_or("/", |p| p.as_str());
-    let origin_authority = format_origin_authority(&route.origin);
-    let uri: Uri = format!(
-        "{}://{}{}",
-        match route.origin.scheme {
-            OriginScheme::Http => "http",
-            OriginScheme::Https => "https",
-        },
-        origin_authority,
-        path
-    )
-    .parse()
-    .map_err(|_| HttpError::InvalidRoute)?;
-    *request.uri_mut() = uri;
+    // Preserve the validated origin-form target. The low-level HTTP/1 sender
+    // writes the URI verbatim and the next hop rejects absolute-form requests.
     let (parts, incoming) = request.into_parts();
     let body = Limited::new(
         incoming,
@@ -269,8 +257,13 @@ where
     ))
     .await
     .map_err(|_| HttpError::OriginUnavailable)?;
+    let mut stop = cancel.clone();
     let task = ConnectionTask(Some(tokio::spawn(async move {
-        let _ = connection.await;
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => {},
+            _ = connection => {},
+        }
     })));
     let response = tokio::select! {
         biased;
@@ -394,7 +387,7 @@ fn validate_request<B>(
     Ok(())
 }
 
-fn exact_public_host(authority: &str) -> Result<&str, HttpError> {
+pub(crate) fn exact_public_host(authority: &str) -> Result<&str, HttpError> {
     if authority.is_empty()
         || authority.contains('@')
         || authority
@@ -445,15 +438,6 @@ fn canonical_origin_host(value: &str) -> Result<String, HttpError> {
         Ok(ip) => Ok(ip.to_string()),
         Err(_) => canonical_dns_name(value),
     }
-}
-
-fn format_origin_authority(origin: &Origin) -> String {
-    let host = if origin.host.contains(':') {
-        format!("[{}]", origin.host)
-    } else {
-        origin.host.clone()
-    };
-    format!("{host}:{}", origin.port)
 }
 
 fn validate_headers(headers: &HeaderMap) -> Result<(), HttpError> {
@@ -579,7 +563,7 @@ fn is_internal_or_forwarding(name: &HeaderName) -> bool {
         || name == "x-real-ip"
 }
 
-fn empty_response(status: StatusCode) -> Response<ProxyBody> {
+pub(crate) fn empty_response(status: StatusCode) -> Response<ProxyBody> {
     let mut response = Response::new(
         Empty::<Bytes>::new()
             .map_err(|never| match never {})

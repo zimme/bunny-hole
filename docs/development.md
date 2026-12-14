@@ -520,6 +520,20 @@ default socket supports stale file recovery. On SIGTERM or Ctrl-C the host stops
 accepting HTTP work and gives active requests up to two seconds to finish. A failed
 drain results in a nonzero exit.
 
+### Local HTTP check
+
+Bind the host application listener to loopback and pair a direct QUIC connector. For a
+management origin of `https://bunny-hole.example.test`, grant the device automatic,
+temporary HTTP access to `api.example.test` with a loopback destination. Allow a
+one-hour route lifetime and leave more than an hour on the grant. Start an HTTP service
+on connector loopback port 8080 and run `bunny-hole http 8080 --name api`.
+
+Wait for the serving response. From the host network namespace, send
+`curl -N -H 'Host: api.example.test' http://127.0.0.1:8081/events` with the actual
+application listener port and path. Stop it with `bunny-hole stop <request-id>`. This
+check lasts at most 60 seconds. It does not configure DNS, TLS or public ingress.
+Approval after a pending decision does not start forwarding automatically.
+
 ### Local TCP check
 
 This development check requires a direct QUIC host and a paired connector. Set

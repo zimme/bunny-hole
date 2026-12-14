@@ -27,7 +27,7 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
-    async fn check<T: Send + 'static>(
+    pub(super) async fn check<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Store, &SessionHandle, u64) -> Option<T> + Send + 'static,
     ) -> Option<T> {
@@ -95,7 +95,7 @@ impl Runtime {
         Some(())
     }
 
-    async fn current(&self, auth: &Authorization) -> bool {
+    pub(super) async fn current(&self, auth: &Authorization) -> bool {
         let a = auth.clone();
         self.check(move |store, h, now| store.dispatch_authorization(&a, h, now).ok())
             .await

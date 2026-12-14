@@ -33,6 +33,22 @@ pub(super) async fn serve(
         let exchange = async {
             let command = commands::read::<_, Command>(&mut stream).await?;
             let reply = match command {
+                Command::AttachHttpV1 {
+                    request,
+                    hostname,
+                    local,
+                } => {
+                    if let Some(id) = RequestId::parse(&request)
+                        && runtime
+                            .attach_http(id, hostname.clone(), local, &mut routes)
+                            .await
+                            .is_some()
+                    {
+                        Reply::ServingV1 { request, hostname }
+                    } else {
+                        Reply::RefusedV1
+                    }
+                }
                 Command::AttachTcpV1 {
                     request,
                     public,

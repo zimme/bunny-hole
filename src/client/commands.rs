@@ -13,6 +13,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "command", deny_unknown_fields)]
 pub(crate) enum Command {
+    AttachHttpV1 {
+        request: String,
+        hostname: String,
+        local: Port,
+    },
     AttachTcpV1 {
         request: String,
         public: Port,
@@ -47,6 +52,10 @@ pub(crate) enum Command {
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(tag = "reply", deny_unknown_fields)]
 pub(crate) enum Reply {
+    ServingV1 {
+        request: String,
+        hostname: String,
+    },
     ListeningV1 {
         request: String,
         public: Port,
@@ -232,10 +241,16 @@ async fn exchange(session: &impl ReliableSession, cmd: &Command) -> io::Result<R
 pub(crate) async fn relay(
     session: &impl ReliableSession,
     mut rx: tokio::sync::mpsc::Receiver<super::ipc::Call>,
-    registry: super::relay::TcpRegistry,
+    registry: super::relay::Registry,
+    management: &str,
 ) {
     while let Some(call) = rx.recv().await {
-        if call.reply.is_closed() || matches!(call.command, Command::AttachTcpV1 { .. }) {
+        if call.reply.is_closed()
+            || matches!(
+                call.command,
+                Command::AttachHttpV1 { .. } | Command::AttachTcpV1 { .. }
+            )
+        {
             continue;
         }
         if let Command::ReleaseV1 { request } = &call.command
@@ -248,8 +263,56 @@ pub(crate) async fn relay(
         else {
             continue;
         };
-        if matches!(reply, Reply::ListeningV1 { .. }) {
+        if matches!(reply, Reply::ServingV1 { .. } | Reply::ListeningV1 { .. }) {
             continue;
+        }
+        if let (
+            Command::HttpV1 {
+                name: Some(label),
+                local,
+                persistent: false,
+                ..
+            },
+            Reply::RequestV1 {
+                request,
+                binding,
+                status: Decision::Approved,
+            },
+        ) = (&call.command, &reply)
+            && let Some(zone) = management.strip_prefix("https://bunny-hole.")
+            && let hostname = format!("{label}.{zone}")
+            && Hostname::parse(&hostname).is_ok()
+            && !label.contains('.')
+            && binding == &format!("https://{hostname}")
+            && let Some(id) = RequestId::parse(request)
+            && !call.reply.is_closed()
+            && registry.remember(id, *local, Port::new(80).unwrap(), Some(hostname.clone()))
+        {
+            let attach = Command::AttachHttpV1 {
+                request: request.clone(),
+                hostname: hostname.clone(),
+                local: *local,
+            };
+            if let Ok(Ok(Reply::ServingV1 {
+                request: ack,
+                hostname: bound,
+            })) = tokio::time::timeout(Duration::from_secs(1), exchange(session, &attach)).await
+                && ack == *request
+                && bound == hostname
+            {
+                if call
+                    .reply
+                    .send(Reply::ServingV1 {
+                        request: ack,
+                        hostname: bound,
+                    })
+                    .is_err()
+                {
+                    registry.forget(&id);
+                }
+                continue;
+            }
+            registry.forget(&id);
         }
         if let (
             Command::TcpV1 {
@@ -267,7 +330,7 @@ pub(crate) async fn relay(
             && binding == &format!("tcp/{public}")
             && let Some(id) = RequestId::parse(request)
             && !call.reply.is_closed()
-            && registry.remember(id, *local, *public)
+            && registry.remember(id, *local, *public, None)
         {
             let attach = Command::AttachTcpV1 {
                 request: request.clone(),
@@ -305,6 +368,13 @@ pub async fn submit(
 ) -> Result<String, &'static str> {
     let cmd = Command::from_intent(intent)?;
     match super::ipc::call(config, cmd).await? {
+        Reply::ServingV1 { request, hostname }
+            if RequestId::parse(&request).is_some() && Hostname::parse(&hostname).is_ok() =>
+        {
+            Ok(format!(
+                "{request} serving {hostname} on host loopback for up to 60 seconds"
+            ))
+        }
         Reply::ListeningV1 { request, public } if RequestId::parse(&request).is_some() => Ok(
             format!("{request} listening on host loopback 127.0.0.1:{public} for up to 60 seconds"),
         ),

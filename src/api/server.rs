@@ -25,12 +25,15 @@ use std::{
 };
 use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 
+mod application;
 mod commands;
 mod devices;
 mod enrollment;
 mod listener;
 mod owner;
 struct Management {
+    application: application::Registry,
+    loopback_application: bool,
     tcp_loopback: bool,
     route_jobs: Arc<tokio::sync::Semaphore>,
     owner: Arc<crate::owner::OwnerAuthority>,
@@ -199,7 +202,8 @@ async fn handle(
 
 async fn serve(
     listener: TcpListener,
-    management: Option<Arc<Management>>,
+    site: Arc<Management>,
+    is_management: bool,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> io::Result<()> {
     let mut tasks = JoinSet::new();
@@ -232,16 +236,30 @@ async fn serve(
             }
             Err(e) => return Err(e),
         };
-        let site = management.clone();
+        let site = site.clone();
         tasks.spawn(async move {
             let service = service_fn(move |request| {
                 let site = site.clone();
-                async move { Ok::<_, Infallible>(handle(peer.ip(), request, site.as_deref()).await) }
+                async move {
+                    use http_body_util::BodyExt;
+                    let response = if is_management {
+                        handle(peer.ip(), request, Some(&site))
+                            .await
+                            .map(|body| body.map_err(|never| match never {}).boxed_unsync())
+                    } else {
+                        site.application.serve(request).await
+                    };
+                    Ok::<_, Infallible>(response)
+                }
             });
             let mut http = http1::Builder::new();
-            http.keep_alive(false).max_headers(64).max_buf_size(16384);
+            http.timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(5))
+                .keep_alive(false)
+                .max_headers(64)
+                .max_buf_size(16384);
             let _ = timeout(
-                Duration::from_secs(5),
+                Duration::from_secs(if is_management { 5 } else { 60 }),
                 http.serve_connection(TokioIo::new(socket), service),
             )
             .await;
@@ -374,6 +392,8 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         .await
         .map_err(|_| io::Error::other("disconnect recovery failed"))?;
     let site = Arc::new(Management {
+        application: Default::default(),
+        loopback_application: application.local_addr()?.ip().is_loopback(),
         tcp_loopback: config.quic.as_ref().is_some_and(|c| c.tcp_loopback),
         route_jobs: Arc::new(tokio::sync::Semaphore::new(32)),
         zone: domain,
@@ -399,8 +419,8 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         Box::new(OsEntropy),
     ));
     let (closing, drain) = tokio::sync::watch::channel(false);
-    let management = serve(management, Some(site.clone()), drain.clone());
-    let application = serve(application, None, drain);
+    let management = serve(management, site.clone(), true, drain.clone());
+    let application = serve(application, site.clone(), false, drain);
     tokio::pin!(management, application);
     let result = tokio::select! {
         result=&mut management=>result,
@@ -513,8 +533,7 @@ async fn serve_quic(
     }
 }
 
-/// Keep the authenticated control stream for heartbeat and the route-less QUIC
-/// session alive. Data-plane dispatch is intentionally not connected yet.
+/// Run authenticated heartbeats and route dispatch for one session generation.
 async fn serve_authenticated_quic(
     session: crate::quic::QuicSession,
     mut control: crate::quic::QuicStream,

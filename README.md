@@ -6,8 +6,10 @@ status. The opt-in QUIC connector shares one session across local CLI callers. Y
 [request and release routes](docs/development.md#review-a-route-request) and review
 their decisions in the dashboard. An
 [opt-in TCP check](docs/development.md#local-tcp-check) forwards between two loopback
-ports over QUIC for up to one minute. The HTTP application listener still returns 404.
-Public forwarding and deployment to Bunny remain unfinished.
+ports over QUIC for up to one minute. The
+[local HTTP check](docs/development.md#local-http-check) streams HTTP and server-sent
+events for an exact hostname. Public forwarding and deployment to Bunny remain
+unfinished.
 
 See the [runtime decision](docs/decisions/rust-runtime.md),
 [implementation plan](docs/plan/README.md) and

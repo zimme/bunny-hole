@@ -239,7 +239,15 @@ The [HTTP bridge tests](../../tests/http_bridge.rs) cover an event delivered bef
 origin finishes, application headers, internal header removal, exact authority, method
 restrictions, header saturation and oversized declared responses. The caller must supply
 a verified origin connection and revalidate the lease. Public WebSocket upgrades, a
-production HTTPS origin adapter and live listener dispatch remain open.
+production HTTPS origin adapter and hosted dispatch remain open.
+
+The [client integration test](../../src/client/tests.rs) forwards a request through the
+loopback application socket over authenticated QUIC, rejects a different hostname,
+strips spoofed forwarding headers and delivers an event before the origin closes. The
+connector accepts the HTTP stream marker only for a locally registered HTTP request. The
+22-byte header contains `BHH1`, the raw 16-byte request ID and the big-endian value 80.
+The connector chooses the destination from the local command. Both hops validate the
+Host header and preserve the origin-form request target.
 
 The [UDP bridge tests](../../tests/udp.rs) include loopback QUIC datagrams and a
 connected local UDP origin. Association admission still belongs to the session owner. It

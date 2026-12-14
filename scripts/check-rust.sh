@@ -907,10 +907,17 @@ sed 's/if entry.expires <= now {/if false {/' src/client/relay.rs > "$work/src/c
 require_failed_test client::relay::tests::tcp_origin_is_fixed_by_the_local_request --lib
 cp src/client/relay.rs "$work/src/client/relay.rs"
 
+# HTTP must never cross protocol boundaries or select another service port.
+sed 's/if entry.hostname.is_some() != http {/if false {/' src/client/relay.rs > "$work/src/client/relay.rs"
+require_failed_test client::relay::tests::tcp_origin_is_fixed_by_the_local_request --lib
+sed 's/if http \&\& port != 80 {/if false {/' src/client/relay.rs > "$work/src/client/relay.rs"
+require_failed_test client::relay::tests::preamble_requires_magic_and_a_nonzero_binding --lib
+cp src/client/relay.rs "$work/src/client/relay.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 157 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 157), ran $rejected" >&2
+[ "$rejected" -ge 159 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 159), ran $rejected" >&2
   exit 1
 }
 

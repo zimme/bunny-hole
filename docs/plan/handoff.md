@@ -13,8 +13,9 @@ the [process test](../../tests/control.rs) exercises signed enrollment status.
 [TCP](../../tests/tcp.rs), [HTTP](../../tests/http_bridge.rs) and
 [UDP](../../tests/udp.rs) forwarding include library components. The
 [local TCP check](../development.md#local-tcp-check) also exercises the host and
-connector. The host still returns 404 for application traffic. Do not publish this as a
-working tunnel.
+connector. The [local HTTP check](../development.md#local-http-check) exercises the same
+session with an exact grant and streaming events. Application sockets outside loopback
+still return 404. Do not publish this as a working tunnel.
 
 The [owner dashboard](../rfcs/0002-owner-bootstrap.md) now uses the same SQLite owner
 for first registration, sign-in, device review, approval, grant creation, revocation and

@@ -113,13 +113,13 @@ pub(super) async fn run_at(
             if let Err(reason)=heartbeat::probe(&mut control,nonce).await{return reason}
             ready();
             let (tx,rx)=tokio::sync::mpsc::channel(16);
-            let registry=super::relay::TcpRegistry::default();
+            let registry=super::relay::Registry::default();
             let (_stop,cancel)=crate::quic::cancel_pair();
             tokio::select!{
              reason=heartbeat::monitor(&mut control,nonce)=>reason,
              _=ipc.serve(tx)=>crate::transport::CloseReason::Internal,
              _=super::relay::serve(&session,registry.clone(),cancel)=>crate::transport::CloseReason::Unavailable,
-             _=super::commands::relay(&session,rx,registry.clone())=>crate::transport::CloseReason::Internal,
+             _=super::commands::relay(&session,rx,registry.clone(),&pin.management_origin)=>crate::transport::CloseReason::Internal,
             }
         }=>reason,
     };
