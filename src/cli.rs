@@ -36,6 +36,9 @@ pub enum Intent {
         persistent: bool,
     },
     Status,
+    Start {
+        request: String,
+    },
     RouteStatus {
         request: String,
     },
@@ -98,6 +101,11 @@ pub fn parse(args: &[&str]) -> Result<Intent, ParseError> {
         "status" => {
             ensure_no_args(&args[1..])?;
             Ok(Intent::Status)
+        }
+        "start" if args.len() == 2 && crate::policy::RequestId::parse(args[1]).is_some() => {
+            Ok(Intent::Start {
+                request: args[1].to_owned(),
+            })
         }
         "stop" => parse_stop(&args[1..]),
         _ => Err(ParseError::UnknownCommand),
@@ -294,6 +302,12 @@ mod tests {
         );
         assert_eq!(parse(&["status"]), Ok(Intent::Status));
         let id = "req_00000000000000000000000000000001";
+        assert_eq!(
+            parse(&["start", id]),
+            Ok(Intent::Start { request: id.into() })
+        );
+        assert!(parse(&["start", "bogus"]).is_err());
+        assert!(parse(&["start", id, "8080"]).is_err());
         assert_eq!(
             parse(&["status", id]),
             Ok(Intent::RouteStatus { request: id.into() })

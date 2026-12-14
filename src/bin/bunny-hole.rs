@@ -13,6 +13,7 @@ Usage
   bunny-hole tcp <local-port> [--public-port <port>] [--persistent]
   bunny-hole udp <local-port> [--public-port <port>] [--persistent]
   bunny-hole status [request-id]
+  bunny-hole start <request-id>
   bunny-hole stop <request-id>
 
 The local port selects the service on this device. A public port must be

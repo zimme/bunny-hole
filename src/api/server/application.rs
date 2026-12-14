@@ -41,34 +41,44 @@ impl Runtime {
         if !self.site.loopback_application || routes.len() >= 16 {
             return None;
         }
-        let name = hostname.clone();
-        let auth = self
+        let runtime = self.clone();
+        let (trigger, cancel) = cancel_pair();
+        let registration = self
             .check(move |store, h, now| {
-                let a = store.authorization(&id, now).ok()?;
-                if a.enrollment() != h.enrollment()
-                    || a.persistent()
-                    || !matches!(a.public(),PublicBinding::Http(host) if host.as_str()==name)
-                    || a.destination() != &Destination::local_http(local)
+                let auth = store.authorization(&id, now).ok()?;
+                let PublicBinding::Http(host) = auth.public() else {
+                    return None;
+                };
+                if auth.enrollment() != h.enrollment()
+                    || auth.persistent()
+                    || host.as_str() != hostname
+                    || auth.destination() != &Destination::local_http(local)
                 {
                     return None;
                 }
-                store.reserve_route(&a, h, now).ok()?;
-                store.activate_route(&a, h, true, true, now).ok()?;
-                Some(a)
+                // The store lock serializes all publishers. Readers recheck durable
+                // readiness under that same lock before opening a stream. Never
+                // hold the application registry lock during a SQLite operation.
+                let site = runtime.site.clone();
+                let lease = Arc::new(Lease {
+                    runtime,
+                    auth,
+                    cancel,
+                });
+                {
+                    let mut map = site.application.0.lock().ok()?;
+                    if map.contains_key(&hostname) || !h.is_current() {
+                        return None;
+                    }
+                    map.insert(hostname.clone(), Arc::downgrade(&lease));
+                }
+                let registration = Registration(lease, hostname);
+                let auth = &registration.0.auth;
+                store.reserve_route(auth, h, now).ok()?;
+                store.activate_route(auth, h, true, true, now).ok()?;
+                Some(registration)
             })
             .await?;
-        let (trigger, cancel) = cancel_pair();
-        let lease = Arc::new(Lease {
-            runtime: self.clone(),
-            auth,
-            cancel,
-        });
-        let mut map = self.site.application.0.lock().ok()?;
-        if map.contains_key(&hostname) || !self.handle.is_current() {
-            return None;
-        }
-        map.insert(hostname.clone(), Arc::downgrade(&lease));
-        let registration = Registration(lease, hostname);
         routes.spawn(async move {
             while registration.0.runtime.current(&registration.0.auth).await {
                 tokio::time::sleep(Duration::from_millis(500)).await;

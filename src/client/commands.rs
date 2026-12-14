@@ -13,6 +13,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "command", deny_unknown_fields)]
 pub(crate) enum Command {
+    StartV1 {
+        request: String,
+    },
     AttachHttpV1 {
         request: String,
         hostname: String,
@@ -113,6 +116,9 @@ impl Command {
                         persistent,
                     },
                 })
+            }
+            Intent::Start { request } if RequestId::parse(&request).is_some() => {
+                Ok(Self::StartV1 { request })
             }
             Intent::RouteStatus { request } if RequestId::parse(&request).is_some() => {
                 Ok(Self::QueryV1 { request })
@@ -238,12 +244,74 @@ async fn exchange(session: &impl ReliableSession, cmd: &Command) -> io::Result<R
     read(&mut stream).await
 }
 
+// Local-only, session-scoped intentions. A host reply cannot create a target.
+#[derive(Default)]
+struct Pending(std::collections::HashMap<String, (Command, String, std::time::Instant)>);
+impl Pending {
+    fn observe(
+        &mut self,
+        command: &Command,
+        reply: &Reply,
+        now: std::time::Instant,
+    ) -> Option<Command> {
+        self.0.retain(|_, (_, _, until)| now < *until);
+        let Reply::RequestV1 {
+            request,
+            binding,
+            status,
+        } = reply
+        else {
+            return None;
+        };
+        if let Command::StartV1 { request: expected } = command {
+            if request != expected {
+                return None;
+            }
+            let (_, original, _) = self.0.get(request)?;
+            if original != binding {
+                return None;
+            }
+            if *status == Decision::Awaiting {
+                return None;
+            }
+            let (intent, _, _) = self.0.remove(request)?;
+            return (*status == Decision::Approved).then_some(intent);
+        }
+        if *status == Decision::Awaiting
+            && self.0.len() < 64
+            && RequestId::parse(request).is_some()
+            && matches!(
+                command,
+                Command::HttpV1 {
+                    name: Some(_),
+                    persistent: false,
+                    ..
+                } | Command::TcpV1 {
+                    public: Some(_),
+                    persistent: false,
+                    ..
+                }
+            )
+        {
+            self.0.entry(request.clone()).or_insert_with(|| {
+                (
+                    command.clone(),
+                    binding.clone(),
+                    now + Duration::from_secs(300),
+                )
+            });
+        }
+        None
+    }
+}
+
 pub(crate) async fn relay(
     session: &impl ReliableSession,
     mut rx: tokio::sync::mpsc::Receiver<super::ipc::Call>,
     registry: super::relay::Registry,
     management: &str,
 ) {
+    let mut pending = Pending::default();
     while let Some(call) = rx.recv().await {
         if call.reply.is_closed()
             || matches!(
@@ -256,16 +324,29 @@ pub(crate) async fn relay(
         if let Command::ReleaseV1 { request } = &call.command
             && let Some(id) = RequestId::parse(request)
         {
+            pending.0.remove(request);
             registry.forget(&id);
         }
+        let outbound = match &call.command {
+            Command::StartV1 { request } => Command::QueryV1 {
+                request: request.clone(),
+            },
+            other => other.clone(),
+        };
         let Ok(Ok(reply)) =
-            tokio::time::timeout(Duration::from_secs(3), exchange(session, &call.command)).await
+            tokio::time::timeout(Duration::from_secs(3), exchange(session, &outbound)).await
         else {
             continue;
         };
         if matches!(reply, Reply::ServingV1 { .. } | Reply::ListeningV1 { .. }) {
             continue;
         }
+        let resumed = pending.observe(&call.command, &reply, std::time::Instant::now());
+        if matches!(call.command, Command::StartV1 { .. }) && resumed.is_none() {
+            let _ = call.reply.send(Reply::RefusedV1);
+            continue;
+        }
+        let intent = resumed.as_ref().unwrap_or(&call.command);
         if let (
             Command::HttpV1 {
                 name: Some(label),
@@ -278,7 +359,7 @@ pub(crate) async fn relay(
                 binding,
                 status: Decision::Approved,
             },
-        ) = (&call.command, &reply)
+        ) = (intent, &reply)
             && let Some(zone) = management.strip_prefix("https://bunny-hole.")
             && let hostname = format!("{label}.{zone}")
             && Hostname::parse(&hostname).is_ok()
@@ -326,7 +407,7 @@ pub(crate) async fn relay(
                 binding,
                 status: Decision::Approved,
             },
-        ) = (&call.command, &reply)
+        ) = (intent, &reply)
             && binding == &format!("tcp/{public}")
             && let Some(id) = RequestId::parse(request)
             && !call.reply.is_closed()
@@ -397,6 +478,76 @@ pub async fn submit(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_matching_explicit_start_consumes_a_pending_intent() {
+        let mut pending = Pending::default();
+        let now = std::time::Instant::now();
+        let request = RequestId::from_bytes([1; 16]).to_string();
+        let publish =
+            Command::from_intent(crate::cli::parse(&["http", "8080", "--name", "api"]).unwrap())
+                .unwrap();
+        let reply = |status, binding: &str| Reply::RequestV1 {
+            request: request.clone(),
+            binding: binding.into(),
+            status,
+        };
+        let name = "https://api.example.test";
+        let start = Command::StartV1 {
+            request: request.clone(),
+        };
+        let approved = reply(Decision::Approved, name);
+        assert!(pending.observe(&start, &approved, now).is_none());
+        let waiting = reply(Decision::Awaiting, name);
+        pending.observe(&publish, &waiting, now);
+        assert!(
+            pending
+                .observe(
+                    &Command::QueryV1 {
+                        request: request.clone()
+                    },
+                    &approved,
+                    now
+                )
+                .is_none()
+        );
+        assert!(
+            pending
+                .observe(
+                    &Command::StartV1 {
+                        request: RequestId::from_bytes([2; 16]).to_string()
+                    },
+                    &approved,
+                    now
+                )
+                .is_none()
+        );
+        assert!(
+            pending
+                .observe(
+                    &start,
+                    &reply(Decision::Approved, "https://other.example.test"),
+                    now
+                )
+                .is_none()
+        );
+        assert!(
+            matches!(pending.observe(&start,&approved,now),Some(Command::HttpV1{local,..}) if local.get()==8080)
+        );
+        assert!(pending.observe(&start, &approved, now).is_none());
+        pending.observe(&publish, &waiting, now);
+        assert!(
+            pending
+                .observe(&start, &approved, now + Duration::from_secs(300))
+                .is_none()
+        );
+        pending.observe(&publish, &waiting, now);
+        assert!(
+            pending
+                .observe(&start, &reply(Decision::Denied, name), now)
+                .is_none()
+        );
+        assert!(pending.observe(&start, &approved, now).is_none());
+    }
     use super::*;
     #[test]
     fn scoped_requests_never_take_an_origin_or_identity() {

@@ -511,7 +511,15 @@ dashboard. Use `bunny-hole status <request-id>` to read the decision and
 connector accepts local commands only from the same user. A second connector cannot take
 over its state directory while running. If a response is lost, check the dashboard
 before creating another request. There is no automatic replay. Approval alone does not
-open a viewer listener.
+open a viewer listener for requests that need confirmation.
+
+After the owner approves, run `bunny-hole start <request-id>` within five minutes of the
+original request in the same connector session. This works for temporary HTTP routes
+with explicit names and temporary TCP routes with explicit public ports. The connector
+keeps at most 64 pending requests. Start checks the original binding, uses the original
+local port and consumes the pending request once. Status is read-only. Wait for a
+serving or listening response before testing. If the connector restarted or the local
+entry expired, release the request and issue a new one.
 
 The default local socket is `control.sock` under the private state directory.
 `BUNNY_HOLE_CONTROL_SOCKET` can select an absolute path ending in `.sock` directly

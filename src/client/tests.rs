@@ -286,6 +286,11 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
     assert!(b.ends_with("tcp/3101 Awaiting"), "{b}");
     assert!(submit(&local, ask("3102")).await.is_err());
     let request = a.split_whitespace().next().unwrap();
+    assert!(
+        submit(&local, crate::cli::parse(&["start", request]).unwrap())
+            .await
+            .is_err()
+    );
     let released = submit(&local, crate::cli::parse(&["stop", request]).unwrap())
         .await
         .unwrap();

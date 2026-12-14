@@ -914,10 +914,19 @@ sed 's/if http \&\& port != 80 {/if false {/' src/client/relay.rs > "$work/src/c
 require_failed_test client::relay::tests::preamble_requires_magic_and_a_nonzero_binding --lib
 cp src/client/relay.rs "$work/src/client/relay.rs"
 
+# Explicit start consumes only the same unexpired local request.
+sed 's/if request != expected {/if false {/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::only_a_matching_explicit_start_consumes_a_pending_intent --lib
+sed 's/if original != binding {/if false {/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::only_a_matching_explicit_start_consumes_a_pending_intent --lib
+sed 's/now < \*until/now <= *until/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::only_a_matching_explicit_start_consumes_a_pending_intent --lib
+cp src/client/commands.rs "$work/src/client/commands.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 159 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 159), ran $rejected" >&2
+[ "$rejected" -ge 162 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 162), ran $rejected" >&2
   exit 1
 }
 
