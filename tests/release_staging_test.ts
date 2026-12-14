@@ -172,7 +172,7 @@ Deno.test("Rust evaluation publication uses the smoke-tested image only on prote
   );
 });
 
-Deno.test("Dev Container builds keep generated Dockerfiles inside the checkout", async () => {
+Deno.test("Dev Container builds keep each generated Dockerfile inside the checkout", async () => {
   for (const name of ["ci", "devcontainer", "release"]) {
     const workflow = parseDocument(
       await Deno.readTextFile(`.github/workflows/${name}.yml`),
