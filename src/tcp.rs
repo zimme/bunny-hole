@@ -31,6 +31,12 @@ impl std::fmt::Debug for TcpTarget {
 }
 
 impl TcpTarget {
+    pub(crate) fn from_connector_local_port(port: std::num::NonZeroU16) -> Self {
+        Self {
+            address: ([127, 0, 0, 1], port.get()).into(),
+        }
+    }
+
     /// Convert a current policy snapshot into the only target accepted by this module.
     /// The caller must recheck the authorization in the transaction that activates the
     /// forwarding effect, as required by A04/A06.

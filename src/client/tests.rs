@@ -53,6 +53,7 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
     let config = HostConfig {
         domain: "example.test".into(),
         quic: Some(crate::config::QuicHostConfig {
+            tcp_loopback: true,
             listen: direct,
             certificate_der: public.clone(),
             private_key_der: private,
@@ -144,6 +145,9 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
     );
     host.abort();
     let _ = host.await;
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let viewer_port = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ingress = viewer_port.local_addr().unwrap();
     {
         use crate::identity::{VerifiedStatusQuery, status_request_message};
         use crate::owner::{ObjectDigest, OwnerAction, OwnerAuthority, RelyingParty};
@@ -200,32 +204,44 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
             quota: 2,
             expires_at: now + 7200,
         };
-        let cmd = owner
-            .begin_key_command(
-                &mut stored.store,
-                OwnerAction::ChangeGrant,
-                spec.creation_digest(&id),
-                1,
-                now,
-                &mut OsEntropy,
-            )
-            .unwrap();
-        let sig = ed25519_dalek::SigningKey::from_bytes(&[13; 32])
-            .sign(&cmd.message(&pin.host_key))
-            .to_bytes();
-        let proof = owner
-            .finish_key_command(&mut stored.store, &cmd.ceremony, &sig, now)
-            .unwrap();
-        let reserved = Reserved::new(
-            Hostname::parse("example.test").unwrap(),
-            Hostname::parse(name).unwrap(),
-            vec![],
-            vec![],
-        );
-        stored
-            .store
-            .create_grant(proof, &id, &spec, &reserved, now, &mut OsEntropy)
-            .unwrap();
+        for (revision, spec) in [
+            (1, spec.clone()),
+            (
+                2,
+                GrantSpec {
+                    scope: GrantScope::Tcp(PortRange::new(ingress.port(), ingress.port()).unwrap()),
+                    consent: crate::Consent::Automatic,
+                    ..spec
+                },
+            ),
+        ] {
+            let cmd = owner
+                .begin_key_command(
+                    &mut stored.store,
+                    OwnerAction::ChangeGrant,
+                    spec.creation_digest(&id),
+                    revision,
+                    now,
+                    &mut OsEntropy,
+                )
+                .unwrap();
+            let sig = ed25519_dalek::SigningKey::from_bytes(&[13; 32])
+                .sign(&cmd.message(&pin.host_key))
+                .to_bytes();
+            let proof = owner
+                .finish_key_command(&mut stored.store, &cmd.ceremony, &sig, now)
+                .unwrap();
+            let reserved = Reserved::new(
+                Hostname::parse("example.test").unwrap(),
+                Hostname::parse(name).unwrap(),
+                vec![],
+                vec![],
+            );
+            stored
+                .store
+                .create_grant(proof, &id, &spec, &reserved, now, &mut OsEntropy)
+                .unwrap();
+        }
     }
     let host = tokio::spawn(server::run(config.clone()));
     assert_eq!(
@@ -281,6 +297,39 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
             ..
         }
     ));
+    drop(viewer_port);
+    let intent = crate::cli::parse(&[
+        "tcp",
+        &origin.local_addr().unwrap().port().to_string(),
+        "--public-port",
+        &ingress.port().to_string(),
+    ])
+    .unwrap();
+    let active = submit(&local, intent).await.unwrap();
+    assert!(active.contains("listening on host loopback"), "{active}");
+    timeout(Duration::from_secs(5), async {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut viewer = TcpStream::connect(ingress).await.unwrap();
+        viewer.write_all(b"ping").await.unwrap();
+        let (mut service, _) = origin.accept().await.unwrap();
+        let mut buf = [0; 4];
+        service.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ping");
+        service.write_all(b"pong").await.unwrap();
+        viewer.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"pong");
+        let request = active.split_whitespace().next().unwrap();
+        let stopped = submit(&local, crate::cli::parse(&["stop", request]).unwrap())
+            .await
+            .unwrap();
+        assert!(stopped.ends_with(" Released"));
+        assert!(matches!(service.read(&mut buf).await, Ok(0) | Err(_)));
+        while TcpStream::connect(ingress).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
     connector.abort();
     let _ = connector.await;
     assert!(!local.control_socket.exists());

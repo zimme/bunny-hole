@@ -900,10 +900,17 @@ sed 's/private_network: false,/private_network: true,/' src/client/commands.rs >
 require_failed_test client::commands::tests::scoped_requests_never_take_an_origin_or_identity --lib
 cp src/client/commands.rs "$work/src/client/commands.rs"
 
+# TCP streams cannot switch bindings or outlive their local registration.
+sed 's/if entry.public != public {/if false {/' src/client/relay.rs > "$work/src/client/relay.rs"
+require_failed_test client::relay::tests::tcp_origin_is_fixed_by_the_local_request --lib
+sed 's/if entry.expires <= now {/if false {/' src/client/relay.rs > "$work/src/client/relay.rs"
+require_failed_test client::relay::tests::tcp_origin_is_fixed_by_the_local_request --lib
+cp src/client/relay.rs "$work/src/client/relay.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 155 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 155), ran $rejected" >&2
+[ "$rejected" -ge 157 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 157), ran $rejected" >&2
   exit 1
 }
 

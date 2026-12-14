@@ -59,6 +59,15 @@ fn quic_settings_are_opt_in_and_must_be_complete() {
         Some("/etc/bunny-hole/quic-key.der")
     );
     assert_eq!(quic.authority, "quic.example.com");
+    assert!(!quic.tcp_loopback);
+    env.insert(TCP_LOOPBACK, "true");
+    assert!(host(&env).unwrap().quic.unwrap().tcp_loopback);
+    env.insert(TCP_LOOPBACK, "1");
+    assert_eq!(
+        host(&env),
+        Err(ConfigError::Invalid(TCP_LOOPBACK, Invalid::NotBoolean))
+    );
+    env.remove(TCP_LOOPBACK);
 
     env.remove(QUIC_KEY_DER);
     assert_eq!(

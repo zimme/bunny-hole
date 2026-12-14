@@ -15,17 +15,42 @@ use std::{
 use tokio::time::timeout;
 
 pub(super) async fn serve(
-    session: &impl ReliableSession,
+    session: Arc<crate::quic::QuicSession>,
     site: Arc<Management>,
     handle: Arc<SessionHandle>,
 ) -> CloseReason {
+    let runtime = super::listener::Runtime {
+        session: session.clone(),
+        site: site.clone(),
+        handle: handle.clone(),
+    };
+    let mut routes = tokio::task::JoinSet::new();
     loop {
+        while routes.try_join_next().is_some() {}
         let Ok(mut stream) = session.accept().await else {
             return CloseReason::Unavailable;
         };
         let exchange = async {
             let command = commands::read::<_, Command>(&mut stream).await?;
-            let reply = execute(site.clone(), handle.clone(), command).await;
+            let reply = match command {
+                Command::AttachTcpV1 {
+                    request,
+                    public,
+                    local,
+                } => {
+                    if let Some(id) = RequestId::parse(&request)
+                        && runtime
+                            .start(id, public, local, &mut routes)
+                            .await
+                            .is_some()
+                    {
+                        Reply::ListeningV1 { request, public }
+                    } else {
+                        Reply::RefusedV1
+                    }
+                }
+                other => execute(site.clone(), handle.clone(), other).await,
+            };
             commands::write(&mut stream, &reply).await
         };
         let _ = timeout(Duration::from_secs(3), exchange).await;

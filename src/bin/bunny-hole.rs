@@ -140,7 +140,7 @@ async fn main() -> ExitCode {
                     Err(_) => Err("connector unavailable without BUNNY_HOLE_STATE_DIR"),
                 };
                 match result {
-                    Ok(view) => println!("{view}. Forwarding is not active."),
+                    Ok(view) => println!("{view}"),
                     Err(error) => {
                         eprintln!("bunny-hole: {error}");
                         return ExitCode::from(69);

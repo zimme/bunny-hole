@@ -13,6 +13,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "command", deny_unknown_fields)]
 pub(crate) enum Command {
+    AttachTcpV1 {
+        request: String,
+        public: Port,
+        local: Port,
+    },
     HttpV1 {
         operation: String,
         local: Port,
@@ -42,6 +47,10 @@ pub(crate) enum Command {
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(tag = "reply", deny_unknown_fields)]
 pub(crate) enum Reply {
+    ListeningV1 {
+        request: String,
+        public: Port,
+    },
     RequestV1 {
         request: String,
         binding: String,
@@ -211,25 +220,82 @@ pub(crate) async fn read<S: AsyncReadExt + Unpin, T: serde::de::DeserializeOwned
     Ok(serde_json::from_slice(&body)?)
 }
 
+async fn exchange(session: &impl ReliableSession, cmd: &Command) -> io::Result<Reply> {
+    let mut stream = session
+        .open()
+        .await
+        .map_err(|_| io::ErrorKind::NotConnected)?;
+    write(&mut stream, cmd).await?;
+    read(&mut stream).await
+}
+
 pub(crate) async fn relay(
     session: &impl ReliableSession,
     mut rx: tokio::sync::mpsc::Receiver<super::ipc::Call>,
+    registry: super::relay::TcpRegistry,
 ) {
     while let Some(call) = rx.recv().await {
-        if call.reply.is_closed() {
+        if call.reply.is_closed() || matches!(call.command, Command::AttachTcpV1 { .. }) {
             continue;
         }
-        let exchange = async {
-            let mut s = session
-                .open()
-                .await
-                .map_err(|_| io::ErrorKind::NotConnected)?;
-            write(&mut s, &call.command).await?;
-            read::<_, Reply>(&mut s).await
-        };
-        if let Ok(Ok(reply)) = tokio::time::timeout(Duration::from_secs(4), exchange).await {
-            let _ = call.reply.send(reply);
+        if let Command::ReleaseV1 { request } = &call.command
+            && let Some(id) = RequestId::parse(request)
+        {
+            registry.forget(&id);
         }
+        let Ok(Ok(reply)) =
+            tokio::time::timeout(Duration::from_secs(3), exchange(session, &call.command)).await
+        else {
+            continue;
+        };
+        if matches!(reply, Reply::ListeningV1 { .. }) {
+            continue;
+        }
+        if let (
+            Command::TcpV1 {
+                local,
+                public: Some(public),
+                persistent: false,
+                ..
+            },
+            Reply::RequestV1 {
+                request,
+                binding,
+                status: Decision::Approved,
+            },
+        ) = (&call.command, &reply)
+            && binding == &format!("tcp/{public}")
+            && let Some(id) = RequestId::parse(request)
+            && !call.reply.is_closed()
+            && registry.remember(id, *local, *public)
+        {
+            let attach = Command::AttachTcpV1 {
+                request: request.clone(),
+                public: *public,
+                local: *local,
+            };
+            if let Ok(Ok(Reply::ListeningV1 {
+                request: ack,
+                public: bound,
+            })) = tokio::time::timeout(Duration::from_secs(1), exchange(session, &attach)).await
+                && ack == *request
+                && bound == *public
+            {
+                if call
+                    .reply
+                    .send(Reply::ListeningV1 {
+                        request: ack,
+                        public: bound,
+                    })
+                    .is_err()
+                {
+                    registry.forget(&id);
+                }
+                continue;
+            }
+            registry.forget(&id);
+        }
+        let _ = call.reply.send(reply);
     }
 }
 
@@ -239,6 +305,9 @@ pub async fn submit(
 ) -> Result<String, &'static str> {
     let cmd = Command::from_intent(intent)?;
     match super::ipc::call(config, cmd).await? {
+        Reply::ListeningV1 { request, public } if RequestId::parse(&request).is_some() => Ok(
+            format!("{request} listening on host loopback 127.0.0.1:{public} for up to 60 seconds"),
+        ),
         Reply::RequestV1 {
             request,
             binding,

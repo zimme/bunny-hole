@@ -11,8 +11,10 @@ separate management and application sockets with a non-root host. The
 [client TLS test](../../src/client/tests.rs) covers pinning and pending enrollment, and
 the [process test](../../tests/control.rs) exercises signed enrollment status.
 [TCP](../../tests/tcp.rs), [HTTP](../../tests/http_bridge.rs) and
-[UDP](../../tests/udp.rs) forwarding are library components. The host still returns 404
-for application traffic. Do not publish this as a working tunnel.
+[UDP](../../tests/udp.rs) forwarding include library components. The
+[local TCP check](../development.md#local-tcp-check) also exercises the host and
+connector. The host still returns 404 for application traffic. Do not publish this as a
+working tunnel.
 
 The [owner dashboard](../rfcs/0002-owner-bootstrap.md) now uses the same SQLite owner
 for first registration, sign-in, device review, approval, grant creation, revocation and

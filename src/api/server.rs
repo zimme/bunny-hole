@@ -28,8 +28,11 @@ use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 mod commands;
 mod devices;
 mod enrollment;
+mod listener;
 mod owner;
 struct Management {
+    tcp_loopback: bool,
+    route_jobs: Arc<tokio::sync::Semaphore>,
     owner: Arc<crate::owner::OwnerAuthority>,
     readers: tokio::sync::Semaphore,
     pages: Arc<std::sync::Mutex<devices::Pages>>,
@@ -371,6 +374,8 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         .await
         .map_err(|_| io::Error::other("disconnect recovery failed"))?;
     let site = Arc::new(Management {
+        tcp_loopback: config.quic.as_ref().is_some_and(|c| c.tcp_loopback),
+        route_jobs: Arc::new(tokio::sync::Semaphore::new(32)),
         zone: domain,
         owner: Arc::new(owner),
         readers: tokio::sync::Semaphore::new(32),
@@ -517,8 +522,9 @@ async fn serve_authenticated_quic(
     site: Arc<Management>,
 ) {
     let handle = Arc::new(handle);
+    let session = Arc::new(session);
     let reason = tokio::select! {
-        reason=commands::serve(&session,site,handle.clone())=>reason,
+        reason=commands::serve(session.clone(),site,handle.clone())=>reason,
         reason = session.closed() => reason,
         reason = crate::session::heartbeat::respond(&mut control) => reason,
     };

@@ -135,6 +135,15 @@ the runtime must connect the lease dispatch gate to the public listener, recheck
 session at dispatch and cancel owned streams on lease expiry or revocation. A synthetic
 cancellation token alone does not demonstrate those lifecycle transitions.
 
+The [loopback listener](../../src/api/server/listener.rs) verifies a local probe, checks
+authorization and session generation before dispatch, and rechecks every half second.
+The [connector](../../src/client/relay.rs) resolves a fixed 22-byte stream header (BHT1,
+raw request ID, network-order ingress port) against its own short-lived local
+registrations. The header carries no destination address. The
+[paired client test](../../src/client/tests.rs) checks a two-way exchange and release.
+This mode does not verify Bunny ingress. Lease renewal, durable cleanup after crashes
+and public provisioning remain open.
+
 ### R05 — HTTP, SSE and WebSocket upgrade forwarding
 
 **Depends on:** R01, R02, A06. **Cost:** medium (HTTP bridge and protocol behavior).

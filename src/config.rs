@@ -20,6 +20,7 @@ pub const CONTROL_SOCKET: &str = "BUNNY_HOLE_CONTROL_SOCKET";
 /// Owner Ed25519 public key as 64 lowercase hex digits. The private key stays offline
 /// in a human-operated client (A03).
 pub const OWNER_PUBLIC_KEY: &str = "BUNNY_HOLE_OWNER_PUBLIC_KEY";
+pub const TCP_LOOPBACK: &str = "BUNNY_HOLE_TCP_LOOPBACK";
 pub const QUIC_LISTEN: &str = "BUNNY_HOLE_QUIC_LISTEN";
 pub const QUIC_CERT_DER: &str = "BUNNY_HOLE_QUIC_CERT_DER";
 pub const QUIC_KEY_DER: &str = "BUNNY_HOLE_QUIC_KEY_DER";
@@ -34,6 +35,7 @@ pub enum Invalid {
     SameListener,
     NotPublicKey,
     IncompleteQuic,
+    NotBoolean,
     NotAuthority,
 }
 
@@ -74,6 +76,7 @@ pub struct HostConfig {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QuicHostConfig {
+    pub tcp_loopback: bool,
     pub listen: SocketAddr,
     pub certificate_der: PathBuf,
     pub private_key_der: PathBuf,
@@ -88,7 +91,7 @@ impl HostConfig {
         APPLICATION_LISTEN,
         OWNER_PUBLIC_KEY,
     ];
-    pub const KEYS: [&'static str; 9] = [
+    pub const KEYS: [&'static str; 10] = [
         DOMAIN,
         STATE_DIR,
         MANAGEMENT_LISTEN,
@@ -98,6 +101,7 @@ impl HostConfig {
         QUIC_CERT_DER,
         QUIC_KEY_DER,
         QUIC_AUTHORITY,
+        TCP_LOOPBACK,
     ];
 
     pub fn management_host(&self) -> String {
@@ -119,13 +123,18 @@ impl HostConfig {
             ));
         }
         let owner_public_key = public_key(OWNER_PUBLIC_KEY, &required(&get, OWNER_PUBLIC_KEY)?)?;
+        let tcp_loopback = match optional(&get, TCP_LOOPBACK)?.as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            _ => return Err(ConfigError::Invalid(TCP_LOOPBACK, Invalid::NotBoolean)),
+        };
         let quic = match (
             optional(&get, QUIC_LISTEN)?,
             optional(&get, QUIC_CERT_DER)?,
             optional(&get, QUIC_KEY_DER)?,
             optional(&get, QUIC_AUTHORITY)?,
         ) {
-            (None, None, None, None) => None,
+            (None, None, None, None) if !tcp_loopback => None,
             (Some(listen_value), Some(certificate_value), Some(key_value), Some(authority)) => {
                 let listen = listen_value
                     .parse()
@@ -136,6 +145,7 @@ impl HostConfig {
                     return Err(ConfigError::Invalid(QUIC_AUTHORITY, Invalid::NotAuthority));
                 }
                 Some(QuicHostConfig {
+                    tcp_loopback,
                     listen,
                     certificate_der,
                     private_key_der,

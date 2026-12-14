@@ -519,3 +519,21 @@ inside that directory. Use the same path for the connector and each CLI caller. 
 default socket supports stale file recovery. On SIGTERM or Ctrl-C the host stops
 accepting HTTP work and gives active requests up to two seconds to finish. A failed
 drain results in a nonzero exit.
+
+### Local TCP check
+
+This development check requires a direct QUIC host and a paired connector. Set
+`BUNNY_HOLE_TCP_LOOPBACK=true` on the host before startup. The default is off. Run a
+disposable echo service bound to 127.0.0.1 on connector port 8080. Grant the test device
+automatic TCP access to exactly port 3100, with temporary routes, loopback destinations
+and a one-hour route lifetime. Leave more than one hour on the grant. Run
+`bunny-hole tcp 8080 --public-port 3100` on the device.
+
+Only a listening response confirms that the host bound 127.0.0.1 on port 3100. Connect
+from the host network namespace and verify the echo. Use `bunny-hole stop <request-id>`
+to close it. The data path is limited to 60 seconds and does not renew. Use distinct
+local and ingress ports, with ingress above 1023. Only explicit ports on a new
+automatically approved TCP request activate this check. Pending approvals, persistent
+requests and automatic port selection still use the decision flow only. A released port
+may remain reserved until cleanup. No DNS, Anycast listener or public port is
+provisioned.
