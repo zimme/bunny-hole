@@ -25,6 +25,7 @@ pub const QUIC_LISTEN: &str = "BUNNY_HOLE_QUIC_LISTEN";
 pub const QUIC_CERT_DER: &str = "BUNNY_HOLE_QUIC_CERT_DER";
 pub const QUIC_KEY_DER: &str = "BUNNY_HOLE_QUIC_KEY_DER";
 pub const QUIC_AUTHORITY: &str = "BUNNY_HOLE_QUIC_AUTHORITY";
+pub const QUIC_EPHEMERAL: &str = "BUNNY_HOLE_QUIC_EPHEMERAL";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Invalid {
@@ -37,6 +38,7 @@ pub enum Invalid {
     IncompleteQuic,
     NotBoolean,
     NotAuthority,
+    ConflictingQuicCredentials,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -70,7 +72,7 @@ pub struct HostConfig {
     pub application_listen: SocketAddr,
     /// Offline owner key that authorizes recovery and owner commands.
     pub owner_public_key: PublicKey,
-    /// Direct QUIC endpoint. Disabled unless all four QUIC settings are supplied.
+    /// Direct QUIC endpoint. Disabled unless a complete credential mode is supplied.
     pub quic: Option<QuicHostConfig>,
 }
 
@@ -78,9 +80,17 @@ pub struct HostConfig {
 pub struct QuicHostConfig {
     pub tcp_loopback: bool,
     pub listen: SocketAddr,
-    pub certificate_der: PathBuf,
-    pub private_key_der: PathBuf,
+    pub credentials: QuicCredentials,
     pub authority: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum QuicCredentials {
+    Files {
+        certificate_der: PathBuf,
+        private_key_der: PathBuf,
+    },
+    Ephemeral,
 }
 
 impl HostConfig {
@@ -91,7 +101,7 @@ impl HostConfig {
         APPLICATION_LISTEN,
         OWNER_PUBLIC_KEY,
     ];
-    pub const KEYS: [&'static str; 10] = [
+    pub const KEYS: [&'static str; 11] = [
         DOMAIN,
         STATE_DIR,
         MANAGEMENT_LISTEN,
@@ -102,6 +112,7 @@ impl HostConfig {
         QUIC_KEY_DER,
         QUIC_AUTHORITY,
         TCP_LOOPBACK,
+        QUIC_EPHEMERAL,
     ];
 
     pub fn management_host(&self) -> String {
@@ -128,13 +139,38 @@ impl HostConfig {
             Some("true") => true,
             _ => return Err(ConfigError::Invalid(TCP_LOOPBACK, Invalid::NotBoolean)),
         };
+        let ephemeral = match optional(&get, QUIC_EPHEMERAL)?.as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            _ => return Err(ConfigError::Invalid(QUIC_EPHEMERAL, Invalid::NotBoolean)),
+        };
         let quic = match (
             optional(&get, QUIC_LISTEN)?,
             optional(&get, QUIC_CERT_DER)?,
             optional(&get, QUIC_KEY_DER)?,
             optional(&get, QUIC_AUTHORITY)?,
         ) {
-            (None, None, None, None) if !tcp_loopback => None,
+            (None, None, None, None) if !tcp_loopback && !ephemeral => None,
+            (Some(listen_value), None, None, Some(authority)) if ephemeral => {
+                let listen = listen_value
+                    .parse()
+                    .map_err(|_| ConfigError::Invalid(QUIC_LISTEN, Invalid::NotSocketAddress))?;
+                if !is_canonical_origin(&format!("https://{authority}")) {
+                    return Err(ConfigError::Invalid(QUIC_AUTHORITY, Invalid::NotAuthority));
+                }
+                Some(QuicHostConfig {
+                    tcp_loopback,
+                    listen,
+                    credentials: QuicCredentials::Ephemeral,
+                    authority,
+                })
+            }
+            (Some(_), Some(_), Some(_), Some(_)) if ephemeral => {
+                return Err(ConfigError::Invalid(
+                    QUIC_EPHEMERAL,
+                    Invalid::ConflictingQuicCredentials,
+                ));
+            }
             (Some(listen_value), Some(certificate_value), Some(key_value), Some(authority)) => {
                 let listen = listen_value
                     .parse()
@@ -147,8 +183,10 @@ impl HostConfig {
                 Some(QuicHostConfig {
                     tcp_loopback,
                     listen,
-                    certificate_der,
-                    private_key_der,
+                    credentials: QuicCredentials::Files {
+                        certificate_der,
+                        private_key_der,
+                    },
                     authority,
                 })
             }

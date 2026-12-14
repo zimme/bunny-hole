@@ -471,29 +471,38 @@ The fixture checks that the socket is released and a replacement signing identit
 refused. It does not exercise Bunny DNS, Anycast or application routing.
 
 For a separate private lab, complete the [owner setup](rfcs/0002-owner-bootstrap.md).
-Configure these four host variables together before pairing. Omit all four to disable
-the direct transport.
+Configure the listen address and authority with exactly one TLS option. Choose a
+certificate and key file pair or enable a fresh certificate on each startup. Omit all
+five settings to disable the direct transport.
 
-| Host setting                | Meaning                                                                                 |
-| --------------------------- | --------------------------------------------------------------------------------------- |
-| `BUNNY_HOLE_QUIC_LISTEN`    | UDP socket address on the host                                                          |
-| `BUNNY_HOLE_QUIC_AUTHORITY` | Canonical DNS name and optional public port, with 443 omitted                           |
-| `BUNNY_HOLE_QUIC_CERT_DER`  | Absolute path to a single DER certificate for that name                                 |
-| `BUNNY_HOLE_QUIC_KEY_DER`   | Absolute path to the host-only PKCS#8 DER key, owned by the runtime user with mode 0600 |
+| Host setting                | Meaning                                                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------------ |
+| `BUNNY_HOLE_QUIC_LISTEN`    | UDP socket address on the host                                                             |
+| `BUNNY_HOLE_QUIC_AUTHORITY` | Canonical DNS name and optional public port, with 443 omitted                              |
+| `BUNNY_HOLE_QUIC_CERT_DER`  | Absolute path to a single DER certificate for that name                                    |
+| `BUNNY_HOLE_QUIC_KEY_DER`   | Absolute path to the host-only PKCS#8 DER key, owned by the runtime user with mode 0600    |
+| `BUNNY_HOLE_QUIC_EPHEMERAL` | Set to `true` to generate a temporary key and certificate in memory instead of using files |
 
 Use a DNS name resolving directly to the host for QUIC. The management origin needs
-HTTPS and its exact Host header. Keep the private key on the host. Independently verify
-the public certificate before installing it on the device. Paths to both certificate and
-key must be regular files. Do not use symlinks.
+HTTPS and its exact Host header. For file mode, keep the private key on the host.
+Independently verify the public certificate before installing it on the device. Paths to
+both certificate and key must be regular files. Do not use symlinks.
 
 With a private absolute `BUNNY_HOLE_STATE_DIR` on the device, run
 `bunny-hole login example.com` and compare the host fingerprint independently. After
-owner approval, `bunny-hole status` should report an active enrollment. Use
-`bunny-hole connector --trust-cert /absolute/path/to/public.der` to start the foreground
-session. It replaces any existing session for this enrollment. It exits on loss of the
-peer. Automatic reconnection and publication are pending. The paired descriptor fixes
-the QUIC authority at login. There is no automatic trust rotation or migration from
-older development builds with an empty registration file.
+owner approval, `bunny-hole status` should report an active enrollment.
+
+- In file mode, use `bunny-hole connector --trust-cert /absolute/path/to/public.der`.
+  The paired descriptor supplies the QUIC authority.
+- In temporary certificate mode, use `bunny-hole connector`. Each start fetches
+  `/.well-known/bunny-hole/quic` over HTTPS from the pinned management origin. The
+  previously paired host key must verify the signed descriptor and certificate together.
+  No new pairing is required after the host restarts with the same identity. A stale
+  response can prevent a connection. Disable caching for this path.
+
+Both commands run in the foreground and replace any existing session for this
+enrollment. The connector exits on peer loss. Automatic reconnection and publication are
+pending. The direct UDP port must be reachable separately from the HTTPS CDN.
 
 ### Review a route request
 

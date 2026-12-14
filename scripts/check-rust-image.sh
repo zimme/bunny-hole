@@ -26,6 +26,8 @@ test "$(probe --output /dev/null --write-out '%{http_code}' "http://$application
 path=/.well-known/bunny-hole
 test "$(probe --fail --output /dev/null --write-out '%{content_type}' "http://$management$path")" = application/vnd.bunny-hole.descriptor
 test "$(probe --output /dev/null --write-out '%{http_code}' "http://$application$path")" = 404
+test "$(probe --fail --output /dev/null --write-out '%{content_type}' "http://$management$path/quic")" = application/vnd.bunny-hole.quic
+test "$(probe --output /dev/null --write-out '%{http_code}' "http://$application$path/quic")" = 404
 container=$(compose_rust ps -q rust-host)
 image_id=$(docker inspect --format '{{.Image}}' "$container")
 test "$(docker image inspect --format '{{.Config.User}}' "$image_id")" = 65532:65532

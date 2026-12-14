@@ -928,10 +928,15 @@ sed 's/if found.is_some() {/if false {/' src/api/server/owner.rs > "$work/src/ap
 require_failed_test dashboard::passkey_dashboard_requires_session_csrf_and_fresh_device_proof --test owner
 cp src/api/server/owner.rs "$work/src/api/server/owner.rs"
 
+# Replacing the transport certificate must invalidate the host signature.
+sed 's/if !pin.verify(\&message, signature) {/if false {/' src/identity/quic_discovery.rs > "$work/src/identity/quic_discovery.rs"
+require_failed_test identity::quic_discovery::tests::swapping_certificate_or_descriptor_is_rejected --lib
+cp src/identity/quic_discovery.rs "$work/src/identity/quic_discovery.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 163 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 163), ran $rejected" >&2
+[ "$rejected" -ge 164 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 164), ran $rejected" >&2
   exit 1
 }
 

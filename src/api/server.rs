@@ -2,7 +2,7 @@
 //! The edge terminates HTTPS. Never infer the public authority from proxy headers.
 use crate::stream::ReliableSession;
 use crate::{
-    config::HostConfig,
+    config::{HostConfig, QuicCredentials},
     identity::{
         OsEntropy,
         descriptor::{CONTENT_TYPE, ConnectorEndpoint, Descriptor, Transport},
@@ -47,6 +47,7 @@ struct Management {
     started: std::time::Instant,
     host: String,
     descriptor: Bytes,
+    quic_discovery: Option<Bytes>,
     zone: String,
     reserved: crate::policy::Reserved,
 }
@@ -195,6 +196,14 @@ async fn handle(
             Bytes::from_static(include_bytes!("../../dashboard/digest.js")),
         ),
         "/.well-known/bunny-hole" => reply(StatusCode::OK, CONTENT_TYPE, site.descriptor.clone()),
+        crate::identity::quic_discovery::PATH => match &site.quic_discovery {
+            Some(bundle) => reply(
+                StatusCode::OK,
+                crate::identity::quic_discovery::CONTENT_TYPE,
+                bundle.clone(),
+            ),
+            None => missing(),
+        },
         "/healthz" => reply(StatusCode::OK, "text/plain", Bytes::from_static(b"ok\n")),
         _ => missing(),
     }
@@ -290,8 +299,10 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
     let domain = config.domain.clone();
     let management = TcpListener::bind(config.management_listen).await?;
     let application = TcpListener::bind(config.application_listen).await?;
+    let mut quic_certificate = None;
     let quic = if let Some(settings) = &config.quic {
-        let tls = load_quic_tls(settings)?;
+        let (tls, certificate) = load_quic_tls(settings)?;
+        quic_certificate = certificate;
         let limits = crate::transport::Limits::default();
         Some(Arc::new(
             crate::quic::QuicListener::bind_addr(
@@ -347,6 +358,18 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
     )
     .and_then(|d| d.sign(&state.identity))
     .map_err(|_| io::Error::other("invalid descriptor"))?;
+    let quic_discovery = match quic_certificate {
+        Some(certificate) => Some(Bytes::from(
+            crate::identity::quic_discovery::sign(
+                &state.identity,
+                &descriptor,
+                &certificate,
+                &format!("https://{host}"),
+            )
+            .ok_or_else(|| io::Error::other("invalid QUIC discovery bundle"))?,
+        )),
+        None => None,
+    };
     // Reserve the web and transport listener ports from explicit owner grants.
     let mut udp_ports = vec![443];
     if let (Some(listener), Some(settings)) = (&quic, &config.quic) {
@@ -408,6 +431,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         started: std::time::Instant::now(),
         host,
         descriptor: descriptor.into(),
+        quic_discovery,
         reserved,
     });
     let host_authenticator = Arc::new(crate::session::HostAuthenticator::new(
@@ -465,13 +489,40 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
 const MAX_QUIC_CERTIFICATE_BYTES: usize = 64 * 1024;
 const MAX_QUIC_KEY_BYTES: usize = 16 * 1024;
 
-fn load_quic_tls(settings: &crate::config::QuicHostConfig) -> io::Result<crate::quic::ServerTls> {
-    let certificate_bytes =
-        read_configured_der(&settings.certificate_der, false, MAX_QUIC_CERTIFICATE_BYTES)?;
-    let key = read_configured_der(&settings.private_key_der, true, MAX_QUIC_KEY_BYTES)?;
+fn load_quic_tls(
+    settings: &crate::config::QuicHostConfig,
+) -> io::Result<(crate::quic::ServerTls, Option<Vec<u8>>)> {
+    let (certificate_bytes, key, discovery_certificate) = match &settings.credentials {
+        QuicCredentials::Files {
+            certificate_der,
+            private_key_der,
+        } => (
+            read_configured_der(certificate_der, false, MAX_QUIC_CERTIFICATE_BYTES)?,
+            read_configured_der(private_key_der, true, MAX_QUIC_KEY_BYTES)?,
+            None,
+        ),
+        QuicCredentials::Ephemeral => {
+            let authority: http::uri::Authority = settings
+                .authority
+                .parse()
+                .map_err(|_| io::Error::other("invalid QUIC authority"))?;
+            let certified =
+                rcgen::generate_simple_self_signed(vec![authority.host().to_owned()])
+                    .map_err(|_| io::Error::other("ephemeral QUIC certificate unavailable"))?;
+            let certificate = certified.cert.der().to_vec();
+            let key = certified.signing_key.serialize_der();
+            if certificate.len() > MAX_QUIC_CERTIFICATE_BYTES || key.len() > MAX_QUIC_KEY_BYTES {
+                return Err(io::Error::other(
+                    "ephemeral QUIC TLS material exceeds limit",
+                ));
+            }
+            (certificate.clone(), key, Some(certificate))
+        }
+    };
     let chain = vec![certificate_bytes];
-    crate::quic::ServerTls::from_der(chain, key)
-        .map_err(|_| io::Error::other("invalid QUIC TLS material"))
+    let tls = crate::quic::ServerTls::from_der(chain, key)
+        .map_err(|_| io::Error::other("invalid QUIC TLS material"))?;
+    Ok((tls, discovery_certificate))
 }
 
 fn read_configured_der(

@@ -5,6 +5,15 @@ use tokio_rustls::TlsAcceptor;
 
 #[tokio::test]
 async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
+    exercise_connector(false).await;
+}
+
+#[tokio::test]
+async fn paired_device_discovers_temporary_quic_certificate_after_restart() {
+    exercise_connector(true).await;
+}
+
+async fn exercise_connector(discover: bool) {
     let mut random = [0; 12];
     getrandom::fill(&mut random).unwrap();
     let dir = std::env::temp_dir().join(hex(&random));
@@ -60,8 +69,10 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
         quic: Some(crate::config::QuicHostConfig {
             tcp_loopback: true,
             listen: direct,
-            certificate_der: public.clone(),
-            private_key_der: private,
+            credentials: crate::config::QuicCredentials::Files {
+                certificate_der: public.clone(),
+                private_key_der: private,
+            },
             authority: format!("{name}:{}", direct.port()),
         }),
         state_dir: dir.join("host"),
@@ -256,7 +267,11 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
                 .unwrap();
         }
     }
-    let host = tokio::spawn(server::run(config.clone()));
+    let mut live = config.clone();
+    if discover {
+        live.quic.as_mut().unwrap().credentials = crate::config::QuicCredentials::Ephemeral;
+    }
+    let host = tokio::spawn(server::run(live));
     assert_eq!(
         status::query(&state, roots.clone(), address).await,
         Ok((result.0, "active"))
@@ -267,8 +282,14 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
         control_socket: state.join("other.sock"),
     };
     let client_state = local.clone();
+    let management_roots = roots.clone();
     let connector = tokio::spawn(async move {
-        connector::run_at(&client_state, &public, Some(direct), move || {
+        let source = if discover {
+            connector::TrustSource::Discovery(management_roots, address)
+        } else {
+            connector::TrustSource::File(&public)
+        };
+        connector::run_at(&client_state, source, Some(direct), move || {
             ready.send(()).unwrap()
         })
         .await

@@ -51,12 +51,11 @@ fn quic_settings_are_opt_in_and_must_be_complete() {
     let quic = host(&env).unwrap().quic.unwrap();
     assert_eq!(quic.listen.to_string(), "0.0.0.0:443");
     assert_eq!(
-        quic.certificate_der.to_str(),
-        Some("/etc/bunny-hole/quic-chain.der")
-    );
-    assert_eq!(
-        quic.private_key_der.to_str(),
-        Some("/etc/bunny-hole/quic-key.der")
+        quic.credentials,
+        QuicCredentials::Files {
+            certificate_der: "/etc/bunny-hole/quic-chain.der".into(),
+            private_key_der: "/etc/bunny-hole/quic-key.der".into(),
+        }
     );
     assert_eq!(quic.authority, "quic.example.com");
     assert!(!quic.tcp_loopback);
@@ -73,6 +72,34 @@ fn quic_settings_are_opt_in_and_must_be_complete() {
     assert_eq!(
         host(&env),
         Err(ConfigError::Invalid(QUIC_LISTEN, Invalid::IncompleteQuic))
+    );
+}
+
+#[test]
+fn ephemeral_quic_credentials_are_explicit_and_exclusive() {
+    let mut env = host_env();
+    env.extend([
+        (QUIC_LISTEN, "0.0.0.0:443"),
+        (QUIC_AUTHORITY, "quic.example.com"),
+        (QUIC_EPHEMERAL, "true"),
+    ]);
+    let quic = host(&env).unwrap().quic.unwrap();
+    assert_eq!(quic.credentials, QuicCredentials::Ephemeral);
+
+    env.insert(QUIC_CERT_DER, "/cert.der");
+    env.insert(QUIC_KEY_DER, "/key.der");
+    assert_eq!(
+        host(&env),
+        Err(ConfigError::Invalid(
+            QUIC_EPHEMERAL,
+            Invalid::ConflictingQuicCredentials
+        ))
+    );
+    env.remove(QUIC_CERT_DER);
+    env.insert(QUIC_EPHEMERAL, "yes");
+    assert_eq!(
+        host(&env),
+        Err(ConfigError::Invalid(QUIC_EPHEMERAL, Invalid::NotBoolean))
     );
 }
 

@@ -35,6 +35,22 @@ async fn exchange(
     roots: RootCertStore,
     address: Option<std::net::SocketAddr>,
 ) -> Result<Bytes, &'static str> {
+    let mime = if body.is_some() {
+        "application/json"
+    } else {
+        CONTENT_TYPE
+    };
+    exchange_bounded(url, body, roots, address, mime, MAX_DESCRIPTOR_BYTES).await
+}
+
+pub(super) async fn exchange_bounded(
+    url: &str,
+    body: Option<Bytes>,
+    roots: RootCertStore,
+    address: Option<std::net::SocketAddr>,
+    expected_mime: &'static str,
+    max_bytes: usize,
+) -> Result<Bytes, &'static str> {
     let uri: Uri = url.parse().map_err(|_| NETWORK)?;
     let host = uri.host().ok_or(NETWORK)?;
     let server = ServerName::try_from(host.to_owned()).map_err(|_| NETWORK)?;
@@ -74,23 +90,18 @@ async fn exchange(
         .map_err(|_| NETWORK)?;
     let receive = async move {
         let reply = client.send_request(request).await.map_err(|_| NETWORK)?;
-        let mime = if enrollment {
-            "application/json"
-        } else {
-            CONTENT_TYPE
-        };
         if !(reply.status() == 200 || (enrollment && reply.status() == 201))
             || reply
                 .headers()
                 .get(header::CONTENT_TYPE)
                 .map(|h| h.as_bytes())
-                != Some(mime.as_bytes())
+                != Some(expected_mime.as_bytes())
             || reply.headers().get_all(header::CONTENT_TYPE).iter().count() != 1
             || reply.headers().contains_key(header::CONTENT_ENCODING)
         {
             return Err(NETWORK);
         }
-        Limited::new(reply.into_body(), MAX_DESCRIPTOR_BYTES)
+        Limited::new(reply.into_body(), max_bytes)
             .collect()
             .await
             .map(|b| b.to_bytes())

@@ -47,18 +47,69 @@ pub async fn run(
     certificate: &Path,
     ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
-    run_at(config, certificate, None, ready).await
+    run_at(config, TrustSource::File(certificate), None, ready).await
+}
+
+pub async fn run_discovered(
+    config: &crate::config::ConnectorConfig,
+    ready: impl FnOnce(),
+) -> Result<(), &'static str> {
+    run_at(
+        config,
+        TrustSource::Discovery(
+            RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
+            None,
+        ),
+        None,
+        ready,
+    )
+    .await
+}
+
+pub(super) enum TrustSource<'a> {
+    File(&'a Path),
+    Discovery(RootCertStore, Option<std::net::SocketAddr>),
 }
 
 pub(super) async fn run_at(
     config: &crate::config::ConnectorConfig,
-    certificate: &Path,
+    source: TrustSource<'_>,
     override_address: Option<std::net::SocketAddr>,
     ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
     let mut signals = crate::shutdown::Signals::new().map_err(|_| UNAVAILABLE)?;
-    let trust = trust(certificate)?;
-    let (pin, enrollment, key) = status::registration(&config.state_dir)?;
+    let (mut pin, enrollment, key) = status::registration(&config.state_dir)?;
+    let trust = match source {
+        TrustSource::File(path) => trust(path)?,
+        TrustSource::Discovery(roots, management_address) => {
+            let bundle_url = format!(
+                "{}{}",
+                pin.management_origin,
+                crate::identity::quic_discovery::PATH
+            );
+            let data = timeout(
+                Duration::from_secs(10),
+                super::exchange_bounded(
+                    &bundle_url,
+                    None,
+                    roots,
+                    management_address,
+                    crate::identity::quic_discovery::CONTENT_TYPE,
+                    crate::identity::quic_discovery::MAX_BUNDLE_BYTES,
+                ),
+            )
+            .await
+            .map_err(|_| UNAVAILABLE)??;
+            let (descriptor, certificate_der) = crate::identity::quic_discovery::verify(
+                &data,
+                &pin.management_origin,
+                &pin.host_key,
+            )
+            .ok_or(PIN)?;
+            pin = descriptor;
+            TrustRoot::from_der(certificate_der).map_err(|_| TRUST)?
+        }
+    };
     let ipc = super::ipc::bind(config).map_err(|_| "private connector socket unavailable")?;
     let endpoint = pin
         .endpoints
