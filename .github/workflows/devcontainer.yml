@@ -28,8 +28,6 @@ permissions:
   contents: read
   packages: write
 
-# The Dev Container Dockerfile is generated outside the checkout. Use Compose
-# directly so Bake does not reject those generated paths.
 env:
   COMPOSE_BAKE: "false"
 
@@ -71,6 +69,9 @@ jobs:
       - name: Publish immutable and cache tags
         if: steps.image.outputs.exists != 'true'
         uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3
+        env:
+          # Keep the generated Dockerfile inside the checkout for Bake.
+          TMPDIR: ${{ github.workspace }}/.devcontainer/.tmp
         with:
           configFile: .devcontainer/devcontainer.json
           imageName: ghcr.io/${{ github.repository }}-devcontainer

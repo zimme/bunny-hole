@@ -171,3 +171,21 @@ Deno.test("Rust evaluation publication uses the smoke-tested image only on prote
     "${{ steps.rust_host.outputs.digest }}",
   );
 });
+
+Deno.test("Dev Container builds keep generated Dockerfiles inside the checkout", async () => {
+  for (const name of ["ci", "devcontainer", "release"]) {
+    const workflow = parseDocument(
+      await Deno.readTextFile(`.github/workflows/${name}.yml`),
+    ).toJS();
+    const jobs = Object.values(workflow.jobs) as {
+      steps: { uses?: string; env?: { TMPDIR?: string } }[];
+    }[];
+    const builds = jobs.flatMap((job) => job.steps).filter((step) =>
+      step.uses?.startsWith("devcontainers/ci@")
+    );
+    assert(builds.length > 0);
+    for (const step of builds) {
+      assertEquals(step.env?.TMPDIR, "${{ github.workspace }}/.devcontainer/.tmp");
+    }
+  }
+});
