@@ -12,15 +12,15 @@ Usage
   bunny-hole http <local-port> [--name <label>] [--persistent]
   bunny-hole tcp <local-port> [--public-port <port>] [--persistent]
   bunny-hole udp <local-port> [--public-port <port>] [--persistent]
-  bunny-hole status
-  bunny-hole stop <lease-id>
+  bunny-hole status [request-id]
+  bunny-hole stop <request-id>
 
 The local port selects the service on this device. A public port must be
 granted by the host. Omit --public-port to request an available granted port.
 
 Login requires BUNNY_HOLE_STATE_DIR and interactive host fingerprint confirmation.
-Status reports device enrollment only. It does not indicate live tunnels.
-Publishing and session management are unavailable in this build.";
+Status shows enrollment or one route decision. It does not indicate live tunnels.
+A running connector can request and release routes. Approval does not mean forwarding is live.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -43,12 +43,11 @@ async fn main() -> ExitCode {
                 eprintln!("bunny-hole: connector requires a private absolute BUNNY_HOLE_STATE_DIR");
                 return ExitCode::from(78);
             };
-            if let Err(error) = bunny_hole::client::connector::run(
-                &config.state_dir,
-                std::path::Path::new(path),
-                || println!("Connector authenticated. No routes are published."),
-            )
-            .await
+            if let Err(error) =
+                bunny_hole::client::connector::run(&config, std::path::Path::new(path), || {
+                    println!("Connector authenticated. No routes are published.")
+                })
+                .await
             {
                 eprintln!("bunny-hole: {error}");
                 return ExitCode::from(69);
@@ -134,13 +133,19 @@ async fn main() -> ExitCode {
                 }
             }
             Ok(intent) => {
-                let operation = match intent {
-                    Intent::Login { .. } | Intent::Status => unreachable!(),
-                    Intent::Publish { .. } => "publishing",
-                    Intent::Stop { .. } => "session management",
+                let result = match bunny_hole::config::ConnectorConfig::from_lookup(|k| {
+                    std::env::var(k).ok()
+                }) {
+                    Ok(config) => bunny_hole::client::submit(&config, intent).await,
+                    Err(_) => Err("connector unavailable without BUNNY_HOLE_STATE_DIR"),
                 };
-                eprintln!("bunny-hole: {operation} is unavailable in this development build");
-                return ExitCode::from(69);
+                match result {
+                    Ok(view) => println!("{view}. Forwarding is not active."),
+                    Err(error) => {
+                        eprintln!("bunny-hole: {error}");
+                        return ExitCode::from(69);
+                    }
+                }
             }
         },
     }

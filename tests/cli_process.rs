@@ -14,7 +14,7 @@ fn help_explains_local_and_granted_public_ports() {
     assert!(result.status.success());
     let help = String::from_utf8(result.stdout).unwrap();
     assert!(help.contains("tcp <local-port> [--public-port <port>]"));
-    assert!(help.contains("Publishing and session management are unavailable"));
+    assert!(help.contains("Approval does not mean forwarding is live"));
 }
 
 #[test]

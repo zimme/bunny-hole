@@ -105,6 +105,16 @@ remains authoritative if renewal stops.
 daemon death during each request phase, duplicate renewal, uncertain create without
 replay, caller exit, lease expiry, and bounded shutdown.
 
+The [Unix socket](../../src/client/ipc.rs) and
+[host handler](../../src/api/server/commands.rs) now support request, query and release.
+A private directory lock covers stale socket cleanup. Local messages have a four-byte
+length prefix. Each connector-initiated QUIC command stream carries one versioned JSON
+request and response, each limited to 4096 bytes and terminated by a write half-close.
+The host checks the session generation and takes the device and enrollment from
+admission. The [paired client test](../../src/client/tests.rs) submits two requests
+concurrently, checks rejection outside the grant and releases one. Renewal, active
+dispatch and caller exit handling remain open.
+
 ## C04 — CLI command execution and lease UX
 
 **Dependencies:** C01, C02, C03, A03, A04, A05, A06, A07. **Files:**

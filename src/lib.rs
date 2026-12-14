@@ -22,6 +22,7 @@ pub mod transport;
 pub mod udp;
 pub mod wss;
 
+mod shutdown;
 mod tls_config;
 
 use std::net::SocketAddr;

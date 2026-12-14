@@ -1,0 +1,296 @@
+//! One bounded request and one reply per connector-initiated stream.
+//! Enrollment and device are deliberately absent. Only the admitted session supplies them.
+use crate::{
+    cli::{Intent, Protocol},
+    identity::OsEntropy,
+    policy::*,
+    stream::ReliableSession,
+};
+use serde::{Deserialize, Serialize};
+use std::{io, num::NonZeroU16 as Port, time::Duration};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(tag = "command", deny_unknown_fields)]
+pub(crate) enum Command {
+    HttpV1 {
+        operation: String,
+        local: Port,
+        name: Option<String>,
+        persistent: bool,
+    },
+    TcpV1 {
+        operation: String,
+        local: Port,
+        public: Option<Port>,
+        persistent: bool,
+    },
+    UdpV1 {
+        operation: String,
+        local: Port,
+        public: Option<Port>,
+        persistent: bool,
+    },
+    ReleaseV1 {
+        request: String,
+    },
+    QueryV1 {
+        request: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(tag = "reply", deny_unknown_fields)]
+pub(crate) enum Reply {
+    RequestV1 {
+        request: String,
+        binding: String,
+        status: Decision,
+    },
+    RefusedV1,
+    BusyV1,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub(crate) enum Decision {
+    Awaiting,
+    Approved,
+    Released,
+    Denied,
+    Expired,
+    Revoked,
+}
+
+impl Command {
+    fn from_intent(intent: Intent) -> Result<Self, &'static str> {
+        match intent {
+            Intent::Publish {
+                protocol,
+                target,
+                name,
+                public_port,
+                persistent,
+            } => {
+                let operation = OperationId::random(&mut OsEntropy)
+                    .map_err(|_| "entropy unavailable")?
+                    .to_string();
+                let local = target.local_port;
+                Ok(match protocol {
+                    Protocol::Http => Self::HttpV1 {
+                        operation,
+                        local,
+                        name,
+                        persistent,
+                    },
+                    Protocol::Tcp => Self::TcpV1 {
+                        operation,
+                        local,
+                        public: public_port,
+                        persistent,
+                    },
+                    Protocol::Udp => Self::UdpV1 {
+                        operation,
+                        local,
+                        public: public_port,
+                        persistent,
+                    },
+                })
+            }
+            Intent::RouteStatus { request } if RequestId::parse(&request).is_some() => {
+                Ok(Self::QueryV1 { request })
+            }
+            Intent::Stop { lease_id } if RequestId::parse(&lease_id).is_some() => {
+                Ok(Self::ReleaseV1 { request: lease_id })
+            }
+            _ => Err("expected a route command or request ID"),
+        }
+    }
+
+    pub(crate) fn spec(self, zone: &str) -> Option<(OperationId, RouteSpec)> {
+        let (operation, public, destination, persistent) = match self {
+            Self::HttpV1 {
+                operation,
+                local,
+                name,
+                persistent,
+            } => {
+                let host = match name {
+                    Some(name) if !name.contains('.') => {
+                        Some(Hostname::parse(&format!("{name}.{zone}")).ok()?)
+                    }
+                    Some(_) => return None,
+                    None => None,
+                };
+                (
+                    operation,
+                    PublicRequest::Http(host),
+                    Destination::local_http(local),
+                    persistent,
+                )
+            }
+            Self::TcpV1 {
+                operation,
+                local,
+                public,
+                persistent,
+            } => (
+                operation,
+                PublicRequest::Tcp(public),
+                Destination::Tcp(([127, 0, 0, 1], local.get()).into()),
+                persistent,
+            ),
+            Self::UdpV1 {
+                operation,
+                local,
+                public,
+                persistent,
+            } => (
+                operation,
+                PublicRequest::Udp(public),
+                Destination::Udp(([127, 0, 0, 1], local.get()).into()),
+                persistent,
+            ),
+            _ => return None,
+        };
+        Some((
+            OperationId::parse(&operation)?,
+            RouteSpec {
+                public,
+                destination,
+                persistent,
+                private_network: false,
+                lifetime: 3600,
+            },
+        ))
+    }
+}
+
+impl From<RouteRequestView> for Reply {
+    fn from(view: RouteRequestView) -> Self {
+        let binding = match view.public {
+            PublicBinding::Http(h) => format!("https://{}", h.as_str()),
+            PublicBinding::Tcp(p) => format!("tcp/{p}"),
+            PublicBinding::Udp(p) => format!("udp/{p}"),
+        };
+        let status = match view.status {
+            RequestStatus::Awaiting => Decision::Awaiting,
+            RequestStatus::Approved => Decision::Approved,
+            RequestStatus::Released => Decision::Released,
+            RequestStatus::Denied => Decision::Denied,
+            RequestStatus::Expired => Decision::Expired,
+            RequestStatus::Revoked => Decision::Revoked,
+        };
+        Self::RequestV1 {
+            request: view.id.to_string(),
+            binding,
+            status,
+        }
+    }
+}
+
+pub(crate) async fn write<S: AsyncWriteExt + Unpin, T: Serialize>(
+    s: &mut S,
+    value: &T,
+) -> io::Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    if bytes.len() > 4096 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    s.write_all(&bytes).await?;
+    s.shutdown().await
+}
+
+pub(crate) async fn read<S: AsyncReadExt + Unpin, T: serde::de::DeserializeOwned>(
+    s: &mut S,
+) -> io::Result<T> {
+    let mut body = Vec::new();
+    s.take(4097).read_to_end(&mut body).await?;
+    if body.len() > 4096 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(serde_json::from_slice(&body)?)
+}
+
+pub(crate) async fn relay(
+    session: &impl ReliableSession,
+    mut rx: tokio::sync::mpsc::Receiver<super::ipc::Call>,
+) {
+    while let Some(call) = rx.recv().await {
+        if call.reply.is_closed() {
+            continue;
+        }
+        let exchange = async {
+            let mut s = session
+                .open()
+                .await
+                .map_err(|_| io::ErrorKind::NotConnected)?;
+            write(&mut s, &call.command).await?;
+            read::<_, Reply>(&mut s).await
+        };
+        if let Ok(Ok(reply)) = tokio::time::timeout(Duration::from_secs(4), exchange).await {
+            let _ = call.reply.send(reply);
+        }
+    }
+}
+
+pub async fn submit(
+    config: &crate::config::ConnectorConfig,
+    intent: Intent,
+) -> Result<String, &'static str> {
+    let cmd = Command::from_intent(intent)?;
+    match super::ipc::call(config, cmd).await? {
+        Reply::RequestV1 {
+            request,
+            binding,
+            status,
+        } if RequestId::parse(&request).is_some()
+            && binding.len() < 300
+            && binding
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-:/".contains(&b)) =>
+        {
+            Ok(format!("{request} {binding} {status:?}"))
+        }
+        Reply::BusyV1 => Err("host busy; verify request status before retrying"),
+        _ => Err("route request refused"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scoped_requests_never_take_an_origin_or_identity() {
+        let cmd = Command::from_intent(
+            crate::cli::parse(&["tcp", "22", "--public-port", "3100"]).unwrap(),
+        )
+        .unwrap();
+        let (_, spec) = cmd.spec("example.test").unwrap();
+        assert_eq!(
+            spec.destination,
+            Destination::Tcp("127.0.0.1:22".parse().unwrap())
+        );
+        assert_eq!(spec.public, PublicRequest::Tcp(Port::new(3100)));
+        assert!(!spec.private_network);
+        for field in ["device", "enrollment", "destination", "local"] {
+            let body = format!(
+                r#"{{"command":"TcpV1","operation":"x","local":22,"persistent":false,"{field}":23}}"#
+            );
+            assert!(serde_json::from_str::<Command>(&body).is_err());
+        }
+        let op = OperationId::from_bytes([1; 16]).to_string();
+        let nested = Command::HttpV1 {
+            operation: op,
+            local: Port::new(80).unwrap(),
+            name: Some("other.zone".into()),
+            persistent: false,
+        };
+        assert!(nested.spec("example.test").is_none());
+    }
+    #[tokio::test]
+    async fn enforces_stream_limit_before_decode() {
+        let mut oversized = br#"{"command":"ReleaseV1","request":"x"}"#.to_vec();
+        oversized.resize(4097, b' ');
+        assert!(read::<_, Command>(&mut oversized.as_slice()).await.is_err());
+    }
+}

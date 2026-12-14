@@ -259,3 +259,7 @@ mod status;
 pub use status::status;
 
 pub mod connector;
+
+pub(crate) mod commands;
+mod ipc;
+pub use commands::submit;

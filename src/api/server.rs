@@ -25,6 +25,7 @@ use std::{
 };
 use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 
+mod commands;
 mod devices;
 mod enrollment;
 mod owner;
@@ -40,6 +41,7 @@ struct Management {
     started: std::time::Instant,
     host: String,
     descriptor: Bytes,
+    zone: String,
     reserved: crate::policy::Reserved,
 }
 
@@ -192,15 +194,28 @@ async fn handle(
     }
 }
 
-async fn serve(listener: TcpListener, management: Option<Arc<Management>>) -> io::Result<()> {
+async fn serve(
+    listener: TcpListener,
+    management: Option<Arc<Management>>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> io::Result<()> {
     let mut tasks = JoinSet::new();
     loop {
         while tasks.try_join_next().is_some() {}
-        if tasks.len() >= 128 {
-            tasks.join_next().await;
-            continue;
+        if *shutdown.borrow() {
+            break;
         }
-        let (socket, peer) = match listener.accept().await {
+        if tasks.len() >= 128 {
+            tokio::select! {
+                _ = shutdown.changed() => break,
+                _ = tasks.join_next() => continue,
+            }
+        }
+        let accepted = tokio::select! {
+            _ = shutdown.changed() => break,
+            accepted = listener.accept() => accepted,
+        };
+        let (socket, peer) = match accepted {
             Ok(pair) => pair,
             Err(e)
                 if matches!(
@@ -229,11 +244,27 @@ async fn serve(listener: TcpListener, management: Option<Arc<Management>>) -> io
             .await;
         });
     }
+    let drain = async {
+        while let Some(joined) = tasks.join_next().await {
+            if joined.is_err() {
+                return Err(io::Error::other("HTTP request worker failed"));
+            }
+        }
+        Ok(())
+    };
+    match timeout(Duration::from_secs(2), drain).await {
+        Ok(result) => result,
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "HTTP requests did not drain",
+        )),
+    }
 }
 
 /// Bootstrap both sockets before accepting any requests. Keep the identity and
 /// SQLite connection alive for the lifetime of the host.
 pub async fn run(config: HostConfig) -> io::Result<()> {
+    let mut signals = crate::shutdown::Signals::new()?;
     let host = config.management_host();
     let domain = config.domain.clone();
     let management = TcpListener::bind(config.management_listen).await?;
@@ -339,7 +370,8 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         .process_disconnects()
         .await
         .map_err(|_| io::Error::other("disconnect recovery failed"))?;
-    let site = Management {
+    let site = Arc::new(Management {
+        zone: domain,
         owner: Arc::new(owner),
         readers: tokio::sync::Semaphore::new(32),
         pages: Default::default(),
@@ -352,7 +384,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         host,
         descriptor: descriptor.into(),
         reserved,
-    };
+    });
     let host_authenticator = Arc::new(crate::session::HostAuthenticator::new(
         Arc::clone(&site.identity),
         Arc::clone(&sessions),
@@ -361,12 +393,21 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         false,
         Box::new(OsEntropy),
     ));
+    let (closing, drain) = tokio::sync::watch::channel(false);
+    let management = serve(management, Some(site.clone()), drain.clone());
+    let application = serve(application, None, drain);
+    tokio::pin!(management, application);
     let result = tokio::select! {
-        result = serve(management, Some(Arc::new(site))) => result,
-        result = serve(application, None) => result,
+        result=&mut management=>result,
+        result=&mut application=>result,
+        _=signals.wait()=>{
+           closing.send_replace(true);
+           let (a,b)=tokio::join!(&mut management,&mut application);
+           a.and(b)
+        },
         result = async {
             match quic.clone() {
-                Some(listener) => serve_quic(listener, host_authenticator).await,
+                Some(listener) => serve_quic(listener, host_authenticator, site.clone()).await,
                 _ => std::future::pending().await,
             }
         } => result,
@@ -379,19 +420,21 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
             }
         } => result,
     };
-    if let Some(listener) = quic {
+    let quic_result = if let Some(listener) = quic {
         listener
             .close(crate::transport::CloseReason::Normal)
             .await
-            .map_err(|_| io::Error::other("QUIC listener did not drain"))?;
-    }
+            .map_err(|_| io::Error::other("QUIC listener did not drain"))
+    } else {
+        Ok(())
+    };
     let blocked = sessions
         .shutdown(crate::transport::CloseReason::Normal)
         .await;
     if blocked != 0 {
         return Err(io::Error::other("QUIC sessions did not drain"));
     }
-    result
+    result.and(quic_result)
 }
 
 const MAX_QUIC_CERTIFICATE_BYTES: usize = 64 * 1024;
@@ -438,6 +481,7 @@ fn read_configured_der(
 async fn serve_quic(
     listener: Arc<crate::quic::QuicListener>,
     auth: Arc<crate::session::HostAuthenticator>,
+    site: Arc<Management>,
 ) -> io::Result<()> {
     let mut sessions = JoinSet::new();
     loop {
@@ -445,9 +489,10 @@ async fn serve_quic(
             pending = listener.accept(), if sessions.len() < 128 => match pending {
                 Ok(pending) => {
                     let auth = Arc::clone(&auth);
+                    let site=site.clone();
                     sessions.spawn(async move {
                         if let Ok((session, control, handle)) = crate::session::accept_quic(&auth, pending).await {
-                            serve_authenticated_quic(session, control, handle).await;
+                            serve_authenticated_quic(session, control, handle,site).await;
                         }
                     });
                 }
@@ -465,12 +510,15 @@ async fn serve_quic(
 
 /// Keep the authenticated control stream for heartbeat and the route-less QUIC
 /// session alive. Data-plane dispatch is intentionally not connected yet.
-pub(crate) async fn serve_authenticated_quic(
+async fn serve_authenticated_quic(
     session: crate::quic::QuicSession,
     mut control: crate::quic::QuicStream,
     handle: crate::session::SessionHandle,
+    site: Arc<Management>,
 ) {
+    let handle = Arc::new(handle);
     let reason = tokio::select! {
+        reason=commands::serve(&session,site,handle.clone())=>reason,
         reason = session.closed() => reason,
         reason = crate::session::heartbeat::respond(&mut control) => reason,
     };

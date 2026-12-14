@@ -43,21 +43,23 @@ fn trust(path: &Path) -> Result<TrustRoot, &'static str> {
 }
 
 pub async fn run(
-    state: &Path,
+    config: &crate::config::ConnectorConfig,
     certificate: &Path,
     ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
-    run_at(state, certificate, None, ready).await
+    run_at(config, certificate, None, ready).await
 }
 
 pub(super) async fn run_at(
-    state: &Path,
+    config: &crate::config::ConnectorConfig,
     certificate: &Path,
     override_address: Option<std::net::SocketAddr>,
     ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
+    let mut signals = crate::shutdown::Signals::new().map_err(|_| UNAVAILABLE)?;
     let trust = trust(certificate)?;
-    let (pin, enrollment, key) = status::registration(state)?;
+    let (pin, enrollment, key) = status::registration(&config.state_dir)?;
+    let ipc = super::ipc::bind(config).map_err(|_| "private connector socket unavailable")?;
     let endpoint = pin
         .endpoints
         .iter()
@@ -103,15 +105,23 @@ pub(super) async fn run_at(
     let mut bytes = [0; 8];
     getrandom::fill(&mut bytes).map_err(|_| UNAVAILABLE)?;
     let nonce = u64::from_be_bytes(bytes);
+    let mut stopping = false;
     let reason = tokio::select! {
+        _=signals.wait()=>{stopping=true;crate::transport::CloseReason::Normal},
         reason=session.closed()=>reason,
         reason=async{
             if let Err(reason)=heartbeat::probe(&mut control,nonce).await{return reason}
             ready();
-            heartbeat::monitor(&mut control,nonce).await
+            let (tx,rx)=tokio::sync::mpsc::channel(16);
+            tokio::select!{
+             reason=heartbeat::monitor(&mut control,nonce)=>reason,
+             _=ipc.serve(tx)=>crate::transport::CloseReason::Internal,
+             _=super::commands::relay(&session,rx)=>crate::transport::CloseReason::Internal,
+            }
         }=>reason,
     };
     drop(control);
-    let _ = session.close(reason).await;
-    Err(CLOSED)
+    drop(ipc);
+    session.close(reason).await.map_err(|_| CLOSED)?;
+    if stopping { Ok(()) } else { Err(CLOSED) }
 }

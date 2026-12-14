@@ -888,10 +888,22 @@ sed 's/s.enrollment == enrollment/true/' src/api/server/devices.rs > "$work/src/
 require_failed_test dashboard::route_request_dashboard_is_enrollment_scoped_and_decisions_need_fresh_proofs --test owner
 cp src/api/server/devices.rs "$work/src/api/server/devices.rs"
 
+# C03: local peer ownership and request boundary.
+sed 's/if Some(actual) != expected {/if false {/' src/client/ipc.rs > "$work/src/client/ipc.rs"
+require_failed_test client::ipc::tests::rejects_other_and_unknown_users --lib
+sed 's/if md.mode() \& 0o077 != 0 {/if false {/' src/client/ipc.rs > "$work/src/client/ipc.rs"
+require_failed_test client::ipc::tests::private_socket_ownership_survives_replacement --lib
+cp src/client/ipc.rs "$work/src/client/ipc.rs"
+sed 's/if body.len() > 4096 {/if false {/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::enforces_stream_limit_before_decode --lib
+sed 's/private_network: false,/private_network: true,/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::scoped_requests_never_take_an_origin_or_identity --lib
+cp src/client/commands.rs "$work/src/client/commands.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 151 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 151), ran $rejected" >&2
+[ "$rejected" -ge 155 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 155), ran $rejected" >&2
   exit 1
 }
 

@@ -310,5 +310,5 @@ retaining the existing open binding constraints. See the
 [policy tests](../../tests/grants.rs) and [HTTP tests](../../tests/owner.rs). The
 [dashboard](../../dashboard/app.js) reviews pending requests for the selected device and
 checks the exact public binding, origin, TLS settings and lifetime against the signed
-subject before asking for a passkey. Device submission over the live session remains
-separate work.
+subject before asking for a passkey. The [connector](../../src/client/commands.rs)
+submits requests over the admitted session.

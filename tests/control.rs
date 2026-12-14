@@ -44,11 +44,11 @@ fn discovery_is_signed_persistent_and_management_only() {
     let dir = std::env::temp_dir().join(format!("bh-control-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let mut pin = None;
-    for _ in 0..2 {
+    for signal in ["-TERM", "-INT"] {
         let sockets = [0, 1].map(|_| TcpListener::bind("127.0.0.1:0").unwrap());
         let [management, application] = sockets.each_ref().map(|s| s.local_addr().unwrap());
         drop(sockets);
-        let _host = Host(
+        let mut process = Host(
             Command::new(env!("CARGO_BIN_EXE_bunny-hole-host"))
                 .env_clear()
                 .env("BUNNY_HOLE_DOMAIN", "example.com")
@@ -103,6 +103,28 @@ fn discovery_is_signed_persistent_and_management_only() {
             assert!(denied.starts_with(b"HTTP/1.1 4"));
         }
         assert!(request(management, name, "/healthz").ends_with(b"ok\n"));
+        assert!(
+            Command::new("sh")
+                .args([
+                    "-c",
+                    r#"kill "$1" "$2""#,
+                    "signal-host",
+                    signal,
+                    &process.0.id().to_string()
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = process.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline, "host shutdown timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

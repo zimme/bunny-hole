@@ -188,11 +188,17 @@ impl Env {
 
     async fn pending_via(&self, addr: SocketAddr) -> (PendingConnection, PendingConnection) {
         let authority = authority();
-        let (client, server) = tokio::join!(
-            self.connector.connect(addr, "localhost", &authority),
-            self.listener.accept()
-        );
-        (client.unwrap(), server.unwrap())
+        // A failed client handshake will never be returned by accept(). Stop
+        // waiting for its peer immediately and bound both halves of the fixture.
+        timeout(10 * SECOND, async {
+            tokio::try_join!(
+                self.connector.connect(addr, "localhost", &authority),
+                self.listener.accept()
+            )
+        })
+        .await
+        .expect("pending WSS pair timed out")
+        .expect("pending WSS handshake failed")
     }
 }
 

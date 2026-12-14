@@ -36,6 +36,9 @@ pub enum Intent {
         persistent: bool,
     },
     Status,
+    RouteStatus {
+        request: String,
+    },
     Stop {
         lease_id: String,
     },
@@ -87,6 +90,11 @@ pub fn parse(args: &[&str]) -> Result<Intent, ParseError> {
         "http" => parse_publish(Protocol::Http, &args[1..]),
         "tcp" => parse_publish(Protocol::Tcp, &args[1..]),
         "udp" => parse_publish(Protocol::Udp, &args[1..]),
+        "status" if args.len() == 2 && crate::policy::RequestId::parse(args[1]).is_some() => {
+            Ok(Intent::RouteStatus {
+                request: args[1].to_owned(),
+            })
+        }
         "status" => {
             ensure_no_args(&args[1..])?;
             Ok(Intent::Status)
@@ -285,6 +293,11 @@ mod tests {
             Ok(publish(Protocol::Udp, 27015, None, None, true))
         );
         assert_eq!(parse(&["status"]), Ok(Intent::Status));
+        let id = "req_00000000000000000000000000000001";
+        assert_eq!(
+            parse(&["status", id]),
+            Ok(Intent::RouteStatus { request: id.into() })
+        );
         assert_eq!(
             parse(&["stop", "lease_01-abc"]),
             Ok(Intent::Stop {

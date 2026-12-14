@@ -494,3 +494,28 @@ session. It replaces any existing session for this enrollment. It exits on loss 
 peer. Automatic reconnection and publication are pending. The paired descriptor fixes
 the QUIC authority at login. There is no automatic trust rotation or migration from
 older development builds with an empty registration file.
+
+### Review a route request
+
+With the foreground connector running, use another terminal under the same account and
+state directory. Create a confirmation grant in the dashboard for TCP 3100, with at
+least one hour of remaining validity and a one-hour route lifetime.
+
+```sh
+bunny-hole tcp 22 --public-port 3100
+```
+
+The request targets loopback port 22. Review its binding and destination in the
+dashboard. Use `bunny-hole status <request-id>` to read the decision and
+`bunny-hole stop <request-id>` to release it. HTTP and UDP use the same flow. The
+connector accepts local commands only from the same user. A second connector cannot take
+over its state directory while running. If a response is lost, check the dashboard
+before creating another request. There is no automatic replay. Approval alone does not
+open a viewer listener.
+
+The default local socket is `control.sock` under the private state directory.
+`BUNNY_HOLE_CONTROL_SOCKET` can select an absolute path ending in `.sock` directly
+inside that directory. Use the same path for the connector and each CLI caller. Only the
+default socket supports stale file recovery. On SIGTERM or Ctrl-C the host stops
+accepting HTTP work and gives active requests up to two seconds to finish. A failed
+drain results in a nonzero exit.

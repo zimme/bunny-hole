@@ -190,6 +190,42 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
             .finish_key_command(&mut stored.store, &cmd.ceremony, &signature, now)
             .unwrap();
         stored.store.approve_device(proof, &id, now).unwrap();
+        use crate::policy::{GrantScope, GrantSpec, Hostname, PortRange, Reserved};
+        let spec = GrantSpec {
+            scope: GrantScope::Tcp(PortRange::new(3100, 3101).unwrap()),
+            consent: crate::Consent::Confirm,
+            private_network: false,
+            persistent: false,
+            max_lifetime: 3600,
+            quota: 2,
+            expires_at: now + 7200,
+        };
+        let cmd = owner
+            .begin_key_command(
+                &mut stored.store,
+                OwnerAction::ChangeGrant,
+                spec.creation_digest(&id),
+                1,
+                now,
+                &mut OsEntropy,
+            )
+            .unwrap();
+        let sig = ed25519_dalek::SigningKey::from_bytes(&[13; 32])
+            .sign(&cmd.message(&pin.host_key))
+            .to_bytes();
+        let proof = owner
+            .finish_key_command(&mut stored.store, &cmd.ceremony, &sig, now)
+            .unwrap();
+        let reserved = Reserved::new(
+            Hostname::parse("example.test").unwrap(),
+            Hostname::parse(name).unwrap(),
+            vec![],
+            vec![],
+        );
+        stored
+            .store
+            .create_grant(proof, &id, &spec, &reserved, now, &mut OsEntropy)
+            .unwrap();
     }
     let host = tokio::spawn(server::run(config.clone()));
     assert_eq!(
@@ -197,7 +233,11 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
         Ok((result.0, "active"))
     );
     let (ready, wait) = tokio::sync::oneshot::channel();
-    let client_state = state.clone();
+    let local = crate::config::ConnectorConfig {
+        state_dir: state.clone(),
+        control_socket: state.join("other.sock"),
+    };
+    let client_state = local.clone();
     let connector = tokio::spawn(async move {
         connector::run_at(&client_state, &public, Some(direct), move || {
             ready.send(()).unwrap()
@@ -208,8 +248,42 @@ async fn pairing_requires_tls_confirmation_and_persistent_host_identity() {
         .await
         .unwrap()
         .unwrap();
+    assert!(ipc::bind(&local).is_err());
+    let ask = |port: &str| crate::cli::parse(&["tcp", "22", "--public-port", port]).unwrap();
+    let (a, b) = tokio::join!(submit(&local, ask("3100")), submit(&local, ask("3101")));
+    let a = a.unwrap();
+    let b = b.unwrap();
+    assert!(a.ends_with("tcp/3100 Awaiting"), "{a}");
+    assert!(b.ends_with("tcp/3101 Awaiting"), "{b}");
+    assert!(submit(&local, ask("3102")).await.is_err());
+    let request = a.split_whitespace().next().unwrap();
+    let released = submit(&local, crate::cli::parse(&["stop", request]).unwrap())
+        .await
+        .unwrap();
+    assert!(released.ends_with("tcp/3100 Released"));
+    assert_eq!(
+        submit(&local, crate::cli::parse(&["status", request]).unwrap())
+            .await
+            .unwrap(),
+        released
+    );
+    assert!(matches!(
+        ipc::call(
+            &local,
+            commands::Command::QueryV1 {
+                request: request.into()
+            }
+        )
+        .await
+        .unwrap(),
+        commands::Reply::RequestV1 {
+            status: commands::Decision::Released,
+            ..
+        }
+    ));
     connector.abort();
     let _ = connector.await;
+    assert!(!local.control_socket.exists());
     host.abort();
     let _ = host.await;
     // The QUIC driver can still be draining when the outer host task exits.
