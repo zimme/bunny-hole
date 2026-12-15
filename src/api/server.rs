@@ -48,7 +48,9 @@ fn record(event: Event) {
     eprintln!(r#"{{"component":"host","event":"{event:?}"}}"#);
 }
 
+mod metrics;
 struct Management {
+    metrics: metrics::Counters,
     wss: Option<(
         crate::wss::UpgradeAcceptor,
         tokio::sync::mpsc::Sender<Upgrade>,
@@ -358,9 +360,9 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
     let mut quic_certificate = None;
     let (sender, upgrades) = tokio::sync::mpsc::channel(16);
     let mut wss = None;
+    let limits = crate::transport::Limits::default();
+    let budget = crate::quic::StreamBudget::host(&limits);
     let quic = if let Some(settings) = &config.quic {
-        let limits = crate::transport::Limits::default();
-        let budget = crate::quic::StreamBudget::host(&limits);
         let materials = load_quic_tls(settings, &host, budget.clone())?;
         quic_certificate = materials.certificate;
         wss = materials.upgrade.map(|acceptor| (acceptor, sender));
@@ -369,7 +371,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
                 settings.listen,
                 &materials.tls,
                 limits,
-                budget,
+                budget.clone(),
                 crate::quic::QuicOptions {
                     datagrams: settings.udp_loopback,
                     ..Default::default()
@@ -482,6 +484,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         .await
         .map_err(|_| io::Error::other("disconnect recovery failed"))?;
     let site = Arc::new(Management {
+        metrics: Default::default(),
         wss,
         application: Default::default(),
         application_enabled,
@@ -521,6 +524,12 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
     let application = serve(application, site.clone(), false, drain);
     tokio::pin!(management, application);
     let result = tokio::select! {
+        _ = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                eprintln!("{}", site.metrics.sample(sessions.active_sessions(), &budget));
+            }
+        } => unreachable!(),
         result=&mut management=>result,
         result=serve_upgrades(upgrades,wss_auth,site.clone()), if site.wss.is_some()=>result,
         result=&mut application=>result,
@@ -740,6 +749,7 @@ async fn serve_authenticated<S: ReliableSession + 'static>(
     };
     handle.finish();
     record(Event::Disconnected);
+    site.metrics.closed(reason);
     drop(control);
     routes.shutdown(reason).await;
     let _ = session.close(reason).await;

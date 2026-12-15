@@ -288,7 +288,9 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                             if stream.write_all(&preamble).await.is_err() { return; }
                             // The connector owns the idle deadline. The route
                             // owner bounds this copy by cancellation or expiry.
-                            let _ = tokio::io::copy_bidirectional(&mut socket, &mut stream).await;
+                            if let Ok((received, sent)) = tokio::io::copy_bidirectional(&mut socket, &mut stream).await {
+                                runtime.site.metrics.tcp_completed(received, sent);
+                            }
                         };
                         tokio::select! {
                             biased;

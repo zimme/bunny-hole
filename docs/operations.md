@@ -23,3 +23,28 @@ For an application-consistent backup, stop the single host instance and copy the
 The host refuses a database bound to a different signing key. It cannot detect an older matching database from the same host. Verify backup age and review all grants and revocations before restoring traffic. Do not replace the key, regenerate identity, or combine either file with a different snapshot to force startup. Restore the matching pair; if unavailable, stop and investigate through the operator recovery process. A corrupt or missing key beside an existing database likewise requires restoring a known-good pair. For schema rollback, restore the matching earlier image and snapshot together; do not assume database downgrade support.
 
 The behavior evidence in `tests/restore.rs` covers successful pair restoration on a replacement volume and rejection of a mismatched key/database pair without mutating the key. It does not establish provider snapshot atomicity or hosted recovery behavior; validate those during authorized hosted acceptance.
+
+## Transport observations
+
+The host emits a JSON `TransportSample` every 60 seconds. Session and stream
+counts and UDP associations are current gauges. The remaining fields accumulate
+since process start. Stream rejections cover the shared host budget. UDP limit
+rejections cover oversize viewer packets, rate and association limits at local
+ingress. UDP payload bytes count successful sends in both directions. TCP bytes
+count both directions of completed copies only. Cancelled transfers and HTTP
+payloads are excluded. Session close reasons use a fixed vocabulary. No viewer,
+origin, device, route ID or raw error becomes a label.
+
+Default ceilings are 1,024 concurrent transport streams per host and 128 per
+session. The route owner allows 16 routes per session and 16 concurrent TCP
+flows per listener. Local UDP admits 64 peers per listener and expires them
+after 30 seconds of inactivity. A connector admits 64 associations in total.
+See [UDP framing](protocol.md#udp-on-loopback) for packet limits.
+
+Run `sh scripts/rust-docker.sh 'sh scripts/check-load.sh'` after caching locked
+dependencies. On 2026-12-15 a warm Linux arm64 test container with networking
+disabled, two CPUs and 512 MiB of memory ran three connector scenarios, eight
+TCP tests and six UDP tests concurrently. All passed. The slowest group finished
+in 4.55 seconds. The cgroup memory peak was 38,473,728 bytes including Cargo and
+the test harness. This is a regression fixture with local sockets. It does not
+measure public throughput, idle capacity or production memory needs.

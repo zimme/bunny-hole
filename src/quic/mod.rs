@@ -385,6 +385,7 @@ impl fmt::Debug for AdmittedSession {
 /// cap. Permits release on drop, including when an owner panics or is cancelled.
 #[derive(Debug)]
 pub struct StreamBudget {
+    rejected: std::sync::atomic::AtomicU64,
     used: AtomicU32,
     max: u32,
     idle: Notify,
@@ -394,6 +395,7 @@ impl StreamBudget {
     pub fn new(max: u32) -> Arc<Self> {
         Arc::new(Self {
             used: AtomicU32::new(0),
+            rejected: Default::default(),
             max,
             idle: Notify::new(),
         })
@@ -408,8 +410,15 @@ impl StreamBudget {
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 (used < self.max).then_some(used + 1)
             })
+            .inspect_err(|_| {
+                self.rejected.fetch_add(1, Ordering::Relaxed);
+            })
             .ok()
             .map(|_| StreamPermit(Arc::clone(self)))
+    }
+
+    pub(crate) fn rejected(&self) -> u64 {
+        self.rejected.load(Ordering::Relaxed)
     }
 
     pub fn in_use(&self) -> u32 {

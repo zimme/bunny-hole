@@ -134,38 +134,43 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                 return;
             };
             let forwarding = async {
-                let mut peers = HashMap::<SocketAddr, (NonZeroU64, Instant)>::new();
+                let mut peers =
+                    HashMap::<SocketAddr, (NonZeroU64, Instant, super::metrics::Association)>::new(
+                    );
                 let mut rate = RateWindow::default();
                 let mut buf = [0; MAX - HEADER + 1];
                 let mut check = tokio::time::interval(std::time::Duration::from_millis(500));
                 loop {
                     tokio::select! {
                         biased;
-                        _=check.tick()=>if !runtime.current(&decision).await {return;},
+                        _ = check.tick() => {
+                            peers.retain(|_, (_, last, _)| last.elapsed() < IDLE);
+                            if !runtime.current(&decision).await {return;}
+                        },
                         packet=rx.recv()=>{
                             let Some(packet)=packet else {return;};
                             let Some((key,body))=Key::parse(&packet) else {continue;};
                             if key.request!=id || key.port!=port {continue;}
-                            let Some(address)=peers.iter().find_map(|(addr,(peer,last))| (*peer==key.peer && last.elapsed()<IDLE).then_some(*addr)) else {continue;};
+                            let Some(address)=peers.iter().find_map(|(addr,(peer,last,_))| (*peer==key.peer && last.elapsed()<IDLE).then_some(*addr)) else {continue;};
                             if !runtime.current(&decision).await {return;}
-                            let _=socket.send_to(body,address).await;
+                            if let Ok(size) = socket.send_to(body,address).await { runtime.site.metrics.udp_forwarded(size); }
                         },
                         result=socket.recv_from(&mut buf)=>{
                             let Ok((size,addr))=result else {return;};
-                            if size>MAX-HEADER || !rate.take(Instant::now(),RATE) {continue;}
-                            peers.retain(|_,(_,last)|last.elapsed()<IDLE);
+                            if size>MAX-HEADER || !rate.take(Instant::now(),RATE) { runtime.site.metrics.udp_limit(); continue; }
+                            peers.retain(|_,(_,last,_)|last.elapsed()<IDLE);
                             if !peers.contains_key(&addr) {
-                                if peers.len()>=PEERS {continue;}
+                                if peers.len()>=PEERS {runtime.site.metrics.udp_limit(); continue;}
                                 let Ok(raw)=getrandom::u64() else {return;};
                                 let Some(peer)=NonZeroU64::new(raw) else {continue;};
-                                if peers.values().any(|(id,_)|*id==peer){continue;}
-                                peers.insert(addr,(peer,Instant::now()));
+                                if peers.values().any(|(id,_,_)|*id==peer){continue;}
+                                peers.insert(addr,(peer,Instant::now(),runtime.site.metrics.association()));
                             }
-                            let Some((peer,last))=peers.get_mut(&addr) else {continue;};
+                            let Some((peer,last,_))=peers.get_mut(&addr) else {continue;};
                             *last=Instant::now();
                             let key=Key {request:id,port,peer:*peer};
                             if !runtime.current(&decision).await {return;}
-                            if let Some(bytes)=key.packet(&buf[..size]) {let _=channel.send_datagram(bytes);}
+                            if let Some(bytes) = key.packet(&buf[..size]) && channel.send_datagram(bytes).is_ok() { runtime.site.metrics.udp_forwarded(size); }
                         }
                     }
                 }
