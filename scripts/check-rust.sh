@@ -985,6 +985,8 @@ cp src/client/commands.rs "$work/src/client/commands.rs"
 
 sed 's/|h| h.as_str() != Some(host)/|_| false/' src/controllers/kubernetes.rs > "$work/src/controllers/kubernetes.rs"
 require_failed_test gateway_constraints_cannot_be_ignored_when_translating_routes --test controllers
+sed 's/"--namespace", ns/"--namespace", "foreign"/' src/controllers/kubernetes.rs > "$work/src/controllers/kubernetes.rs"
+require_failed_test controllers::kubernetes::tests::discovery_reads_only_configured_namespaces_and_rejects_foreign_results --lib
 cp src/controllers/kubernetes.rs "$work/src/controllers/kubernetes.rs"
 
 # O02: a skipped or removed witness must not pass silently.
