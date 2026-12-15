@@ -193,3 +193,21 @@ HTTPS returned 200, no-store, CDN MISS. The two SSE events arrived at 0.06 and
 The first request immediately after release returned 502, then three checks and
 the post-disconnect check returned 404. Both disposable containers were stopped.
 The release did not include the subsequent viewer upgrade work.
+
+## RC 11 evaluation scope
+
+The [main validation run](https://github.com/zimme/bunny-hole/actions/runs/49550326722)
+for `b71f752` passed all seven jobs including 181 mutation checks. A clean offline
+archive ran 399 Rust tests and [concurrent forwarding](../../scripts/check-load.sh).
+[CodeQL](https://github.com/zimme/bunny-hole/actions/runs/49550326822) also passed.
+The release preparation changes only Cargo version metadata and this handoff.
+
+Use matching host and connector artifacts for evaluation. The [npm wrapper](../../npm/README.md)
+still pins the separately attested RC 10 binary until RC 11 release verification.
+Do not use it to evaluate an RC 11 host. The next hosted checks are explicit
+viewer WebSocket opt-in, HTTP and SSE alongside an upgraded connection, release
+during forwarding, reconnect and passkey session restoration. Keep public
+TCP and UDP disabled without separately verified Anycast mappings. The worker
+has no live provider adapter. Private Service publication, atomic route replacement,
+caller-owned temporary lease expiry and full packaged acceptance remain open.
+This candidate does not satisfy the stable release gate.
