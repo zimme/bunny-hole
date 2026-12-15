@@ -12,17 +12,59 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.inputs.outputs.artifact_id }}
+      artifact_digest: ${{ steps.inputs.outputs.artifact_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate release tag and source commit
+        env:
+          TAG: ${{ github.ref_name }}
+        run: sh scripts/check-release.sh "$TAG"
+
+      - name: Verify the eligible CI artifact before requesting approval
+        id: inputs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: python3 scripts/fetch-release-inputs.py
+
+      - name: Summarize the release inputs
+        env:
+          TAG: ${{ github.ref_name }}
+          CI_RUN: ${{ steps.inputs.outputs.ci_run }}
+          ARTIFACT_ID: ${{ steps.inputs.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ steps.inputs.outputs.artifact_digest }}
+        run: |
+          {
+            printf '### Bunny Hole %s\n\n' "$TAG"
+            printf 'Commit `%s` passed [main CI](%s/%s/actions/runs/%s).\n\n' \
+              "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$CI_RUN"
+            printf 'Verified artifact `%s` with digest `%s`.\n' "$ARTIFACT_ID" "$ARTIFACT_DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   release:
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: Release
     permissions:
+      actions: read
       contents: write
       packages: write
       id-token: write
       attestations: write
     env:
-      RELEASE_TAG: ${{ github.ref_name }}
       HOST_IMAGE: ghcr.io/${{ github.repository }}-host
       CONNECTOR_IMAGE: ghcr.io/${{ github.repository }}-connector
     steps:
@@ -39,44 +81,25 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: sh scripts/check-release.sh "$TAG"
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-      - run: sh scripts/check-dashboard.sh
-
-      - name: Check product and deployment inputs
-        run: |
-          sh scripts/check-product.sh
-          sh scripts/check-workflows.sh templates/bunny-deployment/.github/workflows
-          cd templates/bunny-deployment
-          python3 scripts/check_contract.py
-          python3 scripts/test_contract.py
-          python3 scripts/test_workflows.py
-
-      - name: Test release tag guard
-        run: sh tests/check_release_test.sh
-
-      - name: Validate source and release history in the pinned toolchain
+      - name: Verify and retrieve the exact successful main CI artifact
+        id: inputs
         env:
-          WORKSPACE: ${{ github.workspace }}
-        run: |
-          docker run --rm \
-            --volume "$WORKSPACE:/workspace" \
-            --workdir /workspace \
-            rust:1.93.1-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea \
-            sh -ec 'rustup component add clippy rustfmt && sh scripts/check-rust.sh'
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          EXPECTED_ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}
+          EXPECTED_ARTIFACT_DIGEST: ${{ needs.prepare.outputs.artifact_digest }}
+        run: python3 scripts/fetch-release-inputs.py "$RUNNER_TEMP/release-inputs"
 
-      - name: Build and verify the exact amd64 release images
+      - name: Import and verify the tested Linux amd64 images
         run: |
-          sh scripts/check-image.sh "$RUNNER_TEMP/host-image-id" "$RUNNER_TEMP/connector-image-id"
-          host_id="$(cat "$RUNNER_TEMP/host-image-id")"
-          connector_id="$(cat "$RUNNER_TEMP/connector-image-id")"
-          [[ "$host_id" =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ "$connector_id" =~ ^sha256:[0-9a-f]{64}$ ]]
-          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$host_id")" = linux/amd64
-          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$connector_id")" = linux/amd64
-          echo "host_id=$host_id" >> "$GITHUB_ENV"
-          echo "connector_id=$connector_id" >> "$GITHUB_ENV"
+          inputs="$RUNNER_TEMP/release-inputs"
+          for role in host connector; do
+            expected="$(jq -er ".${role}_id" "$inputs/build.json")"
+            docker load --input "$inputs/$role.tar"
+            actual="$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$expected")"
+            test "$actual" = "$expected linux/amd64"
+            echo "${role}_id=$expected" >> "$GITHUB_ENV"
+          done
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
@@ -184,30 +207,29 @@ jobs:
           predicate-path: dist/sbom/bunny-hole-connector.spdx.json
           push-to-registry: true
 
-      - name: Extract release binaries from the tested images
+      - name: Assemble release assets from CI inputs
         env:
           TAG: ${{ github.ref_name }}
+          CI_RUN: ${{ steps.inputs.outputs.ci_run }}
+          HOST_DIGEST: ${{ steps.publish.outputs.host_digest }}
+          CONNECTOR_DIGEST: ${{ steps.publish.outputs.connector_digest }}
         run: |
           mkdir -p dist/release
           mkdir -p dist/bunny-hole-deployment
-          git archive HEAD:templates/bunny-deployment | tar -xf - -C dist/bunny-hole-deployment
-          cp LICENSE dist/bunny-hole-deployment/
+          inputs="$RUNNER_TEMP/release-inputs"
+          tar -xf "$inputs/deployment.tar" -C dist/bunny-hole-deployment
+          cp "$inputs/LICENSE" dist/bunny-hole-deployment/
           jq -n --arg version "$TAG" --arg host_image "$HOST_IMAGE" \
-            --arg host_digest "${{ steps.publish.outputs.host_digest }}" \
+            --arg host_digest "$HOST_DIGEST" \
             '{version: $version, host_image: $host_image, host_digest: $host_digest}' \
             > dist/bunny-hole-deployment/release.json
           tar -czf dist/release/bunny-hole-deployment.tar.gz -C dist bunny-hole-deployment
-          host_container="$(docker create "$host_id")"
-          connector_container="$(docker create "$connector_id")"
-          trap 'docker rm -f "$host_container" "$connector_container" >/dev/null 2>&1 || true' EXIT
-          docker cp "$host_container:/usr/local/bin/bunny-hole-host" "dist/release/bunny-hole-host-linux-amd64"
-          docker cp "$connector_container:/usr/local/bin/bunny-hole" "dist/release/bunny-hole-linux-amd64"
-          cp LICENSE third_party/webpki-roots.LICENSE dist/release/
+          cp "$inputs"/bunny-hole*-linux-amd64 "$inputs/LICENSE" "$inputs/webpki-roots.LICENSE" dist/release/
           chmod 0755 dist/release/bunny-hole-host-linux-amd64 dist/release/bunny-hole-linux-amd64
           (cd dist/release && sha256sum bunny-hole-host-linux-amd64 bunny-hole-linux-amd64 bunny-hole-deployment.tar.gz LICENSE webpki-roots.LICENSE > SHA256SUMS)
-          printf 'Bunny Hole %s\nCommit %s\nHost image %s@%s\nConnector image %s@%s\n' \
-            "$TAG" "$GITHUB_SHA" "$HOST_IMAGE" "${{ steps.publish.outputs.host_digest }}" \
-            "$CONNECTOR_IMAGE" "${{ steps.publish.outputs.connector_digest }}" > dist/release/BUILD-INFO.txt
+          printf 'Bunny Hole %s\nCommit %s\nCI %s\nHost image %s@%s\nConnector image %s@%s\n' \
+            "$TAG" "$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" \
+            "$HOST_IMAGE" "$HOST_DIGEST" "$CONNECTOR_IMAGE" "$CONNECTOR_DIGEST" > dist/release/BUILD-INFO.txt
 
       - name: Attest release binaries and checksums
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4

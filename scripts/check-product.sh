@@ -17,7 +17,14 @@ grep -Fq 'cargo build --offline --locked --release --bin bunny-hole-host --bin b
 release=.github/workflows/release.yml
 grep -Fxq '    environment: Release' "$release"
 grep -Fq 'sh scripts/check-release.sh "$TAG"' "$release"
-grep -Fq 'sh scripts/check-image.sh "$RUNNER_TEMP/host-image-id" "$RUNNER_TEMP/connector-image-id"' "$release"
+ci=.github/workflows/ci.yml
+grep -Fq 'sh scripts/check-image.sh "$RUNNER_TEMP/host-image-id" "$RUNNER_TEMP/connector-image-id"' "$ci"
+grep -Fq 'sh scripts/prepare-release-inputs.sh' "$ci"
+grep -Fq 'python3 scripts/fetch-release-inputs.py' "$release"
+if grep -Eq 'check-image\.sh|docker (build |compose )|cargo build' "$release"; then
+  echo 'Unexpected build in the tag workflow' >&2
+  exit 1
+fi
 for role in host connector; do
   grep -Fq "ghcr.io/\${{ github.repository }}-$role" "$release"
 done

@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -47,6 +47,7 @@ jobs:
       - run: sh scripts/check-workflows.sh
       - run: sh scripts/check-workflows.sh templates/bunny-deployment/.github/workflows
       - run: sh tests/check_release_test.sh
+      - run: python3 tests/test_release_inputs.py
 
   secret-scan:
     runs-on: ubuntu-latest
@@ -65,7 +66,19 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify the production images
-        run: sh scripts/check-image.sh
+        run: sh scripts/check-image.sh "$RUNNER_TEMP/host-image-id" "$RUNNER_TEMP/connector-image-id"
+      - name: Save tested release inputs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          sh scripts/prepare-release-inputs.sh "$RUNNER_TEMP/release-inputs" \
+            "$RUNNER_TEMP/host-image-id" "$RUNNER_TEMP/connector-image-id"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: release-inputs-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-inputs/
+          retention-days: 30
+          if-no-files-found: error
 
   dashboard:
     runs-on: ubuntu-latest

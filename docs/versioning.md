@@ -22,10 +22,21 @@ A stable release closes that candidate line. Never move a tag or overwrite an as
 
 1. Set the package version in `Cargo.toml`, update the matching `Cargo.lock` entry,
    and run the [validation gates](development.md). Review and merge to main.
-2. Verify required reviewers on the Release environment and that its tag policy
-   permits the intended version. Only tag a reviewed, validated main commit.
-3. Push the exact version tag. A human must approve the protected
-   [release workflow](../.github/workflows/release.yml). Never publish manually.
+2. Wait for successful [CI](../.github/workflows/ci.yml) for the push to main
+   at that exact commit. The production-image job keeps the tested Linux amd64
+   images, their binaries, and the deployment template inputs in an immutable
+   Actions artifact for 30 days. Verify the Release environment requires human
+   review and permits the intended tag.
+3. Push the exact version tag. The [release workflow](../.github/workflows/release.yml)
+   checks the tag and verifies the CI run, attempt and artifact digest before requesting
+   human approval. A human must approve within the artifact retention window.
+   The protected job verifies the same artifact again and checks the image IDs before
+   publishing and attesting the tested inputs. Never publish manually.
 4. Verify the `bunny-hole-host` and `bunny-hole-connector` GHCR digests,
    provenance, SBOMs, deployment archive and Linux amd64 executable checksums before deployment.
    Record failures and use a new version for any replacement.
+
+`BUILD-INFO.txt` links to the CI attempt that produced the released images and
+binaries. If the artifact is missing or expired, rerun **all jobs** for that push
+to main and wait for success before rerunning all jobs of a release that has yet
+to publish assets. If a release has published any assets, preserve them and use a new version.

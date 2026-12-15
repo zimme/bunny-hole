@@ -147,8 +147,8 @@ repository. An agent may fill public values and review changes after reading the
 identity, passkey, enrollment, state, plan, and connector material outside the agent
 conversation.
 
-The release workflow packages the checked-in template directory with `git archive` and
-attests the resulting asset. Before use, verify the release attestation and inspect the
+Main CI archives the checked-in template directory. The protected release workflow adds
+`release.json` with the published host digest and attests the resulting asset. Before use, verify the release attestation and inspect the
 archive contents. A real Bunny apply remains an operator-controlled non-production
 acceptance test because it requires a broad account credential, incurs cost, and mutates
 external infrastructure.
