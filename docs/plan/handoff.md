@@ -43,13 +43,30 @@ listener to the container network, HTTPS returned 404 for unbound requests, incl
 management paths. Device approval alone did not authorize the HTTP request. On
 2026-12-15 a matching grant allowed the disposable HTTP service to return 200 through
 WSS. Two SSE events arrived at 0.12 and 3.13 seconds. HTTPS validated after release and
-returned 404. The released binding remained reserved on rc.8. Repeat the active route
-over HTTPS after cleanup and quarantine.
+returned 404. The released binding remained reserved on rc.8.
 
 Keep the original region pinned. A volume with the same name in another region presented
 a different host identity. Returning to the original DE volume restored the original
 pairing without changing the client pin. Check actual deployment state after any partial
 save error, including whether requested endpoints exist.
+
+### Hosted HTTP recovery on 2026-12-15
+
+The [protected rc.9 run](https://github.com/zimme/bunny-hole/actions/runs/49446637746)
+published and attested the Rust image from `bf91cc4` before the legacy Deno host build
+failed under QEMU with an illegal instruction. The overall release is incomplete. The
+test app ran the verified Rust digest
+`sha256:a8b0f3b578f8f59b4ab4c0b3056c51c6169e4021df91818c0d50880d558cc9e8` on one DE
+instance. Management and application pull zones remained separate.
+
+The original WSS device and exact grant survived the update. During quarantine the host
+refused reuse. After ten minutes the same device reopened the hostname. The HTTPS probe
+returned 200 with the expected fixture body, a CDN miss and `Cache-Control: no-store`.
+SSE events sent three seconds apart arrived at 0.08 and 3.09 seconds. A second hostname
+returned 404 during the test. The original hostname returned 404 before opening and
+immediately after release. The connector and disposable origin were stopped. This test
+covered a manually provisioned CDN hostname and connector WSS. Viewer WebSocket upgrades
+remain unverified.
 
 ### Release maintenance
 
