@@ -50,4 +50,4 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 [dev-dependencies]
 # Builds the small-order-R signature vector that strict verification must reject.
 curve25519-dalek = { version = "5.1.0", default-features = false }
-tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt", "io-util", "time", "sync", "net"] }
+tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt", "io-util", "time", "sync", "net", "test-util"] }

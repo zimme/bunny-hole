@@ -284,13 +284,14 @@ paths:
                     maxItems: 100
                     items:
                       type: object
-                      required: [protocol, hostname, port, persistent, state]
+                      required: [protocol, hostname, port, persistent, state, serving]
                       additionalProperties: false
                       properties:
                         protocol: { type: string, enum: [http, tcp, udp] }
                         hostname: { type: [string, "null"] }
                         port: { type: [integer, "null"], minimum: 1, maximum: 65535 }
                         persistent: { type: boolean }
+                        serving: { type: boolean, description: "Current host worker and live authorized lease at snapshot time" }
                         state: {
                           type: string,
                           enum: [

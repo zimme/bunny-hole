@@ -105,14 +105,100 @@ pub(super) async fn run_at_transport(
     transport: Transport,
     ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
-    let signals = crate::shutdown::Signals::new().map_err(|_| UNAVAILABLE)?;
-    let (mut pin, enrollment, key) = status::registration(&config.state_dir)?;
-    let default_outer_roots =
-        || RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let (pin, enrollment, key) = status::registration(&config.state_dir)?;
+    let limits = Limits::default();
+    let auth = ConnectorAuthenticator::new(
+        pin.host_key,
+        enrollment,
+        Device(key),
+        limits,
+        HandshakeConfig::default(),
+        transport == Transport::Quic,
+    );
+    let mut lifecycle = Lifecycle {
+        signals: crate::shutdown::Signals::new().map_err(|_| UNAVAILABLE)?,
+        ipc: super::ipc::bind(config).map_err(|_| "private connector socket unavailable")?,
+        management: &pin.management_origin,
+        routes: super::commands::LocalRoutes::default(),
+        ready: Some(ready),
+    };
+    let retry = crate::session::ReconnectPolicy::default();
+    let mut attempt = 0u32;
+    loop {
+        let connection = tokio::select! {
+            _ = lifecycle.signals.wait() => return Ok(()),
+            result = connect_transport(&source, &pin, &auth, override_address, transport) => result,
+        };
+        let reason = match connection {
+            Ok(Connected::Quic(session, control, cancel)) => {
+                lifecycle
+                    .connected(session, control, cancel, &mut attempt)
+                    .await?
+            }
+            Ok(Connected::Wss(session, control, cancel)) => {
+                lifecycle
+                    .connected(session, control, cancel, &mut attempt)
+                    .await?
+            }
+            Err(ConnectError::Fatal(message)) => return Err(message),
+            Err(ConnectError::Retry) => Some(crate::transport::CloseReason::Unavailable),
+        };
+        let Some(reason) = reason else { return Ok(()) };
+        let error = crate::session::HandshakeError::Refused(reason);
+        let Some(delay) = retry.after(&error, attempt, &mut OsEntropy) else {
+            return Err(CLOSED);
+        };
+        tokio::select! {
+            _ = lifecycle.signals.wait() => return Ok(()),
+            _ = tokio::time::sleep(delay) => {},
+        }
+        attempt = attempt.saturating_add(1);
+    }
+}
+
+enum Connected {
+    Quic(
+        crate::quic::QuicSession,
+        crate::quic::QuicStream,
+        crate::quic::CancelTrigger,
+    ),
+    Wss(
+        crate::wss::WssSession,
+        crate::wss::WssStream,
+        crate::quic::CancelTrigger,
+    ),
+}
+
+enum ConnectError {
+    Retry,
+    Fatal(&'static str),
+}
+
+impl From<crate::session::HandshakeError> for ConnectError {
+    fn from(error: crate::session::HandshakeError) -> Self {
+        if error.permits_retry() {
+            Self::Retry
+        } else {
+            Self::Fatal("connector admission failed")
+        }
+    }
+}
+
+async fn connect_transport(
+    source: &TrustSource<'_>,
+    pinned: &crate::identity::descriptor::Descriptor,
+    auth: &ConnectorAuthenticator<Device>,
+    override_address: Option<std::net::SocketAddr>,
+    transport: Transport,
+) -> Result<Connected, ConnectError> {
+    let limits = Limits::default();
+    let mut pin = pinned.clone();
     let (trust, outer_roots) = match source {
-        TrustSource::File(path) => (trust(path)?, default_outer_roots()),
+        TrustSource::File(path) => (
+            trust(path).map_err(ConnectError::Fatal)?,
+            RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
+        ),
         TrustSource::Discovery(roots, management_address) => {
-            let outer_roots = roots.clone();
             let bundle_url = format!(
                 "{}{}",
                 pin.management_origin,
@@ -123,37 +209,46 @@ pub(super) async fn run_at_transport(
                 super::exchange_bounded(
                     &bundle_url,
                     None,
-                    roots,
-                    management_address,
+                    roots.clone(),
+                    *management_address,
                     crate::identity::quic_discovery::CONTENT_TYPE,
                     crate::identity::quic_discovery::MAX_BUNDLE_BYTES,
                 ),
             )
             .await
-            .map_err(|_| UNAVAILABLE)??;
+            .map_err(|_| ConnectError::Retry)?
+            .map_err(|error| {
+                if error == NETWORK {
+                    ConnectError::Retry
+                } else {
+                    ConnectError::Fatal(error)
+                }
+            })?;
             let (descriptor, certificate_der) = crate::identity::quic_discovery::verify(
                 &data,
                 &pin.management_origin,
                 &pin.host_key,
             )
-            .ok_or(PIN)?;
+            .ok_or(ConnectError::Fatal(PIN))?;
             pin = descriptor;
             (
-                TrustRoot::from_der(certificate_der).map_err(|_| TRUST)?,
-                outer_roots,
+                TrustRoot::from_der(certificate_der).map_err(|_| ConnectError::Fatal(TRUST))?,
+                roots.clone(),
             )
         }
     };
-    let ipc = super::ipc::bind(config).map_err(|_| "private connector socket unavailable")?;
     let endpoint = pin
         .endpoints
         .iter()
         .find(|ep| ep.transport == transport)
-        .ok_or(match transport {
+        .ok_or(ConnectError::Fatal(match transport {
             Transport::Quic => "paired host does not advertise QUIC",
             Transport::Wss => "paired host does not advertise WSS",
-        })?;
-    let authority: http::uri::Authority = endpoint.authority.parse().map_err(|_| PIN)?;
+        }))?;
+    let authority: http::uri::Authority = endpoint
+        .authority
+        .parse()
+        .map_err(|_| ConnectError::Fatal(PIN))?;
     let host = authority.host();
     let address = match override_address {
         Some(addr) => addr,
@@ -162,113 +257,117 @@ pub(super) async fn run_at_transport(
             tokio::net::lookup_host((host, authority.port_u16().unwrap_or(443))),
         )
         .await
-        .map_err(|_| UNAVAILABLE)?
-        .map_err(|_| UNAVAILABLE)?
+        .map_err(|_| ConnectError::Retry)?
+        .map_err(|_| ConnectError::Retry)?
         .next()
-        .ok_or(UNAVAILABLE)?,
+        .ok_or(ConnectError::Retry)?,
     };
-    let limits = Limits::default();
     let budget = StreamBudget::host(&limits);
-    let auth = ConnectorAuthenticator::new(
-        pin.host_key,
-        enrollment,
-        Device(key),
-        limits,
-        HandshakeConfig::default(),
-        false,
-    );
-    let management_uri: http::Uri = pin.management_origin.parse().map_err(|_| PIN)?;
-    let management_host = management_uri.host().ok_or(PIN)?;
     match transport {
         Transport::Quic => {
-            let connector = QuicConnector::new(&trust, limits, budget, QuicOptions::default())
-                .map_err(|_| TRUST)?;
+            use crate::quic::QuicError;
+            let connector = QuicConnector::new(
+                &trust,
+                limits,
+                budget,
+                QuicOptions {
+                    datagrams: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(|_| ConnectError::Fatal(TRUST))?;
             let pending = connector
                 .connect(address, host)
                 .await
-                .map_err(|_| UNAVAILABLE)?;
-            let (session, control, cancel) = connect_quic(&auth, pending)
-                .await
-                .map_err(|_| "connector admission failed")?;
-            run_connected(
-                session,
-                control,
-                cancel,
-                signals,
-                ipc,
-                &pin.management_origin,
-                ready,
-            )
-            .await
+                .map_err(|error| match error {
+                    QuicError::HandshakeTimeout | QuicError::Closed => ConnectError::Retry,
+                    QuicError::PeerClosed(reason) => {
+                        crate::session::HandshakeError::Refused(reason).into()
+                    }
+                    QuicError::Tls => ConnectError::Fatal("QUIC TLS validation failed"),
+                    _ => ConnectError::Fatal(UNAVAILABLE),
+                })?;
+            let (session, control, cancel) = connect_quic(auth, pending).await?;
+            Ok(Connected::Quic(session, control, cancel))
         }
         Transport::Wss => {
+            use crate::wss::WssError;
             let connector =
                 crate::wss::WssConnector::new_with_outer_roots(outer_roots, &trust, limits, budget)
-                    .map_err(|_| TRUST)?;
-            let authority =
-                crate::wss::ManagementAuthority::parse(&endpoint.authority).map_err(|_| PIN)?;
+                    .map_err(|_| ConnectError::Fatal(TRUST))?;
+            let authority = crate::wss::ManagementAuthority::parse(&endpoint.authority)
+                .map_err(|_| ConnectError::Fatal(PIN))?;
+            let management: http::Uri = pin
+                .management_origin
+                .parse()
+                .map_err(|_| ConnectError::Fatal(PIN))?;
+            let management_host = management.host().ok_or(ConnectError::Fatal(PIN))?;
             let pending = connector
                 .connect(address, management_host, &authority)
                 .await
                 .map_err(|e| match e {
-                    crate::wss::WssError::Upgrade => "WSS upgrade rejected",
-                    crate::wss::WssError::Tls => "WSS TLS validation failed",
-                    crate::wss::WssError::Handshake => "WSS handshake failed",
-                    _ => "WSS transport unavailable",
+                    WssError::Unavailable | WssError::HandshakeTimeout | WssError::Closed => {
+                        ConnectError::Retry
+                    }
+                    WssError::Upgrade => ConnectError::Fatal("WSS upgrade rejected"),
+                    WssError::Tls => ConnectError::Fatal("WSS TLS validation failed"),
+                    _ => ConnectError::Fatal("WSS handshake failed"),
                 })?;
-            let (session, control, cancel) = crate::session::connect_wss(&auth, pending)
-                .await
-                .map_err(|_| "connector admission failed")?;
-            run_connected(
-                session,
-                control,
-                cancel,
-                signals,
-                ipc,
-                &pin.management_origin,
-                ready,
-            )
-            .await
+            let (session, control, cancel) = crate::session::connect_wss(auth, pending).await?;
+            Ok(Connected::Wss(session, control, cancel))
         }
     }
 }
 
-async fn run_connected<S, C>(
-    session: S,
-    mut control: C,
-    _cancel: crate::quic::CancelTrigger,
-    mut signals: crate::shutdown::Signals,
+struct Lifecycle<'a, Ready> {
+    signals: crate::shutdown::Signals,
     ipc: super::ipc::Server,
-    management_origin: &str,
-    ready: impl FnOnce(),
-) -> Result<(), &'static str>
-where
-    S: ReliableSession,
-    C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
-{
-    let mut bytes = [0; 8];
-    getrandom::fill(&mut bytes).map_err(|_| UNAVAILABLE)?;
-    let nonce = u64::from_be_bytes(bytes);
-    let mut stopping = false;
-    let reason = tokio::select! {
-        _=signals.wait()=>{stopping=true;crate::transport::CloseReason::Normal},
-        reason=session.closed()=>reason,
-        reason=async{
-            if let Err(reason)=heartbeat::probe(&mut control,nonce).await{return reason}
-            ready();
-            let (tx,rx)=tokio::sync::mpsc::channel(16);
-            let registry=super::relay::Registry::default();
-            let (_stop,cancel)=crate::quic::cancel_pair();
-            tokio::select!{
-             reason=heartbeat::monitor(&mut control,nonce)=>reason,
-             _=ipc.serve(tx)=>crate::transport::CloseReason::Internal,
-             _=super::relay::serve(&session,registry.clone(),cancel)=>crate::transport::CloseReason::Unavailable,
-             _=super::commands::relay(&session,rx,registry.clone(),management_origin)=>crate::transport::CloseReason::Internal,
-            }
-        }=>reason,
-    };
-    drop(control);
-    drop(ipc);
-    session.close(reason).await.map_err(|_| CLOSED)?;
-    if stopping { Ok(()) } else { Err(CLOSED) }
+    management: &'a str,
+    routes: super::commands::LocalRoutes,
+    ready: Option<Ready>,
+}
+
+impl<Ready: FnOnce()> Lifecycle<'_, Ready> {
+    async fn connected<S, C>(
+        &mut self,
+        session: S,
+        mut control: C,
+        _admission: crate::quic::CancelTrigger,
+        attempt: &mut u32,
+    ) -> Result<Option<crate::transport::CloseReason>, &'static str>
+    where
+        S: ReliableSession,
+        C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    {
+        use crate::transport::CloseReason;
+        let mut bytes = [0; 8];
+        getrandom::fill(&mut bytes).map_err(|_| UNAVAILABLE)?;
+        let nonce = u64::from_be_bytes(bytes);
+        let registry = super::relay::Registry::default();
+        let (_stop, cancel) = crate::quic::cancel_pair();
+        let (reason, stopping) = tokio::select! {
+            biased;
+            _ = self.signals.wait() => (CloseReason::Normal, true),
+            reason = session.closed() => (reason, false),
+            reason = async {
+                if let Err(reason) = heartbeat::probe(&mut control, nonce).await { return reason }
+                *attempt = 0;
+                if let Some(ready) = self.ready.take() {
+                    ready();
+                }
+                let (tx, rx) = tokio::sync::mpsc::channel(16);
+                tokio::select! {
+                    reason = heartbeat::monitor(&mut control, nonce) => reason,
+                    _ = self.ipc.serve(tx) => CloseReason::Internal,
+                    _ = super::relay::serve(&session, registry.clone(), cancel) => CloseReason::Unavailable,
+                    _ = super::udp_relay::serve(&session, registry.clone()) => CloseReason::Unavailable,
+                    _ = super::commands::relay(&session, rx, registry.clone(), self.management, &mut self.routes) => CloseReason::Internal,
+                }
+            } => (reason, false),
+        };
+        registry.cancel_all(reason);
+        drop(control);
+        session.close(reason).await.map_err(|_| CLOSED)?;
+        Ok((!stopping).then_some(reason))
+    }
 }

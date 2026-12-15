@@ -63,7 +63,7 @@ test('dashboard runs distinct passkey registration, sign-in, grant and sign-out 
       const authOptions = { ceremony: 'signin', challenge: 'AQ', rpId: hostname, allowCredentials: ['Aw'], verifier: 'passkey' };
       if (path.endsWith('/sign-in/challenges')) return Response.json(authOptions);
       if (path.endsWith('/sign-in/finish')) return new Response(null, { status: 204, headers: { 'X-Bunny-Hole-CSRF': 'test-csrf' } });
-      if (path.endsWith('/overview')) return Response.json({ reservations: [{ hostname: 'app.example.com', persistent: true, state: 'offline' }], events: [{ event: 'approved', at: 100 }] });
+      if (path.endsWith('/overview')) return Response.json({ reservations: [{ hostname: 'app.example.com', persistent: true, state: 'offline', serving: false }, {hostname: 'api.example.com', persistent: false, state: 'ready', serving: true}, {hostname: 'stale.example.com', persistent: false, state: 'ready', serving: false }], events: [{ event: 'approved', at: 100 }] });
       if (path.includes('/enrollments?')) return Response.json({ items: [{ id: 'enr_00112233445566778899aabbccddeeff', status: 'active', label: 'Laptop', revision: 1, createdAt: 100, verificationPhrase: 'code' }] });
       if (path.endsWith('/commands/challenges')) return Response.json({ options: authOptions, scope: { purpose: 'command', ...JSON.parse(String(options.body)) } });
       if (path.includes('/route-requests?')) return Response.json({ snapshot: 'page', items: [sampleRoute], nextPageToken: null });
@@ -98,6 +98,7 @@ test('dashboard runs distinct passkey registration, sign-in, grant and sign-out 
     assert.equal(field('workspace').hidden, false);
     assert.equal(field('devices').childNodes.length, 1);
     assert.equal(field('persistent-count').textContent, '1');
+    assert.equal(field('serving-count').textContent, '1');
     assert.equal(field('activity').childNodes.length, 1);
     field('grant-device').value = 'enr_00112233445566778899aabbccddeeff';
     await field('grant-form').submit();

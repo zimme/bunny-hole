@@ -7,7 +7,10 @@ Both ship together from one [Cargo package](Cargo.toml). Use matching versions.
 **Evaluation status.** [Hosted tests](docs/plan/handoff.md#hosted-http-recovery-on-2026-12-15)
 verified temporary HTTPS and SSE through a WebSocket connector on one Bunny Magic
 Container. Public TCP, UDP, viewer WebSocket upgrades, persistent forwarding, automatic
-DNS provisioning, Compose label discovery and Kubernetes reconciliation are unfinished.
+DNS provisioning, Compose label discovery and Kubernetes reconciliation remain
+outside the hosted support claim. See [local checks](docs/development.md),
+[controllers](docs/controllers.md), [operations](docs/operations.md) and
+[provisioning limits](docs/provisioning.md).
 The Docker Compose files here are for development and testing.
 
 ## Try a temporary HTTP tunnel

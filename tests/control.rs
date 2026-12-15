@@ -81,6 +81,9 @@ fn discovery_is_signed_persistent_and_management_only() {
         for (addr, host, url) in [
             (application, name, path),
             (application, name, "/healthz"),
+            (application, name, "/livez"),
+            (application, name, "/readyz"),
+            (management, "example.com", "/readyz"),
             (management, "example.com", path),
             (
                 management,
@@ -102,6 +105,8 @@ fn discovery_is_signed_persistent_and_management_only() {
             let denied = request(addr, host, url);
             assert!(denied.starts_with(b"HTTP/1.1 4"));
         }
+        assert!(request(management, name, "/readyz").ends_with(br#"{"ready":true}"#));
+        assert!(request(management, name, "/livez").ends_with(b"ok\n"));
         assert!(request(management, name, "/healthz").ends_with(b"ok\n"));
         assert!(
             Command::new("sh")

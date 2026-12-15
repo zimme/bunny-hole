@@ -4,6 +4,27 @@ Updated 2026-12-15. Read this with the
 [queue](README.md). The queue rows carry the evidence links; this page carries what the
 rows do not: decisions, open risks, human steps and working practice.
 
+## Local integration after RC 10
+
+The [client matrix](../../src/client/tests.rs) covers exact-host streaming and
+viewer upgrades, TCP on loopback, two isolated UDP peers on QUIC, UDP refusal
+on WSS, release and WSS reconnect with a new transport certificate. The
+[dashboard](../../dashboard/app.js) distinguishes a worker from a reservation.
+A persistent route can resume within the current connector process. Full
+process recovery and hosted reconnection remain open.
+
+The [controller tests](../../tests/controllers.rs) cover discovery failures,
+duplicate identities, revision conflicts, private-network denial and journal
+failures. The packaged runner reads snapshots and delegates to private IPC.
+Private Service backends, atomic replacement and live cluster validation
+remain open. The [worker tests](../../tests/provision.rs) use a fake provider.
+No live automatic DNS worker is deployed. The [restore tests](../../tests/restore.rs)
+cover identity matching on a replacement volume. See [operations](../operations.md).
+
+Local validation reached 393 passing Rust tests and 28 dashboard tests.
+Recheck the mutation gate and production images on the exact candidate before
+tagging. These local results do not alter the hosted results below.
+
 ## Current integration checkpoint
 
 The [production image check](../../scripts/check-image.sh) runs discovery and health on

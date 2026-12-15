@@ -87,7 +87,7 @@ disabled unless listed.
 | `quinn`                  | 0.11.12 | MIT OR Apache-2.0        | `runtime-tokio`, `rustls-ring` | QUIC listener/connector for R02 (`src/quic/`)                                        | R02, needs peer      |
 | `rustls`                 | 0.23.49 | Apache-2.0 OR ISC OR MIT | `ring`, `std`                  | TLS 1.3 only, explicit trust root, ring provider (classical key exchange only)       | R02, needs peer      |
 | `tokio`                  | 1.54.2  | MIT                      | `rt`, `time`, `sync`, `net`    | Timers, tasks and channels under quinn; deadlines and cancellation                   | R02, needs peer      |
-| `tokio` (dev)            | 1.54.2  | MIT                      | adds `macros`, `io-util`       | `#[tokio::test]`, `select!` and stream I/O helpers in tests                          | R02, needs peer      |
+| `tokio` (dev)            | 1.54.2  | MIT                      | adds `macros`, `io-util`, `test-util`       | `#[tokio::test]`, `select!` and stream I/O helpers in tests                          | R02, needs peer      |
 | `rcgen` (dev)            | 0.14.12 | MIT OR Apache-2.0        | `ring`                         | Ephemeral self-signed test certificates; never shipped                               | R02, needs peer      |
 | `p256`                   | 0.14.0  | Apache-2.0 OR MIT        | `ecdsa`                        | ES256 owner passkey assertion verification (A03, pure Rust)                          | A03, needs peer      |
 | `tokio` (added)          | 1.54.2  | MIT                      | adds `macros`, `io-util`       | WSS selection and TCP stream I/O                                                     | R03, needs peer      |
@@ -301,8 +301,7 @@ on connector loopback port 8080 and run `bunny-hole http 8080 --name api`.
 
 Wait for the serving response. From the host network namespace, send
 `curl -N -H 'Host: api.example.test' http://127.0.0.1:8081/events` with the actual
-application listener port and path. Stop it with `bunny-hole stop <request-id>`. This
-check lasts at most 60 seconds. It does not configure DNS, TLS or public ingress.
+application listener port and path. Stop it with `bunny-hole stop <request-id>`. The connector renews short leases within the grant lifetime. This check does not configure DNS, TLS or public ingress.
 Approval after a pending decision does not start forwarding automatically.
 
 ### HTTP through a separate application CDN
@@ -316,11 +315,9 @@ listener. The same grant, route lifetime, and local destination checks apply to 
 transports. A WebSocket carrying the connector session does not enable viewer WebSocket
 upgrades.
 
-After stopping a temporary HTTP route, disconnect the connector to allow cleanup. The
-host checks for released reservations at startup and every two seconds. It waits for
-both the registration and the active device session to disappear, then holds the
-hostname for ten minutes before reuse. This does not remove shared CDN or DNS settings.
-Persistent bindings and TCP reservations need separate cleanup.
+Stopping a route cancels its worker. Startup and periodic cleanup verify that the
+local registration is gone or the loopback port can be rebound before entering
+quarantine. Shared DNS and CDN settings remain in place.
 
 ### Local TCP check
 
@@ -333,9 +330,12 @@ and a one-hour route lifetime. Leave more than one hour on the grant. Run
 
 Only a listening response confirms that the host bound 127.0.0.1 on port 3100. Connect
 from the host network namespace and verify the echo. Use `bunny-hole stop <request-id>`
-to close it. The data path is limited to 60 seconds and does not renew. Use distinct
-local and ingress ports, with ingress above 1023. Only explicit ports on a new
-automatically approved TCP request activate this check. Pending approvals, persistent
-requests and automatic port selection still use the decision flow only. A released port
-may remain reserved until cleanup. No DNS, Anycast listener or public port is
-provisioned.
+to close it. Use distinct local and ingress ports, with ingress above 1023.
+For UDP, set `BUNNY_HOLE_UDP_LOOPBACK=true`, use a direct QUIC connector and
+an explicit UDP grant, and run `bunny-hole udp 8080 --public-port 3100`.
+Neither check provisions DNS or a public Anycast listener.
+
+For a persistent grant, add `--persistent` when requesting the route. Wait for
+approval and issue `bunny-hole start <request-id>`. The running connector
+retains acknowledged intent in memory and checks the host again on reconnect.
+A connector process restart requires resubmission. Stop releases the binding.

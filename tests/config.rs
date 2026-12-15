@@ -59,6 +59,12 @@ fn quic_settings_are_opt_in_and_must_be_complete() {
     );
     assert_eq!(quic.authority, "quic.example.com");
     assert!(!quic.tcp_loopback);
+    assert!(!quic.udp_loopback);
+    env.insert(UDP_LOOPBACK, "true");
+    assert!(host(&env).unwrap().quic.unwrap().udp_loopback);
+    env.insert(UDP_LOOPBACK, "bad");
+    assert!(host(&env).is_err());
+    env.remove(UDP_LOOPBACK);
     env.insert(TCP_LOOPBACK, "true");
     assert!(host(&env).unwrap().quic.unwrap().tcp_loopback);
     env.insert(TCP_LOOPBACK, "1");

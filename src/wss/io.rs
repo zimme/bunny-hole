@@ -440,6 +440,9 @@ where
                 Some(Err(WsError::ConnectionClosed | WsError::AlreadyClosed)) => {
                     return Poll::Ready(Ok(0));
                 }
+                Some(Err(WsError::Protocol(tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake))) => {
+                    return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+                }
                 Some(Err(WsError::Io(e))) => return Poll::Ready(Err(e)),
                 Some(Err(_)) => {
                     // Oversize message, bad framing, invalid close: a violation. The

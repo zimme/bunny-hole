@@ -572,7 +572,13 @@ fn command(
         return error(403, "wrong-purpose");
     }
     let id = match target {
-        Target::Grant(id) => return grant_result(store.revoke_grant(proof, &id, now), 200),
+        Target::Grant(id) => {
+            let result = store.revoke_grant(proof, &id, now);
+            if result.is_ok() {
+                super::record(super::Event::GrantRevoked);
+            }
+            return grant_result(result, 200);
+        }
         Target::Request(id) => {
             return if action == OwnerAction::ConfirmRequest {
                 match store.confirm_route(proof, &id, now) {
@@ -598,7 +604,9 @@ fn command(
     let result = if action == OwnerAction::ApproveEnrollment {
         store.approve_device(proof, &id, now)
     } else {
-        store.revoke_device(proof, &id, now)
+        store
+            .revoke_device(proof, &id, now)
+            .inspect(|_| super::record(super::Event::DeviceRevoked))
     };
     match result {
         Ok(revision) => reply(200, json!({"revision":revision})),
@@ -695,6 +703,7 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
     };
 
     let authority = site.owner.clone();
+    let activity = site.activity.clone();
     let reserved = site.reserved.clone();
     let pages: Arc<Mutex<Pages>> = site.pages.clone();
     let route_pages: Arc<Mutex<RoutePages>> = site.route_pages.clone();
@@ -751,7 +760,7 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
                 Err(e) => return owner::owner_status(e),
             };
             let output = if path == "/api/v1/owner/overview" {
-                overview(store, &authority, &checked.session)
+                overview(store, &authority, &checked.session, &activity, now)
             } else if path == LIST {
                 match pages.lock() {
                     Ok(mut pages) => pages.page(query.expect("enrollment list query"), || {
@@ -819,11 +828,71 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
         .await
 }
 
+/// Only the worker holds a strong entry. Neither dashboard reads nor durable
+/// reservations can keep a listener or a session alive.
+#[derive(Default)]
+pub(super) struct Activity(
+    Mutex<std::collections::HashMap<crate::policy::RequestId, std::sync::Weak<Worker>>>,
+);
+
+pub(super) struct Worker {
+    session: std::sync::Weak<crate::session::SessionHandle>,
+    cancel: crate::quic::CancelToken,
+    deadline: tokio::sync::watch::Receiver<tokio::time::Instant>,
+    until: u64,
+}
+
+impl Activity {
+    pub(super) fn track(
+        &self,
+        auth: &crate::policy::Authorization,
+        session: &Arc<crate::session::SessionHandle>,
+        cancel: &crate::quic::CancelToken,
+        deadline: tokio::sync::watch::Receiver<tokio::time::Instant>,
+    ) -> Arc<Worker> {
+        let worker = Arc::new(Worker {
+            session: Arc::downgrade(session),
+            cancel: cancel.clone(),
+            deadline,
+            until: auth.expires_at(),
+        });
+        if let Ok(mut map) = self.0.lock() {
+            map.retain(|_, entry| entry.strong_count() > 0);
+            map.insert(*auth.request(), Arc::downgrade(&worker));
+        }
+        worker
+    }
+
+    fn serving(
+        &self,
+        request: crate::policy::RequestId,
+        generation: Option<u64>,
+        now: u64,
+    ) -> bool {
+        let Some(worker) = self
+            .0
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&request)?.upgrade())
+        else {
+            return false;
+        };
+        !worker.cancel.is_cancelled()
+            && now < worker.until
+            && tokio::time::Instant::now() < *worker.deadline.borrow()
+            && worker.session.upgrade().is_some_and(|session| {
+                session.is_current() && Some(session.generation().get()) == generation
+            })
+    }
+}
+
 /// Reservations are durable state. A ready row alone never proves live dispatch.
 fn overview(
     store: &Store,
     authority: &OwnerAuthority,
     session: &crate::owner::ReadSession,
+    activity: &Activity,
+    now: u64,
 ) -> Output {
     let Ok(audit) = authority.audit_log(store, session, 20) else {
         return internal();
@@ -837,7 +906,7 @@ fn overview(
         })
         .collect();
     let Ok(mut statement) = store.reader().prepare(
-        "SELECT protocol,hostname,public_port,persistent,state FROM route_reservations
+        "SELECT protocol,hostname,public_port,persistent,state,request,session_generation,lease_expires_at FROM route_reservations
          ORDER BY persistent DESC,request LIMIT 101",
     ) else {
         return internal();
@@ -848,7 +917,12 @@ fn overview(
         let port:Option<u16>=row.get(2)?;
         let persistent:bool=row.get(3)?;
         let state:String=row.get(4)?;
-        Ok(json!({"protocol":protocol,"hostname":hostname,"port":port,"persistent":persistent,"state":state}))
+        let request = crate::policy::RequestId::from_bytes(row.get(5)?);
+        let expiry = row.get::<_, Option<i64>>(7)?.and_then(|n| u64::try_from(n).ok());
+        let generation = row.get::<_, Option<i64>>(6)?.and_then(|n| u64::try_from(n).ok());
+        let serving = state == "ready" && (persistent || expiry.is_some_and(|until| now < until))
+            && activity.serving(request, generation, now);
+        Ok(json!({"protocol":protocol,"hostname":hostname,"port":port,"persistent":persistent,"state":state,"serving":serving}))
     }) else {return internal()};
     let Ok(mut items) = rows.collect::<Result<Vec<_>, _>>() else {
         return internal();

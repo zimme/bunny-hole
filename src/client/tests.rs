@@ -35,11 +35,20 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     let address = Some(listener.local_addr().unwrap());
     let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target = backend.local_addr().unwrap();
+    let (disconnect, mut disconnected) =
+        tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<()>>(1);
     let gateway = tokio::spawn(async move {
         let acceptor = TlsAcceptor::from(Arc::new(tls));
         let mut connections = tokio::task::JoinSet::new();
         loop {
-            let (socket, _) = listener.accept().await.unwrap();
+            let (socket, _) = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap(),
+                Some(done) = disconnected.recv() => {
+                    connections.shutdown().await;
+                    let _ = done.send(());
+                    continue;
+                }
+            };
             let tls = acceptor.clone();
             connections.spawn(async move {
                 if let Ok(mut stream) = tls.accept(socket).await {
@@ -77,6 +86,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         domain: "example.test".into(),
         quic: Some(crate::config::QuicHostConfig {
             tcp_loopback: true,
+            udp_loopback: true,
             listen: direct,
             credentials: crate::config::QuicCredentials::Files {
                 certificate_der: public.clone(),
@@ -173,6 +183,9 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     host.abort();
     let _ = host.await;
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let udp_service = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let udp_hold = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let udp_addr = udp_hold.local_addr().unwrap();
     let viewer_port = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ingress = viewer_port.local_addr().unwrap();
     {
@@ -246,6 +259,25 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
                 GrantSpec {
                     scope: GrantScope::Http(Hostname::parse("api.example.test").unwrap()),
                     consent: crate::Consent::Automatic,
+                    ..spec.clone()
+                },
+            ),
+            (
+                4,
+                GrantSpec {
+                    scope: GrantScope::Udp(
+                        PortRange::new(udp_addr.port(), udp_addr.port()).unwrap(),
+                    ),
+                    consent: crate::Consent::Automatic,
+                    ..spec.clone()
+                },
+            ),
+            (
+                5,
+                GrantSpec {
+                    scope: GrantScope::Http(Hostname::parse("persist.example.test").unwrap()),
+                    consent: crate::Consent::Automatic,
+                    persistent: true,
                     ..spec
                 },
             ),
@@ -282,7 +314,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     if discover {
         live.quic.as_mut().unwrap().credentials = crate::config::QuicCredentials::Ephemeral;
     }
-    let host = tokio::spawn(server::run(live));
+    let host = tokio::spawn(server::run(live.clone()));
     assert_eq!(
         status::query(&state, roots.clone(), address).await,
         Ok((result.0, "active"))
@@ -294,7 +326,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     };
     let client_state = local.clone();
     let management_roots = roots.clone();
-    let connector = tokio::spawn(async move {
+    let mut connector = tokio::spawn(async move {
         let source = if discover {
             connector::TrustSource::Discovery(management_roots, address)
         } else {
@@ -359,6 +391,54 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
             ..
         }
     ));
+    drop(udp_hold);
+    let intent = crate::cli::parse(&[
+        "udp",
+        &udp_service.local_addr().unwrap().port().to_string(),
+        "--public-port",
+        &udp_addr.port().to_string(),
+    ])
+    .unwrap();
+    let opened = submit(&local, intent).await;
+    if transport == crate::identity::descriptor::Transport::Quic {
+        let active = opened.unwrap();
+        assert!(active.contains("loopback UDP"), "{active}");
+        timeout(Duration::from_secs(5), async {
+            let a = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let b = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let mut buf = [0; 32];
+            a.send_to(b"alpha", udp_addr).await.unwrap();
+            let (len, first) = udp_service.recv_from(&mut buf).await.unwrap();
+            assert_eq!(&buf[..len], b"alpha");
+            b.send_to(b"beta", udp_addr).await.unwrap();
+            let (len, second) = udp_service.recv_from(&mut buf).await.unwrap();
+            assert_eq!(&buf[..len], b"beta");
+            assert_ne!(first, second);
+            udp_service.send_to(b"second", second).await.unwrap();
+            udp_service.send_to(b"first", first).await.unwrap();
+            for (peer, expected) in [(&a, "first"), (&b, "second")] {
+                let (len, source) = peer.recv_from(&mut buf).await.unwrap();
+                assert_eq!(source, udp_addr);
+                assert_eq!(&buf[..len], expected.as_bytes());
+            }
+            let request = active.split_whitespace().next().unwrap();
+            let released = submit(&local, crate::cli::parse(&["stop", request]).unwrap())
+                .await
+                .unwrap();
+            assert!(released.ends_with(" Released"));
+            udp_service.send_to(b"late", first).await.unwrap();
+            assert!(
+                timeout(Duration::from_millis(100), a.recv_from(&mut buf))
+                    .await
+                    .is_err()
+            );
+        })
+        .await
+        .unwrap();
+    } else {
+        assert!(opened.is_err(), "WSS must not accept UDP: {opened:?}");
+    }
+    drop(tokio::net::UdpSocket::bind(udp_addr).await.unwrap());
     drop(viewer_port);
     let intent = crate::cli::parse(&[
         "tcp",
@@ -470,32 +550,99 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
                 .unwrap()
                 .ends_with(" Released")
         );
+        let mut fresh = TcpStream::connect(app).await.unwrap();
+        fresh.write_all(b"GET / HTTP/1.1\r\nHost: api.example.test\r\nConnection: close\r\n\r\n")
+            .await.unwrap();
+        let mut response = Vec::new();
+        fresh.read_to_end(&mut response).await.unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 404"), "{response:?}");
         assert!(service.read_u8().await.is_err());
         assert!(!matches!(viewer_ws.next().await, Some(Ok(Message::Text(_)))));
         assert!(!matches!(origin_ws.next().await, Some(Ok(Message::Text(_)))));
     })
     .await
     .unwrap();
+    let mut host = host;
+    if transport == crate::identity::descriptor::Transport::Wss {
+        let local_port = origin.local_addr().unwrap().port().to_string();
+        let prepared = submit(
+            &local,
+            crate::cli::parse(&["http", &local_port, "--name", "persist", "--persistent"]).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            prepared.ends_with("https://persist.example.test Approved"),
+            "{prepared}"
+        );
+        let request = prepared.split_whitespace().next().unwrap();
+        let start = || crate::cli::parse(&["start", request]).unwrap();
+        let status = || crate::cli::parse(&["status", request]).unwrap();
+        assert!(
+            submit(&local, status())
+                .await
+                .unwrap()
+                .ends_with(" Approved")
+        );
+        assert!(
+            submit(&local, start())
+                .await
+                .unwrap()
+                .contains("serving persist.example.test")
+        );
+        assert!(
+            submit(&local, status())
+                .await
+                .unwrap()
+                .contains("serving persist.example.test")
+        );
+        host.abort();
+        let _ = host.await;
+
+        // The TLS proxy runs in this test process. Explicitly drop its
+        // upgraded sockets to reproduce a host process losing all descriptors.
+        let (done, closed) = tokio::sync::oneshot::channel();
+        disconnect.send(done).await.unwrap();
+        closed.await.unwrap();
+        wait_for_udp_release(direct).await;
+        // The same foreground connector must reauthenticate from the pairing
+        // pin and restore the acknowledged route on the new host session.
+        host = tokio::spawn(server::run(live));
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if connector.is_finished() {
+                    panic!(
+                        "connector exited before restoring: {:?}",
+                        (&mut connector).await
+                    );
+                }
+                if host.is_finished() {
+                    panic!("host restart failed: {:?}", (&mut host).await);
+                }
+                if submit(&local, status())
+                    .await
+                    .is_ok_and(|view| view.contains("serving persist.example.test"))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            submit(&local, crate::cli::parse(&["stop", request]).unwrap())
+                .await
+                .unwrap()
+                .ends_with(" Released")
+        );
+    }
     connector.abort();
     let _ = connector.await;
     assert!(!local.control_socket.exists());
     host.abort();
     let _ = host.await;
-    // The QUIC driver can still be draining when the outer host task exits.
-    // It must give the port back within a bounded interval.
-    timeout(Duration::from_secs(5), async {
-        loop {
-            match tokio::net::UdpSocket::bind(direct).await {
-                Ok(socket) => break drop(socket),
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                    tokio::time::sleep(Duration::from_millis(20)).await
-                }
-                Err(e) => panic!("QUIC socket reuse failed: {e}"),
-            }
-        }
-    })
-    .await
-    .unwrap();
+    wait_for_udp_release(direct).await;
     if transport == crate::identity::descriptor::Transport::Wss {
         // Recover a release that committed before the previous process exited.
         let restarted = tokio::spawn(server::run(config.clone()));
@@ -521,14 +668,19 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         let rows = stored.store.route_reservations().unwrap();
         let row = rows
             .iter()
-            .find(|r| matches!(r.public, crate::policy::PublicBinding::Http(_)))
+            .find(|r| {
+                r.request
+                    == crate::policy::RequestId::parse(web.split_whitespace().next().unwrap())
+                        .unwrap()
+            })
             .unwrap();
         assert_eq!(row.state, crate::routes::ReservationState::Retiring);
         let until = row.quarantine_until.unwrap();
         assert!(
             rows.iter()
                 .any(|r| matches!(r.public, crate::policy::PublicBinding::Tcp(_))
-                    && r.quarantine_until.is_none())
+                    && r.state == crate::routes::ReservationState::Retiring
+                    && r.quarantine_until.is_some())
         );
         stored.store.sweep_policy(until - 1).unwrap();
         assert!(
@@ -577,4 +729,22 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     let _ = gateway.await;
     let _ = host.await;
     fs::remove_dir_all(dir).unwrap();
+}
+
+async fn wait_for_udp_release(direct: std::net::SocketAddr) {
+    // The QUIC driver can still be draining when the outer host task exits.
+    // It must give the port back within a bounded interval.
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match tokio::net::UdpSocket::bind(direct).await {
+                Ok(socket) => break drop(socket),
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                    tokio::time::sleep(Duration::from_millis(20)).await
+                }
+                Err(e) => panic!("QUIC socket reuse failed: {e}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
 }

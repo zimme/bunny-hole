@@ -20,6 +20,7 @@ pub const CONTROL_SOCKET: &str = "BUNNY_HOLE_CONTROL_SOCKET";
 /// Owner Ed25519 public key as 64 lowercase hex digits. The private key stays offline
 /// in a human-operated client (A03).
 pub const OWNER_PUBLIC_KEY: &str = "BUNNY_HOLE_OWNER_PUBLIC_KEY";
+pub const UDP_LOOPBACK: &str = "BUNNY_HOLE_UDP_LOOPBACK";
 pub const TCP_LOOPBACK: &str = "BUNNY_HOLE_TCP_LOOPBACK";
 pub const WEBSOCKET_HOSTS: &str = "BUNNY_HOLE_WEBSOCKET_HOSTS";
 pub const PUBLIC_HTTP: &str = "BUNNY_HOLE_PUBLIC_HTTP";
@@ -84,6 +85,7 @@ pub struct HostConfig {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QuicHostConfig {
     pub tcp_loopback: bool,
+    pub udp_loopback: bool,
     pub listen: SocketAddr,
     pub credentials: QuicCredentials,
     pub authority: String,
@@ -106,7 +108,7 @@ impl HostConfig {
         APPLICATION_LISTEN,
         OWNER_PUBLIC_KEY,
     ];
-    pub const KEYS: [&'static str; 13] = [
+    pub const KEYS: [&'static str; 14] = [
         DOMAIN,
         STATE_DIR,
         MANAGEMENT_LISTEN,
@@ -117,6 +119,7 @@ impl HostConfig {
         QUIC_KEY_DER,
         QUIC_AUTHORITY,
         TCP_LOOPBACK,
+        UDP_LOOPBACK,
         QUIC_EPHEMERAL,
         PUBLIC_HTTP,
         WEBSOCKET_HOSTS,
@@ -162,6 +165,11 @@ impl HostConfig {
             Some("true") => true,
             _ => return Err(ConfigError::Invalid(PUBLIC_HTTP, Invalid::NotBoolean)),
         };
+        let udp_loopback = match optional(&get, UDP_LOOPBACK)?.as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            _ => return Err(ConfigError::Invalid(UDP_LOOPBACK, Invalid::NotBoolean)),
+        };
         let tcp_loopback = match optional(&get, TCP_LOOPBACK)?.as_deref() {
             None | Some("false") => false,
             Some("true") => true,
@@ -178,7 +186,7 @@ impl HostConfig {
             optional(&get, QUIC_KEY_DER)?,
             optional(&get, QUIC_AUTHORITY)?,
         ) {
-            (None, None, None, None) if !tcp_loopback && !ephemeral => None,
+            (None, None, None, None) if !tcp_loopback && !udp_loopback && !ephemeral => None,
             (Some(listen_value), None, None, Some(authority)) if ephemeral => {
                 let listen = listen_value
                     .parse()
@@ -188,6 +196,7 @@ impl HostConfig {
                 }
                 Some(QuicHostConfig {
                     tcp_loopback,
+                    udp_loopback,
                     listen,
                     credentials: QuicCredentials::Ephemeral,
                     authority,
@@ -210,6 +219,7 @@ impl HostConfig {
                 }
                 Some(QuicHostConfig {
                     tcp_loopback,
+                    udp_loopback,
                     listen,
                     credentials: QuicCredentials::Files {
                         certificate_der,

@@ -13,6 +13,17 @@ use crate::store::Store;
 
 /// A temporary route must be renewed before this interval elapses.
 pub const LEASE_SECONDS: u64 = 60;
+pub(crate) async fn lease_ended(mut deadline: tokio::sync::watch::Receiver<tokio::time::Instant>) {
+    loop {
+        let until = *deadline.borrow_and_update();
+        tokio::select! {
+            biased;
+            changed = deadline.changed() => if changed.is_err() { return; },
+            _ = tokio::time::sleep_until(until) => return,
+        }
+    }
+}
+
 /// A binding remains unavailable after cleanup to allow DNS, ingress and network
 /// caches to expire before a later owner can reuse it.
 pub const QUARANTINE_SECONDS: u64 = 10 * 60;
@@ -81,6 +92,35 @@ impl Store {
                 )
                 .map_err(map_constraint)?;
             load_reservation(tx.connection(), current.request())
+        })
+    }
+
+    /// Reserve a runtime binding, or recover the same durable reservation after
+    /// failed activation or disconnection. Never reuse another request's row.
+    pub(crate) fn reserve_runtime_route(
+        &mut self,
+        authorization: &Authorization,
+        session: &SessionHandle,
+        now: u64,
+    ) -> Result<Reservation, PolicyError> {
+        match self.reserve_route(authorization, session, now) {
+            Err(PolicyError::BindingInUse) => {
+                load_reservation(self.reader(), authorization.request())
+            }
+            result => result,
+        }
+    }
+
+    /// The runtime starts with no authenticated sessions or installed listeners.
+    pub(crate) fn recover_routes_offline(&mut self) -> Result<(), PolicyError> {
+        self.transaction(|tx| {
+            tx.connection().execute(
+                "UPDATE route_reservations SET state = 'offline', session_generation = NULL,
+                     local_bound = 0, ingress_verified = 0
+                 WHERE state = 'ready'",
+                [],
+            )?;
+            Ok(())
         })
     }
 

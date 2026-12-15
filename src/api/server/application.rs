@@ -1,9 +1,10 @@
 //! Exact-host application routing. The session task owns each lease.
-use super::listener::Runtime;
+use super::listener::{Routes, Runtime, lease_seconds};
 use crate::{
     http_bridge::{self, HttpLimits, HttpRoute, OriginScheme},
     policy::{Authorization, Destination, PublicBinding, RequestId},
     quic::{CancelToken, cancel_pair},
+    routes::lease_ended,
     stream::{ReliableSession, ReliableStream, StreamError},
 };
 use std::{
@@ -15,7 +16,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
-use tokio::{io::AsyncWriteExt, task::JoinSet};
+use tokio::{io::AsyncWriteExt, sync::watch, time::Instant};
 
 #[derive(Default)]
 pub(super) struct Registry(Mutex<HashMap<String, Weak<Lease>>>);
@@ -49,7 +50,11 @@ struct Lease {
 struct Registration(Arc<Lease>, Arc<super::Management>, String);
 impl Drop for Registration {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.1.application.0.lock() {
+        if let Ok(mut map) = self.1.application.0.lock()
+            && map
+                .get(&self.2)
+                .is_some_and(|entry| entry.ptr_eq(&Arc::downgrade(&self.0)))
+        {
             map.remove(&self.2);
         }
     }
@@ -60,21 +65,21 @@ impl<S: ReliableSession + 'static> Runtime<S> {
         id: RequestId,
         hostname: String,
         local: NonZeroU16,
-        routes: &mut JoinSet<()>,
-    ) -> Option<()> {
-        if !self.site.application_enabled || routes.len() >= 16 {
+        routes: &mut Routes,
+    ) -> Option<u64> {
+        if !self.site.application_enabled || !routes.can_attach(&id) {
             return None;
         }
         let runtime = Arc::new(self.clone());
+        let started = Instant::now();
         let (trigger, cancel) = cancel_pair();
-        let registration = self
+        let (registration, seconds) = self
             .check(move |store, h, now| {
                 let auth = store.authorization(&id, now).ok()?;
                 let PublicBinding::Http(host) = auth.public() else {
                     return None;
                 };
                 if auth.enrollment() != h.enrollment()
-                    || auth.persistent()
                     || host.as_str() != hostname
                     || auth.destination() != &Destination::local_http(local)
                 {
@@ -98,19 +103,38 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                 }
                 let registration = Registration(lease, site, hostname);
                 let auth = &registration.0.auth;
-                store.reserve_route(auth, h, now).ok()?;
-                store.activate_route(auth, h, true, true, now).ok()?;
-                Some(registration)
+                store.reserve_runtime_route(auth, h, now).ok()?;
+                let reservation = store.activate_route(auth, h, true, true, now).ok()?;
+                let seconds = lease_seconds(auth, &reservation, now);
+                (seconds > 0).then_some((registration, seconds))
             })
             .await?;
-        routes.spawn(async move {
-            while registration.0.runtime.current(&registration.0.auth).await {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+        let auth = registration.0.auth.clone();
+        let mut cancel = registration.0.cancel.clone();
+        let (deadline, expires) = watch::channel(started + Duration::from_secs(seconds));
+        let trigger = Arc::new(trigger);
+        let task_trigger = trigger.clone();
+        let activity = self
+            .site
+            .activity
+            .track(&auth, &self.handle, &cancel, expires.clone());
+        let task = tokio::spawn(async move {
+            let _activity = activity;
+            let check_policy = async {
+                while registration.0.runtime.current(&registration.0.auth).await {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            };
+            tokio::select! {
+                _ = cancel.cancelled() => {},
+                _ = lease_ended(expires) => {},
+                _ = check_policy => {},
             }
-            drop(trigger);
+            task_trigger.cancel(crate::transport::CloseReason::RouteGone);
             drop(registration);
         });
-        Some(())
+        routes.install(auth, trigger, deadline, task);
+        Some(seconds)
     }
 }
 impl Registry {
@@ -131,22 +155,26 @@ impl Registry {
         let Some((lease, route)) = lookup() else {
             return http_bridge::empty_response(http::StatusCode::NOT_FOUND);
         };
+        if lease.cancel.is_cancelled() || !lease.runtime.current(&lease.auth).await {
+            return http_bridge::empty_response(http::StatusCode::NOT_FOUND);
+        }
         let mut cancel = lease.cancel.clone();
+        let for_stream = lease.clone();
         let mut response = http_bridge::forward_request(
             req,
             route,
             move |_| {
-                let lease = lease.clone();
+                let lease = for_stream.clone();
                 async move {
                     let runtime = &lease.runtime;
-                    if !runtime.current(&lease.auth).await {
+                    if lease.cancel.is_cancelled() || !runtime.current(&lease.auth).await {
                         return Err(io::ErrorKind::PermissionDenied.into());
                     }
                     let mut stream = runtime
                         .open()
                         .await
                         .map_err(|_| io::ErrorKind::ConnectionAborted)?;
-                    if !runtime.current(&lease.auth).await {
+                    if lease.cancel.is_cancelled() || !runtime.current(&lease.auth).await {
                         return Err(io::ErrorKind::PermissionDenied.into());
                     }
                     let mut bytes = [0; 22];
@@ -161,6 +189,13 @@ impl Registry {
             &mut cancel,
         )
         .await;
+        // An authorization loss during stream open is a retired route. Preserve
+        // genuine upstream failures while the exact route remains authorized.
+        if response.status() == http::StatusCode::BAD_GATEWAY
+            && (lease.cancel.is_cancelled() || !lease.runtime.current(&lease.auth).await)
+        {
+            return http_bridge::empty_response(http::StatusCode::NOT_FOUND);
+        }
         response.headers_mut().insert(
             http::header::CACHE_CONTROL,
             http::HeaderValue::from_static("no-store"),
@@ -169,9 +204,8 @@ impl Registry {
     }
 }
 
-// The application CDN is shared infrastructure. Temporary HTTP routes own
-// only an exact-host registration and streams on one authenticated session.
-// Fail closed until both are gone. Never acknowledge other resource types.
+// These runtime bindings own an exact-host registration or an opt-in loopback
+// listener. Provider-owned resources need an independent cleanup proof.
 pub(super) async fn retire_disconnected(site: &Arc<super::Management>) -> io::Result<()> {
     let site = site.clone();
     tokio::task::spawn_blocking(move || {
@@ -184,24 +218,30 @@ pub(super) async fn retire_disconnected(site: &Arc<super::Management>) -> io::Re
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| io::Error::other("clock unavailable"))?
             .as_secs();
-        retire(&mut store, now, |enrollment, hostname| {
-            site.sessions.active_generation(enrollment).is_none()
-                && site
-                    .application
-                    .0
-                    .lock()
-                    .is_ok_and(|map| !map.contains_key(hostname))
+        retire(&mut store, now, |binding| match binding {
+            PublicBinding::Http(host) => site
+                .application
+                .0
+                .lock()
+                .is_ok_and(|map| !map.contains_key(host.as_str())),
+            PublicBinding::Udp(port) if site.udp_loopback => {
+                std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port.get())).is_ok()
+            }
+            PublicBinding::Tcp(port) if site.tcp_loopback => {
+                std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port.get())).is_ok()
+            }
+            _ => false,
         })
-        .map_err(|_| io::Error::other("HTTP reservation cleanup failed"))
+        .map_err(|_| io::Error::other("route reservation cleanup failed"))
     })
     .await
-    .map_err(|_| io::Error::other("HTTP cleanup worker failed"))?
+    .map_err(|_| io::Error::other("route cleanup worker failed"))?
 }
 
 fn retire(
     store: &mut crate::store::Store,
     now: u64,
-    removed: impl Fn(&crate::identity::EnrollmentId, &str) -> bool,
+    removed: impl Fn(&PublicBinding) -> bool,
 ) -> Result<(), crate::policy::PolicyError> {
     use crate::policy::WorkKind;
     // Leave the owner recovery path available if the clock needs confirmation.
@@ -227,10 +267,7 @@ fn retire(
             store.complete_policy_work(item.seq)?;
             continue;
         };
-        let PublicBinding::Http(host) = &reservation.public else {
-            continue;
-        };
-        if !reservation.persistent && removed(&item.enrollment, host.as_str()) {
+        if removed(&reservation.public) {
             store.complete_route_cleanup(item.seq, now, true)?;
         }
     }

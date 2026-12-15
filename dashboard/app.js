@@ -599,7 +599,9 @@ async function loadOverview() {
   routes.replaceChildren();
   activity.replaceChildren();
   $("persistent-count").textContent = "—";
+  $("serving-count").textContent = "—";
   const data = await req("/owner/overview");
+  $("serving-count").textContent = String(data.reservations.filter((item) => item.serving === true).length) + (data.truncated ? "+" : "");
   const count = data.reservations.filter((item) => item.persistent).length;
   $("persistent-count").textContent = String(count) +
     (data.truncated && count === 100 ? "+" : "");
@@ -612,7 +614,7 @@ async function loadOverview() {
         item.hostname || item.protocol.toUpperCase() + " · " + item.port,
       ),
       text("span", "meta", item.persistent ? "Persistent" : "Temporary"),
-      text("span", "tag", item.state),
+      text("span", "tag", item.serving === true ? "Serving" : item.state === "ready" ? "Offline" : item.state),
     );
     routes.append(row);
   }

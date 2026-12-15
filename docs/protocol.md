@@ -26,3 +26,19 @@ protocol or CONNECT tunneling is allowed. The connection task owns the bounded
 bidirectional copy until closure, idle timeout or lease cancellation. The
 [session tests](../src/client/tests.rs) exercise a WebSocket beside SSE over both
 transports. This is local evidence only.
+
+## UDP on loopback
+
+`BUNNY_HOLE_UDP_LOOPBACK` enables a local UDP listener on an explicitly granted
+public port. The connector uses the independently selected local port on IPv4
+loopback. This requires authenticated QUIC with datagrams negotiated at both
+ends. WSS refuses UDP. No Bunny Anycast mapping is implied.
+
+Each datagram contains the 16-byte request ID, a nonzero 16-bit public port,
+a random nonzero 64-bit peer token and up to 1,124 payload bytes. Integers use
+network byte order. The host retains viewer addresses locally. A reply must
+match the current session, route, port and live peer. Oversized packets are
+dropped whole. Up to 64 peers share each listener and up to 64 associations
+share the connector. They expire after 30 seconds without viewer traffic.
+The [wire tests](../src/udp/wire.rs) cover framing and the
+[session tests](../src/client/tests.rs) check separate peers and release.

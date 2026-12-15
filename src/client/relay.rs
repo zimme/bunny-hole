@@ -6,6 +6,7 @@
 use crate::{
     policy::RequestId,
     quic::CancelToken,
+    routes::lease_ended,
     stream::{ReliableSession, ReliableStream},
     tcp::{TcpTarget, forward_tcp},
     transport::CloseReason,
@@ -15,9 +16,14 @@ use std::{
     io,
     num::NonZeroU16,
     sync::{Arc, Mutex, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
-use tokio::{io::AsyncReadExt, sync::Semaphore, task::JoinSet, time::timeout};
+use tokio::{
+    io::AsyncReadExt,
+    sync::{Semaphore, watch},
+    task::JoinSet,
+    time::{Instant, timeout},
+};
 
 const MAGIC: &[u8; 4] = b"BHT1";
 const PREAMBLE_BYTES: usize = 22;
@@ -31,7 +37,9 @@ struct Registration {
     local: NonZeroU16,
     public: NonZeroU16,
     hostname: Option<String>,
-    expires: Instant,
+    udp: bool,
+    expires: watch::Sender<Instant>,
+    renew_at: Option<Instant>,
     cancel_trigger: crate::quic::CancelTrigger,
     cancel: CancelToken,
 }
@@ -45,26 +53,81 @@ impl Registry {
         public: NonZeroU16,
         hostname: Option<String>,
     ) -> bool {
+        self.remember_protocol(id, local, public, hostname, false)
+    }
+
+    pub fn remember_udp(&self, id: RequestId, local: NonZeroU16, public: NonZeroU16) -> bool {
+        self.remember_protocol(id, local, public, None, true)
+    }
+
+    fn remember_protocol(
+        &self,
+        id: RequestId,
+        local: NonZeroU16,
+        public: NonZeroU16,
+        hostname: Option<String>,
+        udp: bool,
+    ) -> bool {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
-        entries.retain(|_, r| r.expires > now);
+        entries.retain(|_, r| *r.expires.borrow() > now);
         if entries.contains_key(&id) || entries.len() >= MAX_REGISTRATIONS {
             return false;
         }
         let (cancel_trigger, cancel) = crate::quic::cancel_pair();
+        let (expires, _) = watch::channel(now + Duration::from_secs(3));
         entries.insert(
             id,
             Registration {
                 local,
                 public,
                 hostname,
-                expires: now + Duration::from_secs(60),
+                udp,
+                expires,
+                renew_at: None,
                 cancel_trigger,
                 cancel,
             },
         );
         true
     }
+    pub fn renew(&self, id: &RequestId, started: Instant, seconds: u64) -> bool {
+        if !(1..=crate::routes::LEASE_SECONDS).contains(&seconds) {
+            return false;
+        }
+        let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(entry) = entries.get_mut(id) else {
+            return false;
+        };
+        let now = Instant::now();
+        let expires = started + Duration::from_secs(seconds);
+        if now >= *entry.expires.borrow() || now >= expires {
+            return false;
+        }
+        entry.expires.send_replace(expires);
+        entry.renew_at = Some(now + expires.duration_since(now) / 3);
+        true
+    }
+
+    pub fn due(&self, now: Instant) -> Vec<RequestId> {
+        let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.retain(|_, r| *r.expires.borrow() > now);
+        entries
+            .iter()
+            .filter_map(|(id, r)| r.renew_at.is_some_and(|at| at <= now).then_some(*id))
+            .collect()
+    }
+
+    pub fn is_active(&self, id: &RequestId) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .is_some_and(|entry| {
+                entry.renew_at.is_some() && *entry.expires.borrow() > Instant::now()
+            })
+    }
+
     pub fn forget(&self, id: &RequestId) {
         if let Some(entry) = self
             .0
@@ -81,18 +144,26 @@ impl Registry {
         public: NonZeroU16,
         http: bool,
         now: Instant,
-    ) -> Result<(NonZeroU16, Instant, CancelToken, Option<String>), CloseReason> {
+    ) -> Result<
+        (
+            NonZeroU16,
+            watch::Receiver<Instant>,
+            CancelToken,
+            Option<String>,
+        ),
+        CloseReason,
+    > {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(entry) = entries.get(&id) else {
             return Err(CloseReason::ProtocolError);
         };
-        if entry.expires <= now {
+        if *entry.expires.borrow() <= now {
             if let Some(expired) = entries.remove(&id) {
                 cancel_registration(expired, CloseReason::Timeout);
             }
             return Err(CloseReason::Timeout);
         }
-        if entry.hostname.is_some() != http {
+        if entry.udp || entry.hostname.is_some() != http {
             return Err(CloseReason::ProtocolError);
         }
         if entry.public != public {
@@ -100,10 +171,22 @@ impl Registry {
         }
         Ok((
             entry.local,
-            entry.expires,
+            entry.expires.subscribe(),
             entry.cancel.clone(),
             entry.hostname.clone(),
         ))
+    }
+
+    pub fn udp_target(
+        &self,
+        id: RequestId,
+        public: NonZeroU16,
+        now: Instant,
+    ) -> Option<(NonZeroU16, watch::Receiver<Instant>, CancelToken)> {
+        let entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = entries.get(&id)?;
+        (entry.udp && entry.public == public && now < *entry.expires.borrow())
+            .then(|| (entry.local, entry.expires.subscribe(), entry.cancel.clone()))
     }
 
     pub(crate) fn cancel_all(&self, reason: CloseReason) {
@@ -203,9 +286,10 @@ async fn dispatch<S: ReliableStream>(
         }
     };
     tokio::select! {
+        biased;
         reason = session_cancel.cancelled() => { let _ = reason; /* dropping forwarding resets stream */ }
         reason = route_cancel.cancelled() => { let _ = reason; }
-        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(expires)) => {}
+        _ = lease_ended(expires) => {}
         _ = forwarding => {}
     }
 }
@@ -263,6 +347,29 @@ mod tests {
         bytes[0] = 0;
         assert!(parse_preamble(bytes).is_err());
     }
+    #[tokio::test(start_paused = true)]
+    async fn renewal_extends_an_existing_stream_and_never_resurrects_it() {
+        let registry = Registry::default();
+        let id = RequestId::from_bytes([12; 16]);
+        let local = NonZeroU16::new(22).unwrap();
+        let public = NonZeroU16::new(3100).unwrap();
+        assert!(registry.remember(id, local, public, None));
+        let start = Instant::now();
+        assert!(registry.renew(&id, start, 60));
+        let (_, expires, _, _) = registry.target(id, public, false, start).unwrap();
+        let stream = tokio::spawn(lease_ended(expires));
+        tokio::time::advance(Duration::from_secs(20)).await;
+        assert_eq!(registry.due(Instant::now()), [id]);
+        assert!(registry.renew(&id, Instant::now(), 60));
+        tokio::time::advance(Duration::from_secs(41)).await;
+        assert!(!stream.is_finished());
+        assert!(registry.is_active(&id));
+        tokio::time::advance(Duration::from_secs(19)).await;
+        stream.await.unwrap();
+        assert!(!registry.is_active(&id));
+        assert!(!registry.renew(&id, Instant::now(), 60));
+    }
+
     #[test]
     fn tcp_origin_is_fixed_by_the_local_request() {
         let registry = Registry::default();
@@ -276,7 +383,11 @@ mod tests {
         assert_eq!(target, local);
         assert!(registry.target(id, public, true, Instant::now()).is_err());
         assert!(registry.target(id, local, false, Instant::now()).is_err());
-        assert!(registry.target(id, public, false, expires).is_err());
+        assert!(
+            registry
+                .target(id, public, false, *expires.borrow())
+                .is_err()
+        );
         assert!(cancel.is_cancelled());
         assert!(registry.remember(id, local, public, None));
         registry.forget(&id);

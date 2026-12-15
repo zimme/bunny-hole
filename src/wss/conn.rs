@@ -248,6 +248,20 @@ fn peer_reason(ctl: &Ctl, error: Option<&yamux::ConnectionError>) -> CloseReason
         PeerClose::None => {}
     }
     match error {
+        // Yamux also wraps underlying transport failures in Decode. Preserve
+        // terminal framing errors and explicit close codes above.
+        Some(yamux::ConnectionError::Decode(yamux::FrameDecodeError::Io(e)))
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            CloseReason::Unavailable
+        }
         Some(
             yamux::ConnectionError::Decode(_)
             | yamux::ConnectionError::InvalidWindowUpdate

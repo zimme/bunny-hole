@@ -16,6 +16,11 @@ Never deploy that fixture.
 | `BUNNY_HOLE_QUIC_AUTHORITY` | `quic.example.com:7443` for certificate identity |
 | `BUNNY_HOLE_QUIC_EPHEMERAL` | `true` to generate the session certificate at startup |
 
+For local forwarding, opt in with `BUNNY_HOLE_TCP_LOOPBACK=true` or
+`BUNNY_HOLE_UDP_LOOPBACK=true`. These listeners bind only to 127.0.0.1.
+UDP requires negotiated QUIC datagrams. Each route needs an exact protocol
+and authorized public port. Neither setting configures provider ingress.
+
 See the [transport options](development.md#connector-check) for direct QUIC.
 Keep each device's state directory private and separate from the host and owner.
 

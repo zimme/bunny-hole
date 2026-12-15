@@ -271,8 +271,9 @@ pub use status::status;
 
 pub mod connector;
 
-pub(crate) mod commands;
+pub mod commands;
 mod ipc;
 pub use commands::submit;
 
 mod relay;
+mod udp_relay;

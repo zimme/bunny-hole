@@ -31,16 +31,35 @@ mod devices;
 mod enrollment;
 mod listener;
 mod owner;
+mod udp_listener;
 use crate::wss::Upgrade;
+// Static names only. Never log request bodies, identifiers or addresses.
+#[derive(Debug)]
+enum Event {
+    Admitted,
+    Disconnected,
+    RouteInstalled,
+    RouteStopped,
+    DeviceRevoked,
+    GrantRevoked,
+    DisconnectsReconciled,
+}
+fn record(event: Event) {
+    eprintln!(r#"{{"component":"host","event":"{event:?}"}}"#);
+}
+
 struct Management {
     wss: Option<(
         crate::wss::UpgradeAcceptor,
         tokio::sync::mpsc::Sender<Upgrade>,
     )>,
     application: application::Registry,
+    activity: Arc<devices::Activity>,
     application_enabled: bool,
     websocket_hosts: std::collections::BTreeSet<String>,
     tcp_loopback: bool,
+    udp_loopback: bool,
+    udp: udp_listener::Hub,
     route_jobs: Arc<tokio::sync::Semaphore>,
     owner: Arc<crate::owner::OwnerAuthority>,
     readers: tokio::sync::Semaphore,
@@ -223,7 +242,17 @@ async fn handle(
             ),
             None => missing(),
         },
-        "/healthz" => reply(StatusCode::OK, "text/plain", Bytes::from_static(b"ok\n")),
+        "/readyz" => {
+            site.database
+                .run(|store| match store.schema_version() {
+                    Ok(version) if version > 0 => {
+                        enrollment::reply(200, serde_json::json!({"ready":true}))
+                    }
+                    _ => enrollment::error(503, "unavailable"),
+                })
+                .await
+        }
+        "/livez" | "/healthz" => reply(StatusCode::OK, "text/plain", Bytes::from_static(b"ok\n")),
         _ => missing(),
     }
 }
@@ -341,7 +370,10 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
                 &materials.tls,
                 limits,
                 budget,
-                crate::quic::QuicOptions::default(),
+                crate::quic::QuicOptions {
+                    datagrams: settings.udp_loopback,
+                    ..Default::default()
+                },
             )
             .map_err(|_| io::Error::other("QUIC listener unavailable"))?,
         ))
@@ -435,7 +467,11 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
             .filter_map(std::num::NonZeroU16::new)
             .collect(),
     );
-    let database = Database::new(state.store);
+    let mut store = state.store;
+    store
+        .recover_routes_offline()
+        .map_err(|_| io::Error::other("route recovery failed"))?;
+    let database = Database::new(store);
     let sessions = Arc::new(crate::session::SessionOwner::new(
         database.store.clone(),
         Duration::from_secs(2),
@@ -449,7 +485,10 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         wss,
         application: Default::default(),
         application_enabled,
+        activity: Default::default(),
         websocket_hosts: config.websocket_hosts,
+        udp: Default::default(),
+        udp_loopback: config.quic.as_ref().is_some_and(|c| c.udp_loopback),
         tcp_loopback: config.quic.as_ref().is_some_and(|c| c.tcp_loopback),
         route_jobs: Arc::new(tokio::sync::Semaphore::new(32)),
         zone: domain,
@@ -473,7 +512,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         Arc::clone(&sessions),
         crate::transport::Limits::default(),
         crate::session::HandshakeConfig::default(),
-        false,
+        config.quic.as_ref().is_some_and(|q| q.udp_loopback),
         Box::new(OsEntropy),
     ));
     let wss_auth = host_authenticator.clone();
@@ -501,7 +540,9 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         result = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                sessions.process_disconnects().await.map_err(|_|io::Error::other("disconnect processing failed"))?;
+                if sessions.process_disconnects().await.map_err(|_|io::Error::other("disconnect processing failed"))? > 0 {
+                    record(Event::DisconnectsReconciled);
+                }
                 application::retire_disconnected(&site).await?;
             }
         } => result,
@@ -686,13 +727,31 @@ async fn serve_authenticated<S: ReliableSession + 'static>(
 ) {
     let handle = Arc::new(handle);
     let session = Arc::new(session);
+    record(Event::Admitted);
+    let mut routes = listener::Routes::default();
+    let mut cancelled = handle.token();
     let reason = tokio::select! {
-        reason=commands::serve(session.clone(),site,handle.clone())=>reason,
+        biased;
+        reason = cancelled.cancelled() => reason,
         reason = session.closed() => reason,
         reason = crate::session::heartbeat::respond(&mut control) => reason,
+        _ = site.udp.receive(session.as_ref(), &handle) => crate::transport::CloseReason::Unavailable,
+        reason = commands::serve(session.clone(), site.clone(), handle.clone(), &mut routes) => reason,
     };
+    handle.finish();
+    record(Event::Disconnected);
     drop(control);
+    routes.shutdown(reason).await;
     let _ = session.close(reason).await;
+    let database = site.database.store.clone();
+    let enrollment = *handle.enrollment();
+    let generation = handle.generation().get();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(mut store) = database.lock() {
+            let _ = store.take_routes_offline(&enrollment, Some(generation));
+        }
+    })
+    .await;
     drop(handle);
 }
 

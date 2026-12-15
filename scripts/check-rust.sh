@@ -908,24 +908,26 @@ cp src/client/commands.rs "$work/src/client/commands.rs"
 # TCP streams cannot switch bindings or outlive their local registration.
 sed 's/if entry.public != public {/if false {/' src/client/relay.rs > "$work/src/client/relay.rs"
 require_failed_test client::relay::tests::tcp_origin_is_fixed_by_the_local_request --lib
-sed 's/if entry.expires <= now {/if false {/' src/client/relay.rs > "$work/src/client/relay.rs"
+sed 's/if [*]entry[.]expires[.]borrow() <= now {/if false {/' src/client/relay.rs > "$work/src/client/relay.rs"
 require_failed_test client::relay::tests::tcp_origin_is_fixed_by_the_local_request --lib
 cp src/client/relay.rs "$work/src/client/relay.rs"
 
 # HTTP must never cross protocol boundaries or select another service port.
-sed 's/if entry.hostname.is_some() != http {/if false {/' src/client/relay.rs > "$work/src/client/relay.rs"
+sed 's/if entry[.]udp || entry[.]hostname[.]is_some() != http {/if false {/' src/client/relay.rs > "$work/src/client/relay.rs"
 require_failed_test client::relay::tests::tcp_origin_is_fixed_by_the_local_request --lib
 sed 's/if http \&\& port != 80 {/if false {/' src/client/relay.rs > "$work/src/client/relay.rs"
 require_failed_test client::relay::tests::preamble_requires_magic_and_a_nonzero_binding --lib
+sed 's/if now >= [*]entry[.]expires[.]borrow() || now >= expires {/if now >= expires {/' src/client/relay.rs > "$work/src/client/relay.rs"
+require_failed_test client::relay::tests::renewal_extends_an_existing_stream_and_never_resurrects_it --lib
 cp src/client/relay.rs "$work/src/client/relay.rs"
 
 # Explicit start consumes only the same unexpired local request.
-sed 's/if request != expected {/if false {/' src/client/commands.rs > "$work/src/client/commands.rs"
-require_failed_test client::commands::tests::only_a_matching_explicit_start_consumes_a_pending_intent --lib
-sed 's/if original != binding {/if false {/' src/client/commands.rs > "$work/src/client/commands.rs"
-require_failed_test client::commands::tests::only_a_matching_explicit_start_consumes_a_pending_intent --lib
-sed 's/now < \*until/now <= *until/' src/client/commands.rs > "$work/src/client/commands.rs"
-require_failed_test client::commands::tests::only_a_matching_explicit_start_consumes_a_pending_intent --lib
+sed 's/if RequestId::parse(expected) != Some(id) {/if false {/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::only_a_matching_explicit_start_uses_a_saved_intent --lib
+sed 's/route.matches_binding(binding)).then_some(route)/true).then_some(route)/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::only_a_matching_explicit_start_uses_a_saved_intent --lib
+sed 's/route.until > now \&\& route.matches_binding(binding)/route.until >= now \&\& route.matches_binding(binding)/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::only_a_matching_explicit_start_uses_a_saved_intent --lib
 cp src/client/commands.rs "$work/src/client/commands.rs"
 
 # Session restoration must reject duplicate companion cookies.
@@ -956,10 +958,31 @@ sed 's/store.complete_route_cleanup(item.seq, now, true)?;/store.complete_policy
 require_failed_test client::tests::paired_device_uses_signed_ephemeral_bundle_for_wss_sessions --lib
 cp src/api/server/application.rs "$work/src/api/server/application.rs"
 
+# Reject oversized wire frames on both sides of an admitted QUIC session.
+sed 's/data.len() > MAX - HEADER/data.len() > MAX/' src/udp/wire.rs > "$work/src/udp/wire.rs"
+require_failed_test udp::wire::tests::bounded_udp_envelope_rejects_malformed_associations --lib
+sed 's/HEADER\.\.=MAX/HEADER..=usize::MAX/' src/udp/wire.rs > "$work/src/udp/wire.rs"
+require_failed_test udp::wire::tests::bounded_udp_envelope_rejects_malformed_associations --lib
+cp src/udp/wire.rs "$work/src/udp/wire.rs"
+
+# A durable provisioning intent needs both a signature and current authority.
+sed '/signed.verify(host_key)?;/d' src/provision/mod.rs > "$work/src/provision/mod.rs"
+require_failed_test rejects_forgery_and_idempotency_key_reuse_with_changed_contents --test provision
+sed 's/if !authority.current(intent).map_err(|_| Error::Storage)? {/if false {/' src/provision/mod.rs > "$work/src/provision/mod.rs"
+require_failed_test authorization_is_rechecked_before_writes_and_stale_work_stops --test provision
+cp src/provision/mod.rs "$work/src/provision/mod.rs"
+
+# Discovery cannot authorize private access or prune on a failed listing.
+sed 's/!private_granted || //g' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
+require_failed_test private_route_requires_both_consent_and_external_grant --test controllers
+sed 's/let mut prune_safe = snapshot.authoritative();/let mut prune_safe = true;/' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
+require_failed_test partial_and_unavailable_discovery_never_delete_and_complete_empty_does --test controllers
+cp src/controllers/mod.rs "$work/src/controllers/mod.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 170 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 170), ran $rejected" >&2
+[ "$rejected" -ge 178 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 178), ran $rejected" >&2
   exit 1
 }
 

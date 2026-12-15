@@ -80,6 +80,11 @@ pub trait ReliableStream: AsyncRead + AsyncWrite + Send + Unpin + 'static {
 pub trait ReliableSession: Send + Sync {
     type Stream: ReliableStream;
 
+    /// Only admitted QUIC sessions with negotiated datagrams return a channel.
+    fn datagrams(&self) -> Option<&crate::quic::QuicSession> {
+        None
+    }
+
     /// Open a stream. Fails fast at a cap; never queues behind one.
     fn open(&self) -> impl Future<Output = Result<Self::Stream, StreamError>> + Send;
 

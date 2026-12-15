@@ -490,6 +490,11 @@ impl SessionHandle {
             && self.current.is_current(self.generation)
     }
 
+    /// Fence in-flight store work before retiring this session's effects.
+    pub(crate) fn finish(&self) {
+        self.activated.store(false, Ordering::Release);
+    }
+
     /// This session's cancellation, for its child tasks.
     pub fn token(&self) -> CancelToken {
         self.token.clone()

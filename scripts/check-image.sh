@@ -14,6 +14,7 @@ test "$(docker image inspect --format '{{.Config.User}}' "$connector_id")" = 655
 version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
 test "$(docker run --rm "$connector_id" --version)" = "bunny-hole $version"
 docker run --rm "$connector_id" --help | grep -q 'connector --trust-cert'
+docker run --rm --entrypoint /usr/local/bin/bunny-hole-controller "$connector_id" --help | grep -q "Bunny Hole persistent route controller"
 compose_test up --no-build --detach host
 management=$(compose_test port host 8080)
 application=$(compose_test port host 8081)
@@ -32,6 +33,8 @@ until health=$(probe --fail "http://$management/healthz"); do
   sleep 1
 done
 test "$health" = ok
+test "$(probe --fail "http://$management/livez")" = ok
+test "$(probe --fail "http://$management/readyz")" = '{"ready":true}'
 probe --fail "http://$management/" | grep -q 'Bunny Hole'
 for asset in app.js digest.js grants.js style.css; do
   probe --fail --output /dev/null "http://$management/dashboard/$asset"

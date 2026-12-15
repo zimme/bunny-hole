@@ -132,13 +132,13 @@ struct WorkerConfig {
 }
 
 #[derive(Default)]
-struct RateWindow {
+pub(crate) struct RateWindow {
     started: Option<Instant>,
     count: u32,
 }
 
 impl RateWindow {
-    fn take(&mut self, now: Instant, cap: u32) -> bool {
+    pub(crate) fn take(&mut self, now: Instant, cap: u32) -> bool {
         if self
             .started
             .is_none_or(|start| now.duration_since(start) >= Duration::from_secs(1))
@@ -392,7 +392,7 @@ async fn association_worker(
         rate_cap,
         idle,
     } = config;
-    let mut buf = vec![0; max_bytes.saturating_sub(ASSOCIATION_HEADER)];
+    let mut buf = vec![0; max_bytes.saturating_sub(ASSOCIATION_HEADER) + 1];
     let mut deadline = Instant::now() + idle;
     let mut rate = RateWindow::default();
     loop {
@@ -418,3 +418,5 @@ async fn association_worker(
         }
     }
 }
+
+pub(crate) mod wire;

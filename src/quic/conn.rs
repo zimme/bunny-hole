@@ -659,6 +659,14 @@ impl QuicSession {
 impl ReliableSession for QuicSession {
     type Stream = QuicStream;
 
+    fn datagrams(&self) -> Option<&Self> {
+        self.shared
+            .link
+            .datagrams
+            .load(Ordering::Acquire)
+            .then_some(self)
+    }
+
     fn open(&self) -> impl Future<Output = Result<QuicStream, StreamError>> + Send {
         self.open_stream()
     }

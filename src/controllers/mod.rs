@@ -1,0 +1,679 @@
+//! Declarative route input and delta planning for Compose and Gateway API sources.
+//!
+//! Discovery is deliberately tri-state. Only a complete authoritative snapshot may
+//! remove a route. Adapters produce canonical commands; an injected executor owns
+//! all host and daemon effects.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::SocketAddr,
+};
+
+pub mod compose;
+pub mod kubernetes;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Adapter {
+    Compose,
+    Kubernetes,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(tag = "protocol", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Binding {
+    Http { hostname: String },
+    Tcp { public_port: Option<u16> },
+    Udp { public_port: Option<u16> },
+}
+
+/// Canonical declaration accepted by the controller layer. Destination is always
+/// explicit, persistence is always true, and private-network use needs both the
+/// resource's opt-in and an independently supplied grant decision.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteDeclaration {
+    pub binding: Binding,
+    pub destination: SocketAddr,
+    pub private_network: bool,
+    pub persistent: bool,
+}
+
+impl RouteDeclaration {
+    pub fn validate(&self, private_granted: bool) -> Result<(), Error> {
+        if !self.persistent || self.destination.port() == 0 {
+            return Err(Error::InvalidRoute);
+        }
+        let valid_binding = match &self.binding {
+            Binding::Http { hostname } => valid_hostname(hostname),
+            Binding::Tcp { public_port } | Binding::Udp { public_port } => {
+                public_port.is_none_or(|port| port != 0)
+            }
+        };
+        if !valid_binding {
+            return Err(Error::InvalidRoute);
+        }
+        let loopback = self.destination.ip().is_loopback();
+        if self.private_network {
+            if loopback || !private_granted || !private_ip(self.destination.ip()) {
+                return Err(Error::PrivateNetworkDenied);
+            }
+        } else if !loopback {
+            return Err(Error::PrivateNetworkConsentRequired);
+        }
+        Ok(())
+    }
+}
+
+fn valid_hostname(name: &str) -> bool {
+    name.len() <= 253
+        && name.split('.').count() >= 2
+        && !name
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()))
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+fn private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_private(),
+        std::net::IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteKey {
+    pub adapter: Adapter,
+    pub scope_id: String,
+    pub resource_uid: String,
+    pub route_name: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControllerCommand {
+    pub key: RouteKey,
+    /// Compose config revision or Kubernetes generation. Must increase on change.
+    pub revision: u64,
+    /// Stable host operation ID; the host treats identical IDs with different
+    /// contents as a conflict.
+    pub operation_id: String,
+    /// The API projection intentionally contains only route fields it accepts.
+    pub route: RouteDeclaration,
+}
+
+pub fn operation_id(key: &RouteKey, revision: u64, route: &RouteDeclaration) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"bunny-hole-controller-operation-v1\0");
+    hash.update(match key.adapter {
+        Adapter::Compose => b"compose".as_slice(),
+        Adapter::Kubernetes => b"kubernetes".as_slice(),
+    });
+    for field in [&key.scope_id, &key.resource_uid, &key.route_name] {
+        hash.update((field.len() as u64).to_be_bytes());
+        hash.update(field.as_bytes());
+    }
+    hash.update(revision.to_be_bytes());
+    hash.update(serde_json::to_vec(route).unwrap_or_default());
+    let digest = hash.finalize();
+    let id = digest[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    format!("op_{id}")
+}
+
+impl ControllerCommand {
+    pub fn new(key: RouteKey, revision: u64, route: RouteDeclaration) -> Self {
+        let operation_id = operation_id(&key, revision, &route);
+        Self {
+            key,
+            revision,
+            operation_id,
+            route,
+        }
+    }
+}
+
+/// A failed or malformed list is distinct from a successful empty list.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Snapshot<T> {
+    Complete(Vec<T>),
+    Partial { items: Vec<T>, errors: Vec<String> },
+    Unavailable(String),
+}
+
+impl<T> Snapshot<T> {
+    pub fn items(&self) -> &[T] {
+        match self {
+            Self::Complete(items) | Self::Partial { items, .. } => items,
+            Self::Unavailable(_) => &[],
+        }
+    }
+    pub fn authoritative(&self) -> bool {
+        matches!(self, Self::Complete(_))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ApplyState {
+    Pending,
+    Active,
+    Denied,
+}
+
+pub trait Executor {
+    type Failure;
+    fn apply(&mut self, command: &ControllerCommand) -> Result<ApplyState, Self::Failure>;
+    fn remove(&mut self, command: &ControllerCommand) -> Result<(), Self::Failure>;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Error {
+    InvalidRoute,
+    PrivateNetworkConsentRequired,
+    PrivateNetworkDenied,
+    ScopeMismatch,
+    InvalidIdentity,
+    StaleRevision,
+    RevisionConflict,
+    InvalidSnapshot(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Condition {
+    Accepted,
+    PendingApproval,
+    Denied,
+    Degraded,
+    Programmed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Outcome {
+    pub key: RouteKey,
+    pub condition: Condition,
+    pub message: &'static str,
+}
+
+/// In-memory applied intent cache. Callers must persist this cache or rebuild it
+/// from authoritative daemon state before enabling deletion after controller restart.
+#[derive(Default)]
+pub struct Reconciler {
+    applied: BTreeMap<RouteKey, ControllerCommand>,
+}
+
+impl Reconciler {
+    pub fn from_state(commands: Vec<ControllerCommand>) -> Result<Self, Error> {
+        let mut applied = BTreeMap::new();
+        for command in commands {
+            if command.revision == 0
+                || command.operation_id
+                    != operation_id(&command.key, command.revision, &command.route)
+                || applied.insert(command.key.clone(), command).is_some()
+            {
+                return Err(Error::InvalidSnapshot("controller journal invalid".into()));
+            }
+        }
+        Ok(Self { applied })
+    }
+
+    pub fn state(&self) -> Vec<ControllerCommand> {
+        self.applied.values().cloned().collect()
+    }
+
+    pub fn reconcile<E: Executor>(
+        &mut self,
+        expected_scope: &str,
+        snapshot: Snapshot<ControllerCommand>,
+        private_grants: &BTreeSet<RouteKey>,
+        executor: &mut E,
+    ) -> Vec<Outcome> {
+        self.reconcile_inner(expected_scope, snapshot, private_grants, executor, None)
+    }
+
+    pub fn reconcile_durable<E: Executor>(
+        &mut self,
+        expected_scope: &str,
+        snapshot: Snapshot<ControllerCommand>,
+        private_grants: &BTreeSet<RouteKey>,
+        executor: &mut E,
+        journal_path: &std::path::Path,
+    ) -> Vec<Outcome> {
+        self.reconcile_inner(
+            expected_scope,
+            snapshot,
+            private_grants,
+            executor,
+            Some(journal_path),
+        )
+    }
+
+    fn reconcile_inner<E: Executor>(
+        &mut self,
+        expected_scope: &str,
+        snapshot: Snapshot<ControllerCommand>,
+        private_grants: &BTreeSet<RouteKey>,
+        executor: &mut E,
+        journal_path: Option<&std::path::Path>,
+    ) -> Vec<Outcome> {
+        let mut prune_safe = snapshot.authoritative();
+        let mut outcomes = Vec::new();
+        let mut seen = BTreeMap::<RouteKey, ControllerCommand>::new();
+        let mut identities = BTreeSet::new();
+        let mut bindings = BTreeMap::<Binding, Vec<RouteKey>>::new();
+        for command in snapshot.items() {
+            let key = &command.key;
+            let failure = if key.scope_id != expected_scope {
+                Some((Condition::Denied, "scope mismatch"))
+            } else if key.resource_uid.is_empty()
+                || key.route_name.is_empty()
+                || command.revision == 0
+            {
+                Some((Condition::Denied, "invalid resource identity"))
+            } else if command.operation_id != operation_id(key, command.revision, &command.route) {
+                Some((Condition::Denied, "invalid operation identity"))
+            } else if command
+                .route
+                .validate(private_grants.contains(key))
+                .is_err()
+            {
+                Some((Condition::Denied, "route rejected by local policy"))
+            } else {
+                None
+            };
+            if let Some((condition, message)) = failure {
+                outcomes.push(Outcome {
+                    key: key.clone(),
+                    condition,
+                    message,
+                });
+                prune_safe = false;
+                continue;
+            }
+            if !identities.insert(key.clone()) {
+                outcomes.push(Outcome {
+                    key: key.clone(),
+                    condition: Condition::Denied,
+                    message: "duplicate route identity",
+                });
+                seen.remove(key);
+                prune_safe = false;
+                continue;
+            }
+            seen.insert(key.clone(), command.clone());
+            bindings
+                .entry(command.route.binding.clone())
+                .or_default()
+                .push(key.clone());
+        }
+        for conflict in bindings.values().filter(|keys| keys.len() > 1) {
+            prune_safe = false;
+            for key in conflict {
+                seen.remove(key);
+                outcomes.push(Outcome {
+                    key: key.clone(),
+                    condition: Condition::Denied,
+                    message: "duplicate public binding",
+                });
+            }
+        }
+        for (key, command) in &seen {
+            if let Some(old) = self.applied.get(key) {
+                if command.revision < old.revision {
+                    outcomes.push(Outcome {
+                        key: key.clone(),
+                        condition: Condition::Degraded,
+                        message: "stale revision",
+                    });
+                    prune_safe = false;
+                    continue;
+                }
+                if command.revision == old.revision && command != old {
+                    outcomes.push(Outcome {
+                        key: key.clone(),
+                        condition: Condition::Denied,
+                        message: "revision conflict",
+                    });
+                    prune_safe = false;
+                    continue;
+                }
+                if command.revision > old.revision && command.route != old.route {
+                    outcomes.push(Outcome {
+                        key: key.clone(),
+                        condition: Condition::Denied,
+                        message: "route replacement requires host atomic swap",
+                    });
+                    prune_safe = false;
+                    continue;
+                }
+            }
+            // Write intent before the host side effect. A crash or uncertain reply
+            // retries the same stable operation ID from this journal.
+            let journal_changed = self.applied.get(key) != Some(command);
+            let previous = self.applied.insert(key.clone(), command.clone());
+            if journal_changed && journal_path.is_some_and(|path| save_journal(path, self).is_err())
+            {
+                if let Some(old) = previous {
+                    self.applied.insert(key.clone(), old);
+                } else {
+                    self.applied.remove(key);
+                }
+                prune_safe = false;
+                outcomes.push(Outcome {
+                    key: key.clone(),
+                    condition: Condition::Degraded,
+                    message: "controller journal unavailable",
+                });
+                continue;
+            }
+            match executor.apply(command) {
+                Ok(ApplyState::Pending) => {
+                    outcomes.push(Outcome {
+                        key: key.clone(),
+                        condition: Condition::PendingApproval,
+                        message: "awaiting owner approval",
+                    });
+                }
+                Ok(ApplyState::Active) => {
+                    outcomes.push(Outcome {
+                        key: key.clone(),
+                        condition: Condition::Programmed,
+                        message: "route request accepted",
+                    });
+                }
+                Ok(ApplyState::Denied) => outcomes.push(Outcome {
+                    key: key.clone(),
+                    condition: Condition::Denied,
+                    message: "route denied by host policy",
+                }),
+                Err(_) => outcomes.push(Outcome {
+                    key: key.clone(),
+                    condition: Condition::Degraded,
+                    message: "route request unavailable",
+                }),
+            }
+        }
+        // Partial results may update or add observed desired routes, but never prune.
+        if prune_safe {
+            let absent: Vec<_> = self
+                .applied
+                .keys()
+                .filter(|key| key.scope_id == expected_scope && !seen.contains_key(*key))
+                .cloned()
+                .collect();
+            for key in absent {
+                let old = self
+                    .applied
+                    .get(&key)
+                    .expect("key came from applied map")
+                    .clone();
+                match executor.remove(&old) {
+                    Ok(()) => {
+                        self.applied.remove(&key);
+                        if journal_path.is_some_and(|path| save_journal(path, self).is_err()) {
+                            outcomes.push(Outcome {
+                                key,
+                                condition: Condition::Degraded,
+                                message: "controller journal unavailable",
+                            });
+                        }
+                    }
+                    Err(_) => outcomes.push(Outcome {
+                        key,
+                        condition: Condition::Degraded,
+                        message: "route removal unavailable",
+                    }),
+                }
+            }
+        } else {
+            outcomes.push(Outcome {
+                key: RouteKey {
+                    adapter: Adapter::Compose,
+                    scope_id: expected_scope.into(),
+                    resource_uid: "snapshot".into(),
+                    route_name: "discovery".into(),
+                },
+                condition: Condition::Degraded,
+                message: "discovery incomplete; retained existing routes",
+            });
+        }
+        outcomes
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    version: u8,
+    commands: Vec<ControllerCommand>,
+}
+
+/// Load the private controller journal. Any corruption is an error, never an empty
+/// state, because an empty fallback could turn discovery into unintended deletion.
+pub fn load_journal(path: &std::path::Path) -> Result<Reconciler, &'static str> {
+    use std::{
+        io::Read,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    };
+    let parent = path.parent().ok_or("invalid controller state path")?;
+    let dir = std::fs::symlink_metadata(parent).map_err(|_| "controller state unavailable")?;
+    if !dir.is_dir()
+        || dir.file_type().is_symlink()
+        || dir.mode() & 0o077 != 0
+        || Some(dir.uid()) != crate::identity::effective_uid()
+    {
+        return Err("controller state permissions invalid");
+    }
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Reconciler::default());
+        }
+        Err(_) => return Err("controller state unavailable"),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|_| "controller state unavailable")?;
+    if !meta.is_file()
+        || meta.mode() & 0o077 != 0
+        || Some(meta.uid()) != crate::identity::effective_uid()
+        || meta.len() > 2 * 1024 * 1024
+    {
+        return Err("controller state permissions invalid");
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(2 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "controller state unavailable")?;
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Err("controller state too large");
+    }
+    let journal: Journal =
+        serde_json::from_slice(&bytes).map_err(|_| "controller state malformed")?;
+    if journal.version != 1 {
+        return Err("controller state version unsupported");
+    }
+    Reconciler::from_state(journal.commands).map_err(|_| "controller state malformed")
+}
+
+pub fn save_journal(path: &std::path::Path, state: &Reconciler) -> Result<(), &'static str> {
+    use std::{
+        io::Write,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    };
+    let parent = path.parent().ok_or("invalid controller state path")?;
+    let dir = std::fs::symlink_metadata(parent).map_err(|_| "controller state unavailable")?;
+    if !dir.is_dir()
+        || dir.file_type().is_symlink()
+        || dir.mode() & 0o077 != 0
+        || Some(dir.uid()) != crate::identity::effective_uid()
+    {
+        return Err("controller state permissions invalid");
+    }
+    let data = serde_json::to_vec(&Journal {
+        version: 1,
+        commands: state.state(),
+    })
+    .map_err(|_| "controller state encoding failed")?;
+    if data.len() > 2 * 1024 * 1024 {
+        return Err("controller state too large");
+    }
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|_| "controller state entropy unavailable")?;
+    let suffix = random
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let temp = parent.join(format!(".controller-state-{suffix}"));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .map_err(|_| "controller state unavailable")?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(&data)?;
+        file.sync_all()?;
+        std::fs::rename(&temp, path)?;
+        std::fs::File::open(parent)?.sync_all()
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result.map_err(|_| "controller state unavailable")
+}
+
+/// Acquire a process-wide per-scope lock. Hold the returned file for the controller's
+/// lifetime; atomic journal replacement means locking the journal inode itself is not
+/// sufficient.
+pub fn lock_journal(path: &std::path::Path) -> Result<std::fs::File, &'static str> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let parent = path.parent().ok_or("invalid controller state path")?;
+    let dir = std::fs::symlink_metadata(parent).map_err(|_| "controller state unavailable")?;
+    if !dir.is_dir()
+        || dir.file_type().is_symlink()
+        || dir.mode() & 0o077 != 0
+        || Some(dir.uid()) != crate::identity::effective_uid()
+    {
+        return Err("controller state permissions invalid");
+    }
+    let lock_path = path.with_extension("lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&lock_path)
+        .map_err(|_| "controller lock unavailable")?;
+    let meta = file.metadata().map_err(|_| "controller lock unavailable")?;
+    if !meta.is_file()
+        || meta.mode() & 0o077 != 0
+        || Some(meta.uid()) != crate::identity::effective_uid()
+    {
+        return Err("controller lock permissions invalid");
+    }
+    file.try_lock().map_err(|_| "controller already running")?;
+    Ok(file)
+}
+
+pub fn run_json_command(program: &str, args: &[&str]) -> Result<serde_json::Value, String> {
+    use std::{
+        io::Read,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "discovery command unavailable".to_owned())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "discovery command unavailable".to_owned())?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        match child
+            .try_wait()
+            .map_err(|_| "discovery command failed".to_owned())?
+        {
+            Some(status) => break Some(status),
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let bytes = reader
+        .join()
+        .map_err(|_| "discovery command failed".to_owned())?
+        .map_err(|_| "discovery command failed".to_owned())?;
+    if status.is_none() {
+        return Err("discovery command timed out".into());
+    }
+    if !status.is_some_and(|s| s.success()) {
+        return Err("discovery command failed".into());
+    }
+    if bytes.len() as u64 > LIMIT {
+        return Err("discovery output exceeds size limit".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "discovery output malformed".into())
+}
+
+/// Read an atomically published pre-rendered snapshot. Group/world-writable files and
+/// symlinks are rejected so a weaker sidecar cannot silently change controller input.
+pub fn read_snapshot_file(path: &std::path::Path) -> Result<serde_json::Value, &'static str> {
+    use std::{
+        io::Read,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    };
+    if !path.is_absolute() {
+        return Err("snapshot path must be absolute");
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|_| "snapshot unavailable")?;
+    let meta = file.metadata().map_err(|_| "snapshot unavailable")?;
+    if !meta.is_file() || meta.mode() & 0o022 != 0 || meta.len() > 8 * 1024 * 1024 {
+        return Err("snapshot permissions or size invalid");
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "snapshot unavailable")?;
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err("snapshot too large");
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "snapshot malformed")
+}
