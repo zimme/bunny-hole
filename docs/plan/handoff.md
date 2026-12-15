@@ -234,3 +234,22 @@ The worker has no live provider adapter. Private Service publication, atomic
 route replacement, caller-owned temporary lease expiry, passkey session
 restoration testing and full packaged acceptance remain open. This candidate
 does not satisfy the stable release gate.
+
+## RC 11 Anycast retry on 2026-12-15
+
+The earlier HTTP 500 did not recur. Bunny accepted a third endpoint on the
+existing single DE host, mapping Anycast IPv4 UDP 7443 to container UDP 7443.
+Both CDN endpoints remained in place. The application became active and
+management readiness returned 200. The test zone now has an A record for
+`quic.test.fridlund.dev`. Both authoritative servers answered correctly.
+The local resolver cached NXDOMAIN, so the final connector used a public
+resolver without a hostname override.
+
+The paired RC 11 connector authenticated with `bunny-hole connector` over
+direct QUIC. After the hostname quarantine ended, `lol.test.fridlund.dev`
+served the expected HTTPS response (200, no-store, cache miss), SSE events
+at 0.10 and 3.10 seconds and a WebSocket echo with close code 1000.
+The unrelated hostname returned 404. After release and removal of both
+disposable containers the test hostname returned 404. The Anycast endpoint
+and DNS record remain active. Only the connector used Anycast. Public TCP
+and UDP application ports still require their own mappings, grants and tests.
