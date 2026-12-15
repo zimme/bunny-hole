@@ -175,7 +175,7 @@ output "ownership_inventory" {
       application      = var.application_name
       region           = var.region
       replicaCount     = var.replica_count
-      persistentVolume = { name = "state", mountPath = "/data", sizeGb = var.volume_size_gb }
+      persistentVolume = { name = "state", mountPath = "/data", stateDir = "/data/state", sizeGb = var.volume_size_gb }
       hostnames        = sort(tolist(local.all_hostnames))
       dnsRecordKeys    = sort(keys(local.dns_records))
     }

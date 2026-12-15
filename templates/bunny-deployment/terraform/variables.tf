@@ -172,7 +172,7 @@ variable "volume_size_gb" {
 
 
 variable "management_websocket_limit" {
-  description = "Maximum simultaneous connector WebSockets accepted by the application Pull Zone; Bunny requires increments of 100."
+  description = "Maximum simultaneous connector WebSockets accepted by the management Pull Zone; Bunny requires increments of 100."
   type        = number
   default     = 500
 
