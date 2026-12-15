@@ -20,6 +20,8 @@ Usage
   bunny-hole instructions
 
 After pairing, run one connector, then request tunnels in another terminal.
+A local port selects the service on this device. A public port requires a host grant.
+Approval does not mean forwarding is live. Wait for a serving or listening response.
 Run bunny-hole instructions for setup, approval and security guidance.";
 
 const INSTRUCTIONS: &str = "Safe setup

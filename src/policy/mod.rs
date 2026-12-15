@@ -1,6 +1,6 @@
 //! Durable grants and route approvals (A04).
 //!
-//! An approved device starts with zero grants. The owner adds grants, each for one
+//! An owner may grant access at enrollment or later. Each grant covers one
 //! exact web name or one protocol-specific public port range, with a consent mode,
 //! private-network permission, persistence permission, a bounded route lifetime, a
 //! quota of open requests and an absolute expiry. Active grants never overlap, across
