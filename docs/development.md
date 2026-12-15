@@ -6,12 +6,14 @@ with Docker. For an interactive checkout, run `sh .devcontainer/initialize.sh`,
 `docker compose exec --user vscode development bash`. Run `docker compose down` when finished.
 The production smoke test uses a separate per-worktree project.
 
-Run these from the checkout. The dashboard check requires Node 22 or newer and installs
+Run these from the checkout. CI and the development container use Node 26.15.0 LTS
+for the dashboard and optional npm client tests. The dashboard check installs
 the locked test-only YAML parser with npm lifecycle scripts disabled. The image check requires Docker Compose and curl on the host.
 
 ```sh
 sh scripts/check-product.sh
 sh scripts/check-dashboard.sh
+node --test npm/test/*.test.js
 sh tests/check_release_test.sh
 sh scripts/check-rust.sh
 sh scripts/check-supply-chain.sh
