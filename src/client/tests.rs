@@ -85,8 +85,8 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     let config = HostConfig {
         domain: "example.test".into(),
         quic: Some(crate::config::QuicHostConfig {
-            tcp_loopback: true,
-            udp_loopback: true,
+            tcp: crate::config::PortExposure::Loopback,
+            udp: crate::config::PortExposure::Loopback,
             listen: direct,
             credentials: crate::config::QuicCredentials::Files {
                 certificate_der: public.clone(),
@@ -311,6 +311,17 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         }
     }
     let mut live = config.clone();
+    // In the Linux fixture, probe a second loopback address to distinguish
+    // wildcard binds from 127.0.0.1 without depending on external networking.
+    let exposed = cfg!(target_os = "linux")
+        && discover
+        && transport == crate::identity::descriptor::Transport::Quic;
+    let alternate = |port| std::net::SocketAddr::from(([127, 0, 0, 2], port));
+    if exposed {
+        let q = live.quic.as_mut().unwrap();
+        q.tcp = crate::config::PortExposure::Public([ingress.port()].into());
+        q.udp = crate::config::PortExposure::Public([udp_addr.port()].into());
+    }
     if discover {
         live.quic.as_mut().unwrap().credentials = crate::config::QuicCredentials::Ephemeral;
     }
@@ -402,12 +413,21 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     let opened = submit(&local, intent).await;
     if transport == crate::identity::descriptor::Transport::Quic {
         let active = opened.unwrap();
-        assert!(active.contains("loopback UDP"), "{active}");
+        assert!(active.contains("listening on host UDP port"), "{active}");
         timeout(Duration::from_secs(5), async {
             let a = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
             let b = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
             let mut buf = [0; 32];
-            a.send_to(b"alpha", udp_addr).await.unwrap();
+            a.send_to(
+                b"alpha",
+                if exposed {
+                    alternate(udp_addr.port())
+                } else {
+                    udp_addr
+                },
+            )
+            .await
+            .unwrap();
             let (len, first) = udp_service.recv_from(&mut buf).await.unwrap();
             assert_eq!(&buf[..len], b"alpha");
             b.send_to(b"beta", udp_addr).await.unwrap();
@@ -415,8 +435,16 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
             assert_eq!(&buf[..len], b"beta");
             assert_ne!(first, second);
             udp_service.send_to(b"second", second).await.unwrap();
+            if exposed {
+                assert!(
+                    timeout(Duration::from_millis(150), b.recv_from(&mut buf))
+                        .await
+                        .is_err()
+                );
+                udp_service.send_to(b"echo", second).await.unwrap();
+            }
             udp_service.send_to(b"first", first).await.unwrap();
-            for (peer, expected) in [(&a, "first"), (&b, "second")] {
+            for (peer, expected) in [(&a, "first"), (&b, if exposed { "echo" } else { "second" })] {
                 let (len, source) = peer.recv_from(&mut buf).await.unwrap();
                 assert_eq!(source, udp_addr);
                 assert_eq!(&buf[..len], expected.as_bytes());
@@ -448,10 +476,16 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     ])
     .unwrap();
     let active = submit(&local, intent).await.unwrap();
-    assert!(active.contains("listening on host loopback"), "{active}");
+    assert!(active.contains("listening on host TCP port"), "{active}");
     timeout(Duration::from_secs(5), async {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut viewer = TcpStream::connect(ingress).await.unwrap();
+        let mut viewer = TcpStream::connect(if exposed {
+            alternate(ingress.port())
+        } else {
+            ingress
+        })
+        .await
+        .unwrap();
         viewer.write_all(b"ping").await.unwrap();
         let (mut service, _) = origin.accept().await.unwrap();
         let mut buf = [0; 4];

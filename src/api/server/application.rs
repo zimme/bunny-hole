@@ -224,13 +224,14 @@ pub(super) async fn retire_disconnected(site: &Arc<super::Management>) -> io::Re
                 .0
                 .lock()
                 .is_ok_and(|map| !map.contains_key(host.as_str())),
-            PublicBinding::Udp(port) if site.udp_loopback => {
-                std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port.get())).is_ok()
-            }
-            PublicBinding::Tcp(port) if site.tcp_loopback => {
-                std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port.get())).is_ok()
-            }
-            _ => false,
+            PublicBinding::Udp(port) => site
+                .udp_exposure
+                .address(port.get())
+                .is_some_and(|ip| std::net::UdpSocket::bind((ip, port.get())).is_ok()),
+            PublicBinding::Tcp(port) => site
+                .tcp_exposure
+                .address(port.get())
+                .is_some_and(|ip| std::net::TcpListener::bind((ip, port.get())).is_ok()),
         })
         .map_err(|_| io::Error::other("route reservation cleanup failed"))
     })

@@ -58,15 +58,33 @@ fn quic_settings_are_opt_in_and_must_be_complete() {
         }
     );
     assert_eq!(quic.authority, "quic.example.com");
-    assert!(!quic.tcp_loopback);
-    assert!(!quic.udp_loopback);
+    assert!(!quic.tcp.enabled());
+    assert!(!quic.udp.enabled());
     env.insert(UDP_LOOPBACK, "true");
-    assert!(host(&env).unwrap().quic.unwrap().udp_loopback);
+    assert!(
+        host(&env)
+            .unwrap()
+            .quic
+            .unwrap()
+            .udp
+            .address(3000)
+            .unwrap()
+            .is_loopback()
+    );
     env.insert(UDP_LOOPBACK, "bad");
     assert!(host(&env).is_err());
     env.remove(UDP_LOOPBACK);
     env.insert(TCP_LOOPBACK, "true");
-    assert!(host(&env).unwrap().quic.unwrap().tcp_loopback);
+    assert!(
+        host(&env)
+            .unwrap()
+            .quic
+            .unwrap()
+            .tcp
+            .address(3000)
+            .unwrap()
+            .is_loopback()
+    );
     env.insert(TCP_LOOPBACK, "1");
     assert_eq!(
         host(&env),
@@ -280,4 +298,51 @@ fn websocket_opt_in_is_exact_and_excludes_management() {
     let names = host(&env).unwrap().websocket_hosts;
     assert!(names.contains("one.example.com"));
     assert!(!names.contains("other.example.com"));
+}
+
+#[test]
+fn public_ports_are_exact_separate_and_opt_in() {
+    use std::net::Ipv4Addr;
+    let mut env = host_env();
+    env.insert(PUBLIC_TCP_PORTS, "31001,31003");
+    assert!(host(&env).is_err());
+    env.extend([
+        (QUIC_LISTEN, "0.0.0.0:7443"),
+        (QUIC_EPHEMERAL, "true"),
+        (QUIC_AUTHORITY, "quic.example.com:7443"),
+    ]);
+    let q = host(&env).unwrap().quic.unwrap();
+    assert_eq!(q.tcp.address(31003), Some(Ipv4Addr::UNSPECIFIED));
+    assert_eq!(q.tcp.address(31002), None);
+    assert_eq!(q.udp.address(31001), None);
+    env.insert(PUBLIC_UDP_PORTS, "31002");
+    let q = host(&env).unwrap().quic.unwrap();
+    assert_eq!(q.udp.address(31002), Some(Ipv4Addr::UNSPECIFIED));
+    assert_eq!(q.udp.address(31001), None);
+    for (key, local) in [
+        (PUBLIC_TCP_PORTS, TCP_LOOPBACK),
+        (PUBLIC_UDP_PORTS, UDP_LOOPBACK),
+    ] {
+        let mut bad = env.clone();
+        bad.insert(local, "true");
+        assert!(host(&bad).is_err());
+        bad.remove(local);
+        for value in [
+            "",
+            "0",
+            "1023",
+            "65536",
+            "03100",
+            "3100,",
+            "3100,3100",
+            "3100-3101",
+            "8443",
+            "8444",
+            "7443",
+            "*",
+        ] {
+            bad.insert(key, value);
+            assert!(host(&bad).is_err(), "{key} accepted {value}");
+        }
+    }
 }

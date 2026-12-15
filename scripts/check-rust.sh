@@ -37,6 +37,14 @@ require_failed_test() {
 }
 rejected=0
 
+sed 's/if ports.contains(\&port)/if !ports.is_empty()/' src/config.rs > "$work/src/config.rs"
+require_failed_test public_ports_are_exact_separate_and_opt_in --test config
+cp src/config.rs "$work/src/config.rs"
+
+sed 's/self.packets == 0 || size > self.bytes/self.packets == 0/' src/api/server/udp_listener.rs > "$work/src/api/server/udp_listener.rs"
+require_failed_test api::server::udp_listener::public_udp_limits_packets_and_bytes_per_peer --lib
+cp src/api/server/udp_listener.rs "$work/src/api/server/udp_listener.rs"
+
 sed 's/if key != \&self.key {/if false {/' src/lib.rs > "$work/src/lib.rs"
 require_failed_test tests::confirmation_binds_device_protocol_ports_lifetime_and_target --lib
 cp src/lib.rs "$work/src/lib.rs"

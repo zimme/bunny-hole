@@ -253,3 +253,18 @@ The unrelated hostname returned 404. After release and removal of both
 disposable containers the test hostname returned 404. The Anycast endpoint
 and DNS record remain active. Only the connector used Anycast. Public TCP
 and UDP application ports still require their own mappings, grants and tests.
+
+## RC 12 public port evaluation
+
+[Configuration](../configuration.md) allows exact public TCP and UDP ports.
+[Tests](../../tests/config.rs) reject missing transport settings, ambiguous
+or conflicting ports and cross-protocol exposure. [Linux connector tests](../../src/client/tests.rs)
+use the second loopback address to exercise wildcard binds, separate UDP
+peers, excess reply rejection, TCP exchange and release through authenticated
+QUIC. Existing owner checks, session fencing, leases and origin restrictions
+still apply. [UDP credit](../protocol.md#udp-listeners) expires with the peer.
+
+Hosted acceptance requires matching signed binaries, new Anycast mappings
+alongside QUIC, and owner grants. Test TCP 31001 and UDP 31002 against
+distinct disposable loopback services. Check delivery and cleanup before
+claiming public support. The npm wrapper still pins RC 11.

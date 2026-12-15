@@ -1,4 +1,4 @@
-//! An opt-in local TCP ingress. This never provisions or claims a Bunny public port.
+//! An opt-in TCP ingress. This never provisions or claims a Bunny public port.
 use super::Management;
 use crate::{
     policy::{Authorization, Destination, PublicBinding, RequestId},
@@ -186,8 +186,8 @@ impl<S: ReliableSession + 'static> Runtime<S> {
         local: NonZeroU16,
         routes: &mut Routes,
     ) -> Option<u64> {
-        if !self.site.tcp_loopback || !routes.can_attach(&id) || port.get() < 1024 || local == port
-        {
+        let ip = self.site.tcp_exposure.address(port.get())?;
+        if !routes.can_attach(&id) || port.get() < 1024 || local == port {
             return None;
         }
         let auth = self
@@ -202,9 +202,9 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                 Some(a)
             })
             .await?;
-        let addr = (std::net::Ipv4Addr::LOCALHOST, port.get());
+        let addr = (ip, port.get());
         let listener = TcpListener::bind(addr).await.ok()?;
-        // A successful bind owns the exact loopback address. Probing by
+        // A successful bind owns the configured address. Probing by
         // accept would race real viewers between bind and activation.
         let started = Instant::now();
         let (auth, seconds) = self

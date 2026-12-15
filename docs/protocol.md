@@ -27,12 +27,20 @@ bidirectional copy until closure, idle timeout or lease cancellation. The
 [session tests](../src/client/tests.rs) exercise a WebSocket beside SSE over both
 transports. This is local evidence only.
 
-## UDP on loopback
+## UDP listeners
 
 `BUNNY_HOLE_UDP_LOOPBACK` enables a local UDP listener on an explicitly granted
 public port. The connector uses the independently selected local port on IPv4
 loopback. This requires authenticated QUIC with datagrams negotiated at both
 ends. WSS refuses UDP. No Bunny Anycast mapping is implied.
+
+For [public UDP](configuration.md), each peer accrues reply credit only
+when the host forwards a viewer datagram. Both the number of replies and
+their total payload bytes are limited by that peer's input. Credit caps at
+64 packets and 64 maximum payloads and expires with the association.
+Larger replies can be dropped, so this mode is unsuitable for protocols
+requiring amplification. Loopback-only tests retain unrestricted reply sizes
+within the datagram limit.
 
 Each datagram contains the 16-byte request ID, a nonzero 16-bit public port,
 a random nonzero 64-bit peer token and up to 1,124 payload bytes. Integers use

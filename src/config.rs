@@ -20,6 +20,8 @@ pub const CONTROL_SOCKET: &str = "BUNNY_HOLE_CONTROL_SOCKET";
 /// Owner Ed25519 public key as 64 lowercase hex digits. The private key stays offline
 /// in a human-operated client (A03).
 pub const OWNER_PUBLIC_KEY: &str = "BUNNY_HOLE_OWNER_PUBLIC_KEY";
+pub const PUBLIC_TCP_PORTS: &str = "BUNNY_HOLE_PUBLIC_TCP_PORTS";
+pub const PUBLIC_UDP_PORTS: &str = "BUNNY_HOLE_PUBLIC_UDP_PORTS";
 pub const UDP_LOOPBACK: &str = "BUNNY_HOLE_UDP_LOOPBACK";
 pub const TCP_LOOPBACK: &str = "BUNNY_HOLE_TCP_LOOPBACK";
 pub const WEBSOCKET_HOSTS: &str = "BUNNY_HOLE_WEBSOCKET_HOSTS";
@@ -40,6 +42,7 @@ pub enum Invalid {
     NotPublicKey,
     IncompleteQuic,
     NotBoolean,
+    InvalidPorts,
     NotAuthority,
     ConflictingQuicCredentials,
 }
@@ -82,10 +85,62 @@ pub struct HostConfig {
     pub quic: Option<QuicHostConfig>,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum PortExposure {
+    #[default]
+    Disabled,
+    Loopback,
+    Public(BTreeSet<u16>),
+}
+
+impl PortExposure {
+    fn parse(
+        key: &'static str,
+        value: Option<String>,
+        loopback: bool,
+        reserved: [u16; 3],
+    ) -> Result<Self, ConfigError> {
+        let Some(value) = value else {
+            return Ok(if loopback {
+                Self::Loopback
+            } else {
+                Self::Disabled
+            });
+        };
+        let invalid = ConfigError::Invalid(key, Invalid::InvalidPorts);
+        let mut ports = BTreeSet::new();
+        for token in value.split(',') {
+            let port = token.parse::<u16>().map_err(|_| invalid.clone())?;
+            if loopback
+                || port < 1024
+                || token != port.to_string()
+                || reserved.contains(&port)
+                || !ports.insert(port)
+            {
+                return Err(invalid);
+            }
+        }
+        Ok(Self::Public(ports))
+    }
+
+    pub fn enabled(&self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    pub fn address(&self, port: u16) -> Option<std::net::Ipv4Addr> {
+        use std::net::Ipv4Addr;
+        match self {
+            Self::Loopback => Some(Ipv4Addr::LOCALHOST),
+            Self::Public(ports) if ports.contains(&port) => Some(Ipv4Addr::UNSPECIFIED),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QuicHostConfig {
-    pub tcp_loopback: bool,
-    pub udp_loopback: bool,
+    pub tcp: PortExposure,
+    pub udp: PortExposure,
     pub listen: SocketAddr,
     pub credentials: QuicCredentials,
     pub authority: String,
@@ -108,7 +163,7 @@ impl HostConfig {
         APPLICATION_LISTEN,
         OWNER_PUBLIC_KEY,
     ];
-    pub const KEYS: [&'static str; 14] = [
+    pub const KEYS: [&'static str; 16] = [
         DOMAIN,
         STATE_DIR,
         MANAGEMENT_LISTEN,
@@ -120,6 +175,8 @@ impl HostConfig {
         QUIC_AUTHORITY,
         TCP_LOOPBACK,
         UDP_LOOPBACK,
+        PUBLIC_TCP_PORTS,
+        PUBLIC_UDP_PORTS,
         QUIC_EPHEMERAL,
         PUBLIC_HTTP,
         WEBSOCKET_HOSTS,
@@ -180,13 +237,30 @@ impl HostConfig {
             Some("true") => true,
             _ => return Err(ConfigError::Invalid(QUIC_EPHEMERAL, Invalid::NotBoolean)),
         };
+        let tcp_ports = optional(&get, PUBLIC_TCP_PORTS)?;
+        let udp_ports = optional(&get, PUBLIC_UDP_PORTS)?;
+        let reserved = |listen: SocketAddr| {
+            [
+                management_listen.port(),
+                application_listen.port(),
+                listen.port(),
+            ]
+        };
         let quic = match (
             optional(&get, QUIC_LISTEN)?,
             optional(&get, QUIC_CERT_DER)?,
             optional(&get, QUIC_KEY_DER)?,
             optional(&get, QUIC_AUTHORITY)?,
         ) {
-            (None, None, None, None) if !tcp_loopback && !udp_loopback && !ephemeral => None,
+            (None, None, None, None)
+                if !tcp_loopback
+                    && !udp_loopback
+                    && tcp_ports.is_none()
+                    && udp_ports.is_none()
+                    && !ephemeral =>
+            {
+                None
+            }
             (Some(listen_value), None, None, Some(authority)) if ephemeral => {
                 let listen = listen_value
                     .parse()
@@ -195,8 +269,18 @@ impl HostConfig {
                     return Err(ConfigError::Invalid(QUIC_AUTHORITY, Invalid::NotAuthority));
                 }
                 Some(QuicHostConfig {
-                    tcp_loopback,
-                    udp_loopback,
+                    tcp: PortExposure::parse(
+                        PUBLIC_TCP_PORTS,
+                        tcp_ports,
+                        tcp_loopback,
+                        reserved(listen),
+                    )?,
+                    udp: PortExposure::parse(
+                        PUBLIC_UDP_PORTS,
+                        udp_ports,
+                        udp_loopback,
+                        reserved(listen),
+                    )?,
                     listen,
                     credentials: QuicCredentials::Ephemeral,
                     authority,
@@ -218,8 +302,18 @@ impl HostConfig {
                     return Err(ConfigError::Invalid(QUIC_AUTHORITY, Invalid::NotAuthority));
                 }
                 Some(QuicHostConfig {
-                    tcp_loopback,
-                    udp_loopback,
+                    tcp: PortExposure::parse(
+                        PUBLIC_TCP_PORTS,
+                        tcp_ports,
+                        tcp_loopback,
+                        reserved(listen),
+                    )?,
+                    udp: PortExposure::parse(
+                        PUBLIC_UDP_PORTS,
+                        udp_ports,
+                        udp_loopback,
+                        reserved(listen),
+                    )?,
                     listen,
                     credentials: QuicCredentials::Files {
                         certificate_der,

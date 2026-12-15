@@ -21,6 +21,16 @@ For local forwarding, opt in with `BUNNY_HOLE_TCP_LOOPBACK=true` or
 UDP requires negotiated QUIC datagrams. Each route needs an exact protocol
 and authorized public port. Neither setting configures provider ingress.
 
+For public IPv4 testing, set `BUNNY_HOLE_PUBLIC_TCP_PORTS=31001` and
+`BUNNY_HOLE_PUBLIC_UDP_PORTS=31002` on the host. Each variable accepts exact
+comma-separated decimal ports from 1024 through 65535. Omit unused variables.
+Duplicates, ranges, management, application and QUIC listener ports, and
+simultaneous loopback mode for the same protocol are rejected at startup.
+Configure matching external and container ports on Anycast separately. A device
+still needs a grant for the protocol and port. Starting an approved route binds
+all IPv4 interfaces, including any network that can bypass the provider.
+The CLI reports the host port. Test public reachability independently.
+
 See the [transport options](development.md#connector-check) for direct QUIC.
 Keep each device's state directory private and separate from the host and owner.
 

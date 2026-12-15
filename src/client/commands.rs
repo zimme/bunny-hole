@@ -784,14 +784,14 @@ pub async fn submit(
         }
         Reply::ListeningV1 {
             request, public, ..
-        } if RequestId::parse(&request).is_some() => Ok(format!(
-            "{request} listening on host loopback 127.0.0.1:{public}"
-        )),
+        } if RequestId::parse(&request).is_some() => {
+            Ok(format!("{request} listening on host TCP port {public}"))
+        }
         Reply::DatagramV1 {
             request, public, ..
-        } if RequestId::parse(&request).is_some() => Ok(format!(
-            "{request} listening on host loopback UDP 127.0.0.1:{public}"
-        )),
+        } if RequestId::parse(&request).is_some() => {
+            Ok(format!("{request} listening on host UDP port {public}"))
+        }
         Reply::RequestV1 {
             request,
             binding,

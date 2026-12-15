@@ -59,8 +59,8 @@ struct Management {
     activity: Arc<devices::Activity>,
     application_enabled: bool,
     websocket_hosts: std::collections::BTreeSet<String>,
-    tcp_loopback: bool,
-    udp_loopback: bool,
+    tcp_exposure: crate::config::PortExposure,
+    udp_exposure: crate::config::PortExposure,
     udp: udp_listener::Hub,
     route_jobs: Arc<tokio::sync::Semaphore>,
     owner: Arc<crate::owner::OwnerAuthority>,
@@ -373,7 +373,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
                 limits,
                 budget.clone(),
                 crate::quic::QuicOptions {
-                    datagrams: settings.udp_loopback,
+                    datagrams: settings.udp.enabled(),
                     ..Default::default()
                 },
             )
@@ -491,8 +491,16 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         activity: Default::default(),
         websocket_hosts: config.websocket_hosts,
         udp: Default::default(),
-        udp_loopback: config.quic.as_ref().is_some_and(|c| c.udp_loopback),
-        tcp_loopback: config.quic.as_ref().is_some_and(|c| c.tcp_loopback),
+        udp_exposure: config
+            .quic
+            .as_ref()
+            .map(|c| c.udp.clone())
+            .unwrap_or_default(),
+        tcp_exposure: config
+            .quic
+            .as_ref()
+            .map(|c| c.tcp.clone())
+            .unwrap_or_default(),
         route_jobs: Arc::new(tokio::sync::Semaphore::new(32)),
         zone: domain,
         owner: Arc::new(owner),
@@ -515,7 +523,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         Arc::clone(&sessions),
         crate::transport::Limits::default(),
         crate::session::HandshakeConfig::default(),
-        config.quic.as_ref().is_some_and(|q| q.udp_loopback),
+        config.quic.as_ref().is_some_and(|q| q.udp.enabled()),
         Box::new(OsEntropy),
     ));
     let wss_auth = host_authenticator.clone();

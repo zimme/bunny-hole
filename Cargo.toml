@@ -1,6 +1,6 @@
 [package]
 name = "bunny-hole"
-version = "1.0.0-rc.11"
+version = "1.0.0-rc.12"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT"
