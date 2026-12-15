@@ -16,6 +16,9 @@ for (const directory of ['.github/workflows/', 'templates/bunny-deployment/.gith
       assert.ok(!Object.hasOwn(workflow.on, 'pull_request_target'));
       for (const job of Object.values(workflow.jobs)) {
         for (const step of [job, ...(job.steps ?? [])]) {
+          if (step.uses?.startsWith('devcontainers/ci@')) {
+            assert.equal(step.env?.TMPDIR, '${{ github.workspace }}/.devcontainer/.tmp');
+          }
           if (step.uses) assert.match(step.uses, /^(?:\.\/\S+|[\w./-]+@[0-9a-f]{40})$/);
         }
       }
