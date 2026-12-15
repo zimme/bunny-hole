@@ -31,6 +31,8 @@ pub(crate) enum Command {
         operation: String,
         local: Port,
         name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_zone: Option<String>,
         persistent: bool,
     },
     TcpV1 {
@@ -121,6 +123,7 @@ impl Command {
                         operation,
                         local,
                         name,
+                        expected_zone: None,
                         persistent,
                     },
                     Protocol::Tcp => Self::TcpV1 {
@@ -157,7 +160,14 @@ impl Command {
                 local,
                 name,
                 persistent,
+                expected_zone,
             } => {
+                if expected_zone
+                    .as_deref()
+                    .is_some_and(|expected| expected != zone)
+                {
+                    return None;
+                }
                 let host = match name {
                     Some(name) if !name.contains('.') => {
                         Some(Hostname::parse(&format!("{name}.{zone}")).ok()?)
@@ -627,9 +637,19 @@ pub(crate) async fn relay(
 /// paired host's zone.
 #[derive(Clone, Debug)]
 pub enum PersistentRoute {
-    Http { local: Port, name: String },
-    Tcp { local: Port, public: Port },
-    Udp { local: Port, public: Port },
+    Http {
+        local: Port,
+        name: String,
+        zone: String,
+    },
+    Tcp {
+        local: Port,
+        public: Port,
+    },
+    Udp {
+        local: Port,
+        public: Port,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -679,7 +699,8 @@ pub async fn prepare_persistent(
 ) -> Result<(RequestId, PersistentStatus), &'static str> {
     let operation = operation.to_string();
     let command = match route {
-        PersistentRoute::Http { local, name } => Command::HttpV1 {
+        PersistentRoute::Http { local, name, zone } => Command::HttpV1 {
+            expected_zone: Some(zone),
             operation,
             local,
             name: Some(name),
@@ -805,6 +826,18 @@ mod tests {
 
     use super::*;
     #[test]
+    fn controller_zone_must_match_the_actual_host() {
+        let request = || Command::HttpV1 {
+            operation: OperationId::from_bytes([1; 16]).to_string(),
+            local: Port::new(80).unwrap(),
+            name: Some("api".into()),
+            persistent: true,
+            expected_zone: Some("example.test".into()),
+        };
+        assert!(request().spec("other.test").is_none());
+        assert!(request().spec("example.test").is_some());
+    }
+    #[test]
     fn scoped_requests_never_take_an_origin_or_identity() {
         let cmd = Command::from_intent(
             crate::cli::parse(&["tcp", "22", "--public-port", "3100"]).unwrap(),
@@ -828,6 +861,7 @@ mod tests {
             operation: op,
             local: Port::new(80).unwrap(),
             name: Some("other.zone".into()),
+            expected_zone: None,
             persistent: false,
         };
         assert!(nested.spec("example.test").is_none());

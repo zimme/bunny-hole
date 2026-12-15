@@ -141,7 +141,7 @@ Use an absolute regular file up to 8 MiB without group or world write access.
 A missing or invalid file never falls back to another discovery source.
 
 With no snapshot option a native installation calls Docker Compose or kubectl
-every three seconds. The runner currently forwards only loopback destinations
+every three seconds. The runner currently forwards only 127.0.0.1 destinations
 and requires explicit TCP and UDP ports. Private Service backends, automatic
 binding replacement and writing Kubernetes status remain unavailable. Discovery
 and reconciliation tests use synthetic documents. Live cluster behavior remains

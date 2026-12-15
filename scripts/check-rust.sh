@@ -979,10 +979,14 @@ sed 's/let mut prune_safe = snapshot.authoritative();/let mut prune_safe = true;
 require_failed_test partial_and_unavailable_discovery_never_delete_and_complete_empty_does --test controllers
 cp src/controllers/mod.rs "$work/src/controllers/mod.rs"
 
+sed 's/|expected| expected != zone/|_| false/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::controller_zone_must_match_the_actual_host --lib
+cp src/client/commands.rs "$work/src/client/commands.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 178 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 178), ran $rejected" >&2
+[ "$rejected" -ge 179 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 179), ran $rejected" >&2
   exit 1
 }
 

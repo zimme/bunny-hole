@@ -60,7 +60,7 @@ impl RouteDeclaration {
             if loopback || !private_granted || !private_ip(self.destination.ip()) {
                 return Err(Error::PrivateNetworkDenied);
             }
-        } else if !loopback {
+        } else if self.destination.ip() != std::net::Ipv4Addr::LOCALHOST {
             return Err(Error::PrivateNetworkConsentRequired);
         }
         Ok(())

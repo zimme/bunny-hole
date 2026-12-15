@@ -37,6 +37,7 @@ impl DaemonExecutor {
                 Ok(PersistentRoute::Http {
                     local,
                     name: label.into(),
+                    zone: self.zone.clone(),
                 })
             }
             controllers::Binding::Udp {

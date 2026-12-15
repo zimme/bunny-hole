@@ -343,6 +343,16 @@ fn private_route_requires_both_consent_and_external_grant() {
         private_network: true,
         persistent: true,
     };
+    // The local daemon currently addresses only IPv4 localhost. A
+    // declaration must never be silently redirected from another address.
+    for address in ["127.0.0.2:22", "[::1]:22"] {
+        let alternate = RouteDeclaration {
+            destination: address.parse().unwrap(),
+            private_network: false,
+            ..route.clone()
+        };
+        assert!(alternate.validate(false).is_err());
+    }
     assert!(route.validate(false).is_err());
     assert!(route.validate(true).is_ok());
     assert!(
