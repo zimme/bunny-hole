@@ -17,93 +17,88 @@ const TCP_ROUTE: &str = "TCPRoute";
 const UDP_ROUTE: &str = "UDPRoute";
 
 /// Each kind is listed independently so a failed list is distinguishable from a
-/// successful empty list. Namespace scope is explicit (`-A` plus local filtering).
+/// successful empty list. Read only the named namespaces.
 pub fn discover(
     scope: &str,
     gateway_class: &str,
     allowed_namespaces: &BTreeSet<String>,
 ) -> Snapshot<ControllerCommand> {
-    let queries: [(&str, &[&str]); 7] = [
-        (
-            "gateways",
-            &[
-                "get",
-                "gateways.gateway.networking.k8s.io",
-                "-A",
-                "-o",
-                "json",
-            ],
-        ),
-        (
-            "httproutes",
-            &[
-                "get",
-                "httproutes.gateway.networking.k8s.io",
-                "-A",
-                "-o",
-                "json",
-            ],
-        ),
-        (
-            "tcproutes",
-            &[
-                "get",
-                "tcproutes.gateway.networking.k8s.io",
-                "-A",
-                "-o",
-                "json",
-            ],
-        ),
-        (
-            "udproutes",
-            &[
-                "get",
-                "udproutes.gateway.networking.k8s.io",
-                "-A",
-                "-o",
-                "json",
-            ],
-        ),
-        ("services", &["get", "services", "-A", "-o", "json"]),
-        ("namespaces", &["get", "namespaces", "-o", "json"]),
-        (
-            "referencegrants",
-            &[
-                "get",
-                "referencegrants.gateway.networking.k8s.io",
-                "-A",
-                "-o",
-                "json",
-            ],
-        ),
-    ];
+    discover_with(scope, gateway_class, allowed_namespaces, |args| {
+        run_json_command("kubectl", args)
+    })
+}
+
+fn discover_with(
+    scope: &str,
+    gateway_class: &str,
+    allowed_namespaces: &BTreeSet<String>,
+    mut read: impl FnMut(&[&str]) -> Result<Value, String>,
+) -> Snapshot<ControllerCommand> {
+    if allowed_namespaces.is_empty()
+        || allowed_namespaces.len() > 16
+        || allowed_namespaces.iter().any(|name| {
+            name.is_empty()
+                || name.len() > 63
+                || name.starts_with('-')
+                || name.ends_with('-')
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+    {
+        return Snapshot::Unavailable("invalid namespace scope".into());
+    }
     let mut docs = BTreeMap::new();
-    let mut errors = Vec::new();
-    for (name, args) in queries {
-        match run_json_command("kubectl", args) {
-            Ok(value) => {
-                docs.insert(name, value);
+    let mut budget = 8 * 1024 * 1024usize;
+    for kind in [
+        "gateways",
+        "httproutes",
+        "tcproutes",
+        "udproutes",
+        "services",
+        "referencegrants",
+        "namespaces",
+    ] {
+        let mut items = Vec::new();
+        for ns in allowed_namespaces {
+            let resource = if kind == "services" {
+                kind.to_owned()
+            } else {
+                format!("{kind}.gateway.networking.k8s.io")
+            };
+            let response = if kind == "namespaces" {
+                read(&["get", "namespace", ns, "-o", "json"])
+            } else {
+                read(&["get", &resource, "--namespace", ns, "-o", "json"])
+            };
+            let Ok(value) = response else {
+                return Snapshot::Unavailable("Kubernetes discovery failed".into());
+            };
+            let Some(left) = budget.checked_sub(value.to_string().len()) else {
+                return Snapshot::Unavailable("Kubernetes snapshot too large".into());
+            };
+            budget = left;
+            if kind == "namespaces" {
+                if value.pointer("/metadata/name").and_then(Value::as_str) != Some(ns) {
+                    return Snapshot::Unavailable("namespace mismatch".into());
+                }
+                items.push(value);
+            } else {
+                let Some(list) = value.get("items").and_then(Value::as_array) else {
+                    return Snapshot::Unavailable("invalid Kubernetes list".into());
+                };
+                if list
+                    .iter()
+                    .any(|v| v.pointer("/metadata/namespace").and_then(Value::as_str) != Some(ns))
+                {
+                    return Snapshot::Unavailable("namespace mismatch".into());
+                }
+                items.extend(list.iter().cloned());
             }
-            Err(_) => errors.push(format!("{name} list unavailable")),
         }
+        docs.insert(kind, json!({"items":items}));
     }
-    let result = parse_documents(
-        scope,
-        gateway_class,
-        allowed_namespaces,
-        &docs,
-        errors.clone(),
-    );
-    if errors.is_empty() {
-        result
-    } else {
-        match result {
-            Snapshot::Complete(items) | Snapshot::Partial { items, .. } => {
-                Snapshot::Partial { items, errors }
-            }
-            Snapshot::Unavailable(message) => Snapshot::Unavailable(message),
-        }
-    }
+    parse_documents(scope, gateway_class, allowed_namespaces, &docs, Vec::new())
 }
 
 pub fn parse_documents(
@@ -279,6 +274,9 @@ fn route_command(
         .get("sectionName")
         .and_then(Value::as_str)
         .ok_or(Error::InvalidRoute)?;
+    if !allowed_namespaces.contains(gw_ns) {
+        return Err(Error::InvalidRoute);
+    }
     let Some(gateway) = gateways.get(&(gw_ns.to_owned(), gw_name.to_owned())) else {
         return Ok(None);
     };
@@ -314,7 +312,12 @@ fn route_command(
         .get("port")
         .and_then(Value::as_u64)
         .ok_or(Error::InvalidRoute)?;
-    if listener_port == 0 || listener_port > u16::MAX as u64 {
+    if listener_port == 0
+        || listener_port > u16::MAX as u64
+        || parent
+            .get("port")
+            .is_some_and(|p| p.as_u64() != Some(listener_port))
+    {
         return Err(Error::InvalidRoute);
     }
     let expected_listener = match kind {
@@ -359,6 +362,13 @@ fn route_command(
     }
     let backend = &backends[0];
     if backend
+        .get("filters")
+        .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty))
+        || backend.get("weight").is_some_and(|v| v.as_u64() != Some(1))
+    {
+        return Err(Error::InvalidRoute);
+    }
+    if backend
         .get("kind")
         .and_then(Value::as_str)
         .is_some_and(|v| v != "Service")
@@ -384,6 +394,9 @@ fn route_command(
     if svc_port == 0 || svc_port > u16::MAX as u64 {
         return Err(Error::InvalidRoute);
     }
+    if !allowed_namespaces.contains(svc_ns) {
+        return Err(Error::InvalidRoute);
+    }
     if svc_ns != route_ns
         && !reference_allowed(grants, svc_ns, route_ns, kind, "Service", Some(svc_name))
     {
@@ -396,8 +409,12 @@ fn route_command(
         .pointer("/spec/ports")
         .and_then(Value::as_array)
         .is_none_or(|ps| {
-            !ps.iter()
-                .any(|p| p.get("port").and_then(Value::as_u64) == Some(svc_port))
+            !ps.iter().any(|p| {
+                let protocol = if kind == UDP_ROUTE { "UDP" } else { "TCP" };
+                p.get("port").and_then(Value::as_u64) == Some(svc_port)
+                    && p.get("protocol")
+                        .map_or(protocol == "TCP", |v| v.as_str() == Some(protocol))
+            })
         })
     {
         return Err(Error::InvalidRoute);
@@ -425,6 +442,12 @@ fn route_command(
             return Err(Error::InvalidRoute);
         }
         let host = hosts[0].as_str().ok_or(Error::InvalidRoute)?;
+        if listener
+            .get("hostname")
+            .is_some_and(|h| h.as_str() != Some(host))
+        {
+            return Err(Error::InvalidRoute);
+        }
         Binding::Http {
             hostname: host.to_owned(),
         }
@@ -482,9 +505,11 @@ fn allowed_route(
         .pointer("/allowedRoutes/kinds")
         .and_then(Value::as_array)
         .is_some_and(|kinds| {
-            kinds
-                .iter()
-                .any(|k| k.get("kind").and_then(Value::as_str) == Some(kind))
+            kinds.iter().any(|k| {
+                k.get("kind").and_then(Value::as_str) == Some(kind)
+                    && k.get("group")
+                        .is_none_or(|v| v.as_str() == Some("gateway.networking.k8s.io"))
+            })
         });
     if !allowed {
         return false;
@@ -497,6 +522,13 @@ fn allowed_route(
         "All" => true,
         "Same" => route_ns == gw_ns,
         "Selector" => {
+            if listener
+                .pointer("/allowedRoutes/namespaces/selector")
+                .and_then(Value::as_object)
+                .is_none_or(|s| s.len() != 1)
+            {
+                return false;
+            }
             let selector = listener
                 .pointer("/allowedRoutes/namespaces/selector/matchLabels")
                 .and_then(Value::as_object);
@@ -527,7 +559,8 @@ fn reference_allowed(
                 .and_then(Value::as_array)
                 .is_some_and(|from| {
                     from.iter().any(|f| {
-                        f.get("namespace").and_then(Value::as_str) == Some(source_ns)
+                        f.get("group").and_then(Value::as_str) == Some("gateway.networking.k8s.io")
+                            && f.get("namespace").and_then(Value::as_str) == Some(source_ns)
                             && f.get("kind").and_then(Value::as_str) == Some(source_kind)
                     })
                 })
@@ -536,7 +569,13 @@ fn reference_allowed(
                 .and_then(Value::as_array)
                 .is_some_and(|to| {
                     to.iter().any(|t| {
-                        t.get("kind").and_then(Value::as_str) == Some(target_kind)
+                        t.get("group").and_then(Value::as_str)
+                            == Some(if target_kind == "Service" {
+                                ""
+                            } else {
+                                "gateway.networking.k8s.io"
+                            })
+                            && t.get("kind").and_then(Value::as_str) == Some(target_kind)
                             && (t.get("name").is_none()
                                 || t.get("name").and_then(Value::as_str) == target_name)
                     })
@@ -573,4 +612,33 @@ pub fn explicit_listener_names(listener: &Value) -> BTreeSet<String> {
         .flatten()
         .filter_map(|v| v.get("name").and_then(Value::as_str).map(str::to_owned))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn discovery_reads_only_configured_namespaces_and_rejects_foreign_results() {
+        let allowed = BTreeSet::from(["app".to_owned()]);
+        let mut count = 0;
+        let empty = discover_with("test", "bunny", &allowed, |args| {
+            count += 1;
+            if args[1] == "namespace" {
+                assert_eq!(args[2], "app");
+                return Ok(json!({"metadata":{"name":"app"}}));
+            }
+            assert_eq!(&args[2..4], ["--namespace", "app"]);
+            Ok(json!({"items":[]}))
+        });
+        assert_eq!(count, 7);
+        assert!(empty.authoritative());
+        let foreign = discover_with("test", "bunny", &allowed, |_| {
+            Ok(json!({"items":[{"metadata":{"namespace":"other"}}]}))
+        });
+        assert!(!foreign.authoritative());
+        let invalid = discover_with("test", "bunny", &BTreeSet::from(["-A".into()]), |_| {
+            panic!("invalid namespace reached kubectl")
+        });
+        assert!(!invalid.authoritative());
+    }
 }

@@ -63,6 +63,12 @@ granted public port, with one Service backend. The Service's ClusterIP is a priv
 destination; the route annotation records operator consent, and an independent exact
 host grant is still required. Cross-namespace Gateway and Service references require
 matching `ReferenceGrant` entries as well as an allowed listener namespace.
+The runner accepts up to 16 explicit namespaces, reads each Namespace by name,
+and requires list access only inside those namespaces. The combined JSON budget
+is 8 MiB. A failed list or foreign result invalidates the discovery cycle. Use
+only matchLabels selectors and exact listener hostnames. Unsupported selector
+expressions, backend filters, non-unit weights, and incompatible Service
+protocols prevent publication.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1

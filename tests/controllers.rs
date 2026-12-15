@@ -393,3 +393,59 @@ fn journal_failure_blocks_retries_and_duplicate_identities_stay_denied() {
     );
     assert!(executor.applied.is_empty());
 }
+
+#[test]
+fn gateway_constraints_cannot_be_ignored_when_translating_routes() {
+    for (resource, pointer, value) in [
+        (
+            "gateways",
+            "/items/0/spec/listeners/0",
+            json!({"hostname":"wrong.example.test"}),
+        ),
+        (
+            "gateways",
+            "/items/0/spec/listeners/0/allowedRoutes/kinds/0",
+            json!({"group":"foreign.test"}),
+        ),
+        (
+            "gateways",
+            "/items/0/spec/listeners/0/allowedRoutes",
+            json!({"namespaces":{"from":"Selector","selector":{"matchLabels":{},"matchExpressions":[{"key":"team","operator":"Exists"}]}}}),
+        ),
+        (
+            "httproutes",
+            "/items/0/spec/parentRefs/0",
+            json!({"port":8443}),
+        ),
+        (
+            "httproutes",
+            "/items/0/spec/rules/0/backendRefs/0",
+            json!({"filters":[{"type":"ExtensionRef"}]}),
+        ),
+        (
+            "httproutes",
+            "/items/0/spec/rules/0/backendRefs/0",
+            json!({"weight":0}),
+        ),
+        (
+            "services",
+            "/items/0/spec/ports/0",
+            json!({"protocol":"UDP"}),
+        ),
+    ] {
+        let mut docs = k8s_docs();
+        docs.get_mut(resource)
+            .unwrap()
+            .pointer_mut(pointer)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .extend(value.as_object().unwrap().clone());
+        let snapshot =
+            kubernetes::parse_documents("cluster-a", "bunny", &namespaces(), &docs, vec![]);
+        assert!(
+            !snapshot.authoritative() && snapshot.items().is_empty(),
+            "{resource} {pointer}"
+        );
+    }
+}
