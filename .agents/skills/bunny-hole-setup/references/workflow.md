@@ -16,7 +16,6 @@ image_digest: sha256:...
 region: <Bunny region>
 application: <name>
 management_hostname: manage.example
-connector_hostname: connect.example
 route_hostnames: [service.example]
 origin: http://127.0.0.1:8123
 dns_owner: consumer | another operator
@@ -30,7 +29,7 @@ unqualified tag as a substitute. Do not request the private half of any key.
 
 Classify the task as scaffold, provision, resume, or audit. A consumer fork may change
 names, sizing, region, and public route data, but must not change the tunnel protocol,
-authentication, FRP profile, or one-instance invariant as part of setup.
+authentication, transport behavior, or one-instance invariant as part of setup.
 
 ## 2. Inspect the template without credentials
 
@@ -60,9 +59,10 @@ Keep container, environment, endpoint, and volume blocks in the provider's requi
 stable order. Pin the provider and action/tool versions and use the committed lockfile.
 Reference an immutable image digest.
 
-Magic Containers creates CDN Pull Zones as a side effect of endpoint creation. The
-template therefore target-applies only the application, imports both generated zones,
-records their IDs and actual generated names in `bootstrap_handoff`, and stops. Commit
+Magic Containers creates a CDN Pull Zone as a side effect for each endpoint. The
+template therefore target-applies only the application, imports the generated management
+and public zones, records their IDs and actual generated names in `bootstrap_handoff`, and
+stops. Commit
 those exact values before the full plan: Pull Zone `name` is replacement-only in the
 pinned provider, so an arbitrary desired name is not a normal convergence change. Treat
 IDs and generated names as public inventory, but do not rename endpoint blocks casually:
@@ -97,11 +97,11 @@ hostnames, and health status. Keep state and logs private.
 
 When the provider cannot configure a setting, pause and give the human a click-by-click
 checklist from the current Bunny dashboard. The checklist must include: one region and
-one instance; digest-pinned image; ports 8080 and 7000; persistent
-`/var/lib/bunny-hole`; the documented public environment values; `/readyz`
-readiness/startup and `/healthz` liveness; non-root/read-only settings where supported;
-a management/public endpoint on 8080 with caching disabled; and a separate connector
-endpoint on 7000 with WSS enabled, caching disabled, and no direct port exposure.
+one instance; a digest-pinned image; ports 8080 and 8081; persistent
+`/data` with private state under `/data/state`; documented public environment values; `/healthz`; signed discovery;
+and non-root/read-only settings where supported;
+a management endpoint on 8080 with caching disabled and WSS enabled; and a separate
+public-application endpoint on 8081 with caching disabled and no WebSocket upgrades.
 
 Certificate/DNS validation, registry credentials, and any genuinely unsupported endpoint
 policy remain human-only steps. Return IDs and public verification facts, not
@@ -143,9 +143,9 @@ public viewers.
 
 ## 6. Verify and hand off
 
-Verify both probes, exact management hostname, connector WSS health, one healthy host
-instance, persistent volume, image digest, and endpoint separation. Test an external
-request to the exact route from another network. Confirm that an unknown hostname is not
+Verify `/healthz`, signed discovery, the exact management hostname, connector WSS through
+management, one healthy host instance, persistent volume, image digest, and endpoint
+separation. Test an external request to the exact route from another network. Confirm that an unknown hostname is not
 routed, an inactive connector gives the documented public failure, cache headers are not
 causing dynamic content to persist, and a reconnect replaces the prior active connector.
 Do not claim public WebSocket, TCP/UDP, multi-region, multi-replica, or end-to-end
@@ -163,7 +163,7 @@ at `pending-manual-items` rather than claiming completion.
 During a maintenance window, record the current digest and state compatibility before
 replacement. Approve an update or rollback separately. Deploy the previous tested
 digest, expect the single instance replacement to drop active requests and the
-connector, then verify readiness, host check, reconnect, and exact routing. Never roll
+connector, then verify `/healthz`, signed discovery, reconnect, and exact routing. Never roll
 back to a mutable tag or untested image.
 
 For rotation, enroll and verify the new device first, cut over, then explicitly revoke

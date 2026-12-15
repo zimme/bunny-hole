@@ -6,13 +6,13 @@ This directory provisions the documented Bunny Hole Magic Containers shape:
 - one non-root Bunny Hole host container from a public GHCR image pinned by both a
   released `MAJOR.MINOR.0` tag and a lower-case `sha256:` digest (a released lowercase
   `MAJOR.MINOR.0-rc.N` evaluation candidate requires `allow_release_candidate=true`);
-- one encrypted persistent volume at `/var/lib/bunny-hole`;
-- a public/management CDN endpoint on container TCP port `8080` and a separate connector
-  CDN endpoint on TCP port `7000`;
-- `/healthz` liveness and `/readyz` startup/readiness probes; and
+- one encrypted persistent volume mounted at `/data`, with host state at `/data/state`;
+- a management CDN endpoint on container TCP port `8080` for the dashboard, API, and
+  connector WSS; and a separate application CDN endpoint on TCP port `8081`;
+- `/healthz` liveness, readiness, and startup probes;
 - adopted Pull Zones with standard routing, disabled caching/error caching/request
-  coalescing/retries, application cookies preserved, and WebSockets enabled only on the
-  connector Pull Zone with an explicit bounded connection limit.
+  coalescing/retries, application cookies preserved, and WebSocket upgrades enabled only
+  on the management Pull Zone with an explicit bounded connection limit.
 
 The Bunny provider does not create the two Pull Zones as ordinary Terraform resources:
 Magic Containers creates them as a side effect of the CDN endpoints. The declarations
@@ -45,8 +45,9 @@ cp deployment.auto.tfvars.json.example deployment.auto.tfvars.json
 ```
 
 Edit `deployment.auto.tfvars.json` with public configuration only and commit it after
-replacing the documented markers. `owner_public_key` is the public Ed25519 key printed
-by the private owner-generation command. Never put the owner private key, passkey
+replacing the documented markers. `owner_public_key` is the public Ed25519 key printed by
+`bunny-hole owner-init` in the private owner terminal, using a private absolute
+`BUNNY_HOLE_STATE_DIR`. Only the printed public key belongs in this configuration. Never put the owner private key, passkey
 response, connector state, registry token, or Bunny API key in a tfvars file. The HCL
 `tfvars.example` remains available for an optional local override:
 
@@ -84,39 +85,38 @@ terraform validate
 terraform apply -target=bunnynet_compute_container_app.host
 
 # These IDs are safe resource identifiers.
-terraform output bootstrap_public_pullzone_id
-terraform output bootstrap_connector_pullzone_id
+terraform output bootstrap_management_pullzone_id
+terraform output bootstrap_application_pullzone_id
 ```
 
 Import the two side-effect Pull Zones by ID, then read the secret-free bootstrap
 handoff. It contains the actual generated names as well as IDs and CDN domains:
 
 ```sh
-terraform import bunnynet_pullzone.public "PUBLIC_PULLZONE_ID"
-terraform import bunnynet_pullzone.connector "CONNECTOR_PULLZONE_ID"
+terraform import bunnynet_pullzone.management "MANAGEMENT_PULLZONE_ID"
+terraform import bunnynet_pullzone.application "APPLICATION_PULLZONE_ID"
 terraform output -json bootstrap_handoff
 ```
 
-Copy `pullZoneIds.management`, `pullZoneNames.management`, `pullZoneIds.connector`, and
-`pullZoneNames.connector` from that output into the four `*_pullzone_{id,name}`
+Copy `pullZoneIds.management`, `pullZoneNames.management`, `pullZoneIds.application`, and
+`pullZoneNames.application` from that output into the four `*_pullzone_{id,name}`
 variables, then commit the public configuration. Do not choose friendly replacement
 names. A normal plan fails closed until all four values are present and the provider's
-current names at those IDs exactly match. It also requires each ID to match the
-corresponding endpoint-generated ID on this Magic Containers application and requires
-the public and connector IDs/names to be distinct. This makes a stale, swapped, foreign,
+current names at those IDs exactly match. It also requires each ID to match its endpoint-generated ID on this Magic Containers
+application and requires the management and application IDs/names to be distinct. This makes a stale, swapped, foreign,
 or mistyped handoff stop before it can produce an applicable policy plan or
 replacement-only Pull Zone rename.
 
 If either import is interrupted, leave all four sentinels in place and retry the
 bootstrap workflow; it validates an already-imported address against the endpoint output
-and imports only an absent address. For a private-terminal bootstrap, do the equivalent
-per address rather than importing blindly:
+and imports only an absent address. For a private-terminal bootstrap, do the equivalent per address rather than importing
+blindly:
 
 ```sh
-terraform state show bunnynet_pullzone.public >/dev/null 2>&1 || \
-  terraform import bunnynet_pullzone.public "PUBLIC_PULLZONE_ID"
-terraform state show bunnynet_pullzone.connector >/dev/null 2>&1 || \
-  terraform import bunnynet_pullzone.connector "CONNECTOR_PULLZONE_ID"
+terraform state show bunnynet_pullzone.management >/dev/null 2>&1 || \
+  terraform import bunnynet_pullzone.management "MANAGEMENT_PULLZONE_ID"
+terraform state show bunnynet_pullzone.application >/dev/null 2>&1 || \
+  terraform import bunnynet_pullzone.application "APPLICATION_PULLZONE_ID"
 terraform output -json bootstrap_handoff
 ```
 
@@ -126,8 +126,8 @@ an import of a different account resource.
 
 The import must be done before a normal full apply. A name mismatch, name collision, or
 unexpected replacement is a stop condition. Review the plan carefully: the two Pull
-Zones should resolve to the compute-container origin endpoint IDs, `public` must have
-`websockets_enabled = false`, `connector` must have it enabled, and both must show
+Zones should resolve to their matching compute-container endpoints, `management` must
+have `websockets_enabled = true`, `application` must have it disabled, and both must show
 caching, error caching, request coalescing, and origin retries disabled. If Bunny
 reports drift caused by a dashboard-only setting that the pinned provider cannot model,
 stop and resolve it manually; do not add undocumented Terraform arguments.
@@ -151,27 +151,26 @@ variable null when DNS is managed elsewhere and create CNAME/alias records to ea
 Zone's `*_cdn_domain` output using that DNS provider's documented workflow.
 
 Wait until public DNS resolution for every exact hostname reaches the intended CDN
-domain and review the result. Then set `enable_hostname_tls = true` in a separate
-reviewed commit and run a new protected plan/apply. Only that TLS stage attaches the
-management and application hostnames to the public Pull Zone and the connector hostname
-to the connector Pull Zone, requests Bunny-managed TLS, and forces HTTPS. Complete any
-Bunny certificate validation, then test `/readyz` and `/.well-known/bunny-hole` on the
-exact management hostname. Do not combine DNS publication and first hostname/TLS
-creation in one apply: DNS visibility and certificate validation are asynchronous.
+domain and review the result. Then set `enable_hostname_tls = true` in a separate reviewed
+commit and run a new protected plan/apply. Only that TLS stage attaches the management
+hostname to the management Pull Zone and application hostnames to the application Pull Zone,
+requests Bunny-managed TLS, and forces HTTPS. Complete any Bunny certificate validation,
+then test `/healthz` and `/.well-known/bunny-hole` on the exact management hostname. Do not
+combine DNS publication and first hostname/TLS creation in one apply: DNS visibility and
+certificate validation are asynchronous.
 
-Do not use a wildcard hostname. Bunny Hole's host routing is exact, and the connector
-hostname must never be attached to the public Pull Zone. Public HTTP/WebSocket cache and
-forwarding behavior still needs an external verification after any Bunny dashboard
-change: `Authorization`, cookies, and `Set-Cookie` are application data, while the
-connector endpoint must accept WSS and the public endpoint must not accept WebSockets.
+Do not use a wildcard hostname. Bunny Hole's host routing is exact. The management
+hostname is `bunny-hole.example.com`; no separate connector hostname exists. Public HTTP
+cache and forwarding behavior still needs external verification after any dashboard
+change: `Authorization`, cookies, and `Set-Cookie` are application data. Management
+accepts connector WSS; the public application endpoint does not accept viewer WebSockets.
 
 ## Updating, rollback, and destroy safety
 
 For an update, change only `image_tag` and its matching tested `image_digest` from an
-immutable ComVer release, inspect the plan, and schedule a maintenance window. The
-single host instance and live FRP connection are stateful; a replacement can drop active
-requests and connectors. Verify `/readyz`, `check`, reconnect, exact hostname routing,
-and the pinned descriptor identity after the update. Roll back by restoring a previous
+immutable ComVer release, inspect the plan, and schedule a maintenance window. The single host instance and live WSS connection are stateful; a replacement can drop
+active requests and connectors. Verify `/healthz`, connector reconnect, exact hostname
+routing, and the pinned descriptor identity after the update. Roll back by restoring a previous
 compatible tag/digest pair.
 
 The application, Pull Zone, hostname, and managed DNS-record resources have

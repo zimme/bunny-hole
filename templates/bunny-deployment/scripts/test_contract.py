@@ -57,7 +57,7 @@ class ContractTests(unittest.TestCase):
         self.assertViolation("volume:")
 
     def test_missing_volume_mount_fails(self):
-        self.mutate("terraform/main.tf", "/var/lib/bunny-hole", "/tmp/state")
+        self.mutate("terraform/main.tf", 'path = "/data"', 'path = "/tmp/state"')
         self.assertViolation("volume:")
 
     def test_dns_record_deletion_guard_removed_fails(self):
@@ -67,8 +67,32 @@ class ContractTests(unittest.TestCase):
         (self.root / "terraform/main.tf").write_text(text[:head] + tail)
         self.assertViolation("bunnynet_dns_record.pullzone lacks prevent_destroy")
 
+    def test_management_port_and_application_port_are_enforced(self):
+        self.mutate("terraform/main.tf", 'container = 8080', 'container = 7000')
+        self.assertViolation("endpoints:")
+
+    def test_rust_runtime_environment_is_complete_and_exact(self):
+        self.mutate("terraform/main.tf", 'value = "127.0.0.1:7443"', 'value = "0.0.0.0:7443"')
+        self.assertViolation("host-env:")
+
+    def test_management_hostname_must_include_host_prefix(self):
+        self.mutate("terraform/variables.tf", 'startswith(var.management_hostname, "bunny-hole.")', 'true')
+        self.assertViolation("hostname:")
+
+    def test_owner_key_requires_lowercase_hex(self):
+        self.mutate("terraform/variables.tf", 'regex("^[0-9a-f]{64}$", var.owner_public_key)', 'regex(".*", var.owner_public_key)')
+        self.assertViolation("owner key:")
+
+    def test_management_and_application_websocket_policies_are_separate(self):
+        self.mutate("terraform/main.tf", 'websockets_enabled         = true', 'websockets_enabled         = false')
+        self.assertViolation("Pull Zone: management")
+
+    def test_only_implemented_health_probe_is_used(self):
+        self.mutate("terraform/main.tf", 'path            = "/healthz"', 'path            = "/readyz"')
+        self.assertViolation("probes:")
+
     def test_credential_in_host_env_fails(self):
-        self.mutate("terraform/main.tf", 'name  = "BUNNY_HOLE_LOG_FORMAT"', 'name  = "BUNNYNET_API_KEY"')
+        self.mutate("terraform/main.tf", 'name  = "BUNNY_HOLE_OWNER_PUBLIC_KEY"', 'name  = "BUNNYNET_API_KEY"')
         self.assertViolation("host-env")
 
     def test_credential_variable_fails(self):

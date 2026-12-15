@@ -254,7 +254,7 @@ wired to public listeners yet.
 ### A07 proposal and admission controls
 
 The [OpenAPI proposal](../rfcs/control.openapi.yaml) covers browser owner actions and
-device enrollment. The [contract tests](../../tests/rust_control_contract_test.ts)
+device enrollment. The [contract tests](../../tests/dashboard/control-contract.test.js)
 resolve references, check browser authentication requirements, verify a synthetic signed
 request and derive the phrase independently. The
 [offline setup protocol](../rfcs/0002-owner-bootstrap.md) is documented separately. The
@@ -272,7 +272,7 @@ A fresh passkey assertion binds the device, the current enrollment revision and 
 grant term. The host excludes TCP 80, 443 and both bound HTTP listener ports, plus UDP
 443 and both bound and advertised QUIC ports. The [owner tests](../../tests/owner.rs)
 check scope substitution, CSRF, replay, stale revisions and the same grant digest as the
-[dashboard](../../tests/dashboard_test.ts). Management jobs run one at a time on the
+[dashboard](../../tests/dashboard/digest.test.js). Management jobs run one at a time on the
 blocking pool and return busy on session store contention.
 [Cancellation tests](../../src/api/server.rs) check that a dropped request cannot
 release worker capacity early. No connector upgrade handler is available yet. Health

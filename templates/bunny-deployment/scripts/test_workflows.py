@@ -37,24 +37,24 @@ case "$1" in
     if [[ "$2" == list ]]; then
       printf '%s\\n' bunnynet_compute_container_app.host
       if [[ "${ADOPTION_STATE:-complete}" != empty ]]; then
-        printf '%s\\n' bunnynet_pullzone.public
+        printf '%s\\n' bunnynet_pullzone.management
       fi
       if [[ "${ADOPTION_STATE:-complete}" == complete ]]; then
-        printf '%s\\n' bunnynet_pullzone.connector
+        printf '%s\\n' bunnynet_pullzone.application
       fi
     elif [[ "${@: -1}" == "${MISSING_RESOURCE:-}" ]]; then
       exit 1
-    elif [[ "${@: -1}" == bunnynet_pullzone.public ]]; then
+    elif [[ "${@: -1}" == bunnynet_pullzone.management ]]; then
       echo 'id = "101"'
-    elif [[ "${@: -1}" == bunnynet_pullzone.connector ]]; then
-      printf 'id = "%s"\\n' "${FAKE_CONNECTOR_STATE_ID:-102}"
+    elif [[ "${@: -1}" == bunnynet_pullzone.application ]]; then
+      printf 'id = "%s"\\n' "${FAKE_APPLICATION_STATE_ID:-102}"
     fi ;;
   plan) exit 0 ;;
   show) printf '%s\\n' '{"format_version":"1.2","timestamp":"ignored"}' ;;
   output)
     case "${@: -1}" in
-      bootstrap_public_pullzone_id) echo 101 ;;
-      bootstrap_connector_pullzone_id) echo 102 ;;
+      bootstrap_management_pullzone_id) echo 101 ;;
+      bootstrap_application_pullzone_id) echo 102 ;;
       bootstrap_handoff) echo '{}' ;;
     esac ;;
   apply|import) exit 0 ;;
@@ -129,10 +129,19 @@ echo '{"Id":47,"Domain":"hole.example"}'""")
         self.assertEqual((self.root / "terraform/backend.tf").read_text(), 'configured backend\n')
 
     def test_bootstrap_markers_only_allowed_for_bootstrap(self):
+        example = json.loads((ROOT / "terraform/deployment.auto.tfvars.json.example").read_text())
+        for role in ("management", "application"):
+            for field in ("id", "name"):
+                key = f"{role}_pullzone_{field}"
+                marker = example[key]
+                self.assertEqual(marker, f"REPLACE_WITH_BOOTSTRAP_{key.upper()}")
+                self.config.write_text(json.dumps({key: marker}))
+                self.env["OPERATION"] = "apply"
+                self.run_script("verify-inputs", success=False)
+                self.env["OPERATION"] = "bootstrap"
+                self.run_script("verify-inputs")
         self.config.write_text('{"id":"REPLACE_WITH_BOOTSTRAP_PUBLIC_PULLZONE_ID"}')
         self.run_script("verify-inputs", success=False)
-        self.env["OPERATION"] = "bootstrap"
-        self.run_script("verify-inputs")
 
     def test_missing_host_blocks_full_apply(self):
         self.env["MISSING_RESOURCE"] = "bunnynet_compute_container_app.host"
@@ -140,7 +149,7 @@ echo '{"Id":47,"Domain":"hole.example"}'""")
         self.assertNotIn(" apply ", self.calls())
 
     def test_missing_zone_blocks_full_apply(self):
-        self.env["MISSING_RESOURCE"] = "bunnynet_pullzone.connector"
+        self.env["MISSING_RESOURCE"] = "bunnynet_pullzone.application"
         self.run_script("deployment", "apply", success=False)
         self.assertNotIn(" plan ", self.calls())
 
@@ -176,7 +185,7 @@ echo '{"Id":47,"Domain":"hole.example"}'""")
         self.assertIn("Reviewed commit: " + COMMIT, (self.root / "summary").read_text())
 
     def test_bootstrap_refuses_wrong_adopted_zone(self):
-        self.env.update(OPERATION="bootstrap", FAKE_CONNECTOR_STATE_ID="999")
+        self.env.update(OPERATION="bootstrap", FAKE_APPLICATION_STATE_ID="999")
         self.run_script("deployment", "apply", success=False)
         self.assertNotIn(" import ", self.calls())
         self.assertFalse((self.root / "summary").exists())
@@ -188,8 +197,8 @@ echo '{"Id":47,"Domain":"hole.example"}'""")
         calls = self.calls()
         self.assertIn("-target=bunnynet_compute_container_app.host", calls)
         self.assertNotIn("-refresh-only", calls)
-        self.assertIn("import bunnynet_pullzone.public 101", calls)
-        self.assertIn("import bunnynet_pullzone.connector 102", calls)
+        self.assertIn("import bunnynet_pullzone.management 101", calls)
+        self.assertIn("import bunnynet_pullzone.application 102", calls)
         self.assertEqual(calls.count(" apply "), 1)
         self.assertLess(calls.index(" apply "), calls.index(" import "))
         self.assertIn("Safe bootstrap handoff", (self.root / "summary").read_text())
@@ -199,8 +208,8 @@ echo '{"Id":47,"Domain":"hole.example"}'""")
         self.env.update(OPERATION="bootstrap", ADOPTION_STATE="partial")
         self.run_script("deployment", "apply")
         self.assertIn("-refresh-only -target=bunnynet_compute_container_app.host", self.calls())
-        self.assertNotIn("import bunnynet_pullzone.public", self.calls())
-        self.assertIn("import bunnynet_pullzone.connector 102", self.calls())
+        self.assertNotIn("import bunnynet_pullzone.management", self.calls())
+        self.assertIn("import bunnynet_pullzone.application 102", self.calls())
 
     def test_setup_missing_source_leaves_no_destination_and_can_retry(self):
         backend = self.root / "terraform/backend.tf"

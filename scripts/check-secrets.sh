@@ -1,12 +1,9 @@
 #!/bin/sh
-# O02 secret scan with the same patterns as scripts/secret_scan.ts, without a
-# Deno dependency so the Rust CI job can run it. Prints file names only, never
-# matched text. Usage: sh scripts/check-secrets.sh [DIR]  (default: .)
+# Print only filenames, never matched text.
 set -eu
 root="${1:-.}"
 
 scan() {
-  # Patterns are POSIX ERE; keep in step with scripts/secret_scan.ts.
   grep -rIlE \
     -e '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----' \
     -e 'BUNNYNET_API_KEY[[:space:]]*[:=][[:space:]]*["'\'']?[A-Za-z0-9_-]{16,}' \

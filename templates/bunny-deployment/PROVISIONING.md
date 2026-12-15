@@ -14,12 +14,13 @@ Nothing here authorizes a live operation.
 - One region (`region`, a single uppercase code) and one fixed host instance
   (`replica_count` must equal 1; autoscaling min and max both use it).
 - One required persistent volume `state`, sized by `volume_size_gb` (1-100) and mounted
-  at `/var/lib/bunny-hole`.
-- Two separate endpoints: management/public on container port 8080 and connector on
-  7000, each with its own Pull Zone. Management, connector and route hostnames must be
-  distinct (`application_hostnames` may not contain either reserved name).
-- Health and operational settings (`/healthz`, `/readyz` probes, JSON logs, request
-  timeout) are Terraform-owned container configuration, not public routing inputs.
+  at `/data`; the host state directory is `/data/state`.
+- Two separate endpoints: management/WSS on container port 8080 and exact public
+  application traffic on 8081, each with its own Pull Zone. The management hostname is
+  `bunny-hole.<domain>`; `application_hostnames` contains only exact application names
+  and may not include the management hostname. No separate connector hostname exists.
+- `/healthz` probes and operational settings (JSON logs, request timeout) are
+  Terraform-owned container configuration, not public routing inputs.
 - No credential reaches the host container environment.
 
 ## Two credential domains
@@ -48,7 +49,7 @@ Intent (JSON, `bunny-hole-provision/v1`): `intentId` (idempotency key), `operati
 (`ensure-hostname` | `release-hostname`), `hostname`, `grantRevision`, `routeRevision`,
 `sessionGeneration`. Rejected by the worker: any field naming a provider operation,
 zone, record ID, credential or URL; hostnames outside `worker_dns_zone_domain`; the
-management and connector hostnames (reserved, Terraform-owned); a hostname that is not
+management hostname (reserved, Terraform-owned); a hostname that is not
 exact. The worker persists intent, idempotency key and each created resource ID before
 advancing, verifies ownership from its ledger before every update or delete, reads back
 ambiguous outcomes, and quarantines (never deletes) a resource whose ownership is
@@ -62,12 +63,12 @@ unknown. Results returned to the host contain status and non-secret IDs only.
 | Resource                                                  | Owner                               | Deletion guard                                                                | Status                                                                                            |
 | --------------------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | Magic Containers app `application_name`, container `host` | Terraform                           | `prevent_destroy`                                                             | Verified by static test                                                                           |
-| Persistent volume `state` at `/var/lib/bunny-hole`        | Terraform (inside app)              | `prevent_destroy` on the app                                                  | Static test; **VERIFIED**: data survives image updates and restarts, attach is exclusive (below)  |
-| Endpoints `connector` (7000) and `public` (8080)          | Terraform (inside app)              | `prevent_destroy` on the app                                                  | Verified by static test                                                                           |
-| Generated Pull Zones (public, connector)                  | Terraform (adopted by import)       | `prevent_destroy`, ID/name handoff preconditions                              | Static test; **VERIFIED**: not deleted with the app, delete explicitly on retirement              |
+| Persistent volume `state` mounted at `/data`, state in `/data/state` | Terraform (inside app)              | `prevent_destroy` on the app                                                  | Static test; **VERIFIED**: data survives image updates and restarts, attach is exclusive (below)  |
+| Endpoints `management`/WSS (8080) and `application` (8081) | Terraform (inside app)              | `prevent_destroy` on the app                                                  | Verified by static test                                                                           |
+| Generated Pull Zones (management, application) | Terraform (adopted by import)       | `prevent_destroy`, ID/name handoff preconditions                              | Static test; **VERIFIED**: not deleted with the app, delete explicitly on retirement              |
 | Pull Zone hostnames and managed TLS (listed names)        | Terraform                           | `prevent_destroy`                                                             | **VERIFIED** via API: hostname add, managed TLS, force SSL; provider resource path **UNVERIFIED** |
 | DNS records in `dns_zone_domain` (optional)               | Terraform                           | `prevent_destroy`                                                             | Verified by static test                                                                           |
-| Management and connector hostnames/records                | Terraform (reserved)                | as above; excluded from worker zone by precondition                           | Verified by Terraform test                                                                        |
+| Management and application hostnames/records | Terraform (reserved)                | as above; excluded from worker zone by precondition                           | Verified by Terraform test                                                                        |
 | DNS records inside `worker_dns_zone_domain`               | Provisioning worker (ledger-backed) | Worker ledger ownership check; Terraform excludes the zone from `dns_records` | Worker side not implemented (O06)                                                                 |
 | Worker-created application hostnames/TLS                  | Provisioning worker                 | Ledger ownership check                                                        | Not implemented (O06); permission **VERIFIED** (see residual authority)                           |
 | Terraform state                                           | Operator-held backend               | Backend access control; never an artifact                                     | Human-configured                                                                                  |
@@ -129,7 +130,7 @@ unknown. Results returned to the host contain status and non-secret IDs only.
 | Terraform bootstrap key                  | `MagicContainers.Create` and `MagicContainers.Read` on `*`                         | All apps (Create has no effect when selected)                 | **VERIFIED** for create authorization; Pull Zone import with this key **UNVERIFIED** (MC permissions did read generated zones) |
 | Terraform apply key                      | `MagicContainers.Read`/`Update`, `PullZone.Read`/`Update`, `DnsZone.Read`/`Update` | Selected app, both Pull Zones, one zone                       | **VERIFIED** via API (records, hostnames, certificates); full template apply **UNVERIFIED**                                    |
 | Image-update key (optional workflow)     | `MagicContainers.Read`/`Update`                                                    | Selected app                                                  | **VERIFIED**: provider image update succeeded; also grants writes to the app's generated Pull Zones                            |
-| Provisioning worker key                  | `DnsZone.Read`/`Update`, `PullZone.Read`/`Update`                                  | `dnszone` = exactly `worker_dns_zone_id`; `pullzone` = public | **VERIFIED**: other zone, other Pull Zone, Magic Containers, billing and keys 403; authority inside the selection is broad     |
+| Provisioning worker key                  | `DnsZone.Read`/`Update`, `PullZone.Read`/`Update`                                  | `dnszone` = exactly `worker_dns_zone_id`; `pullzone` = application | **VERIFIED**: other zone, other Pull Zone, Magic Containers, billing and keys 403; authority inside the selection is broad     |
 | Host, connector, PR CI, agents           | None                                                                               | None                                                          | Enforced by repository checks                                                                                                  |
 
 The worker key must never hold Magic Containers, account, billing, API-key or team
@@ -143,20 +144,20 @@ permissions, `All`/`Admin` grants, or an empty (all-resources) selection;
   settings and enabled DNSSEC. `DnsZone.Delete` is needed only to delete the zone. The
   zone must therefore be dedicated: nothing Terraform owns, and no apex or management
   record, may live in it. Terraform's `worker_dns_zone_domain` validation refuses
-  overlap with `dns_zone_domain` and preconditions refuse management/connector names
-  inside it. The worker could also create a `PullZone`-type record pointing at a Pull
+  overlap with `dns_zone_domain` and preconditions refuse the management hostname inside it. The worker could also create a `PullZone`-type record pointing at a Pull
   Zone it cannot access; that alone serves nothing because attaching the hostname to
   that zone and issuing its certificate both returned 403.
-- **Pull Zone authority is whole-zone (VERIFIED).** `PullZone.Update` on the public zone
-  allowed `addHostname`, `DELETE removeHostname` (including a hostname it did not add),
-  `setForceSSL`, certificate issuance, `purgeCache` (without `PullZone.Purge`) and
-  arbitrary settings changes such as caching and WebSockets. Because the template puts
-  the management hostname on the same public Pull Zone, a worker key could detach the
-  management hostname or re-enable caching. Hostname and certificate operations are
-  confined to the selected Pull Zone. Until the worker's application hostnames use a
-  Pull Zone that serves no Terraform-owned hostname, or this risk is accepted
-  explicitly, prefer reviewed provisioning (add the hostname to `application_hostnames`
-  and run the protected plan/apply workflows) over a runtime worker key.
+- **Pull Zone authority is whole-zone (VERIFIED).** `PullZone.Update` on the application
+  zone allowed `addHostname`, `DELETE removeHostname` (including a hostname it did not
+  add), `setForceSSL`, certificate issuance, `purgeCache` (without `PullZone.Purge`) and
+  arbitrary settings changes such as caching and WebSockets. The template places the
+  management hostname only on the separate management Pull Zone, so a key selected for
+  the application zone cannot detach management or change management WSS settings. It can
+  still change every application hostname, caching, TLS, and WebSocket setting on the
+  application zone. Hostname and certificate operations are confined to the selected
+  Pull Zone. Keep `worker_key_scopes` restricted to the application zone and review that
+  broad whole-zone authority before using a runtime worker key; otherwise prefer reviewed
+  provisioning (add hostnames through `application_hostnames` and the protected workflows).
 - **Magic Containers keys reach edge configuration (VERIFIED).** Any key with
   `MagicContainers.Update` on the app can modify both generated Pull Zones. Treat the
   image-update key as an edge credential too.

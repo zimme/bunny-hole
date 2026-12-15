@@ -6,8 +6,8 @@ Accepted on 2026-12-12 for a new project with no deployed users.
 
 One developer may run several CLI tunnels alongside an API server. Compose and
 Kubernetes can change individual routes while other services are streaming. The
-[Compose controller](../../apps/compose/controller.ts) replaces its FRP child when the
-route set changes. The [library](../../apps/connector/library.ts) also requires a
+[Compose controller](https://github.com/zimme/bunny-hole/blob/dc85f84/apps/compose/controller.ts) replaces its FRP child when the
+route set changes. The [library](https://github.com/zimme/bunny-hole/blob/dc85f84/apps/connector/library.ts) also requires a
 separate executable. These boundaries complicate independent route lifetimes and
 packaging.
 

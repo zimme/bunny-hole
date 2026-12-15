@@ -65,11 +65,58 @@ def check(root):
     if "," in re.sub(r"\{\d+,\d+\}", "", pattern):
         out.append("topology: region validation must admit exactly one code")
 
+
+    # Rust runtime contract: two exact HTTP listeners, WSS on management, loopback
+    # QUIC available for the inner WSS TLS session, and no retired FRP settings.
+    endpoint_ports = re.findall(
+        r'endpoint \{\s*name = "([^"]+)".*?port \{.*?container = (\d+)',
+        main,
+        re.S,
+    )
+    if endpoint_ports != [("application", "8081"), ("management", "8080")]:
+        out.append("endpoints: application must be 8081 and management/WSS must be 8080 in provider name order")
+    env = {}
+    for _, body in _blocks(main, r"\n    env \{"):
+        name_match = re.search(r'name\s*=\s*"([^"]+)"', body)
+        value_match = re.search(r'value\s*=\s*(.+)', body)
+        if name_match and value_match:
+            env[name_match.group(1)] = value_match.group(1).strip()
+    expected_env = {
+        "BUNNY_HOLE_APPLICATION_LISTEN": '"0.0.0.0:8081"',
+        "BUNNY_HOLE_DOMAIN": 'trimprefix(var.management_hostname, "bunny-hole.")',
+        "BUNNY_HOLE_MANAGEMENT_LISTEN": '"0.0.0.0:8080"',
+        "BUNNY_HOLE_OWNER_PUBLIC_KEY": "var.owner_public_key",
+        "BUNNY_HOLE_PUBLIC_HTTP": '"true"',
+        "BUNNY_HOLE_QUIC_AUTHORITY": '"${var.management_hostname}:7443"',
+        "BUNNY_HOLE_QUIC_EPHEMERAL": '"true"',
+        "BUNNY_HOLE_QUIC_LISTEN": '"127.0.0.1:7443"',
+        "BUNNY_HOLE_STATE_DIR": '"/data/state"',
+    }
+    if env != expected_env:
+        differing = sorted(key for key in set(env) | set(expected_env) if env.get(key) != expected_env.get(key))
+        out.append(f"host-env: Rust host settings differ from the supported deployment contract: {differing}")
+    hostname = re.search(r'variable "management_hostname" \{.*?\n\}', variables, re.S)
+    if not hostname or 'startswith(var.management_hostname, "bunny-hole.")' not in hostname.group(0) or 'length(split(".", var.management_hostname)) >= 3' not in hostname.group(0):
+        out.append("hostname: management_hostname must be bunny-hole.<domain> with at least two domain labels")
+    owner = re.search(r'variable "owner_public_key" \{.*?\n\}', variables, re.S)
+    if not owner or 'regex("^[0-9a-f]{64}$", var.owner_public_key)' not in owner.group(0):
+        out.append("owner key: must be 64 lower-case hexadecimal characters")
+    if main.count('path            = "/healthz"') != 3 or "/readyz" in main:
+        out.append("probes: only /healthz is implemented by the host")
+    management = re.search(r'resource "bunnynet_pullzone" "management" \{.*?\n\}', main, re.S)
+    application = re.search(r'resource "bunnynet_pullzone" "application" \{.*?\n\}', main, re.S)
+    for label, match, websockets in (("management", management, "true"), ("application", application, "false")):
+        block = match.group(0) if match else ""
+        if not block or f"websockets_enabled         = {websockets}" not in block or "cache_enabled              = false" not in block or "forward_host_header   = true" not in block:
+            out.append(f"Pull Zone: {label} must preserve Host, disable caching, and apply the expected WebSocket policy")
+    if "7000" in main or "FRP" in main or "BUNNY_HOLE_CONNECTOR_PORT" in main:
+        out.append("legacy runtime: FRP port/settings must not appear in the Rust template")
+
     # Required persistent volume, mounted where the host keeps identity and state.
     volumes = re.findall(r'\n  volume \{\s*name = "([^"]+)"\s*size = var\.volume_size_gb', main)
-    mounts = re.findall(r'volumemount \{\s*name = "([^"]+)"\s*path = "/var/lib/bunny-hole"', main)
+    mounts = re.findall(r'volumemount \{\s*name = "([^"]+)"\s*path = "/data"', main)
     if len(volumes) != 1 or volumes != mounts:
-        out.append("volume: exactly one volume sized by volume_size_gb mounted at /var/lib/bunny-hole is required")
+        out.append("volume: exactly one volume sized by volume_size_gb mounted at /data is required")
     size = re.search(r'variable "volume_size_gb" \{.*?\n\}', variables, re.S)
     if not size or "var.volume_size_gb >= 1" not in size.group(0):
         out.append("volume: volume_size_gb must be at least 1")

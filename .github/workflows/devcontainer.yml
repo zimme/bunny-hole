@@ -9,15 +9,9 @@ on:
       - ".dockerignore"
       - "compose.yaml"
       - ".tool-versions"
-      - "deno.json"
-      - "deno.lock"
-      - "deno.runtime.json"
-      - "deno.runtime.lock"
-      - "apps/**/deno.json"
-      - "packages/**/deno.json"
-      - "fixtures/**/deno.json"
-      - "templates/bunny-deployment/terraform/*.tf"
-      - "templates/bunny-deployment/terraform/.terraform.lock.hcl"
+      - "rust-toolchain.toml"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/devcontainer.yml"
 
 concurrency:
@@ -27,9 +21,6 @@ concurrency:
 permissions:
   contents: read
   packages: write
-
-env:
-  COMPOSE_BAKE: "false"
 
 jobs:
   prebuild:
@@ -69,9 +60,6 @@ jobs:
       - name: Publish immutable and cache tags
         if: steps.image.outputs.exists != 'true'
         uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3
-        env:
-          # Keep the generated Dockerfile inside the checkout for Bake.
-          TMPDIR: ${{ github.workspace }}/.devcontainer/.tmp
         with:
           configFile: .devcontainer/devcontainer.json
           imageName: ghcr.io/${{ github.repository }}-devcontainer

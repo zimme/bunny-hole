@@ -17,26 +17,25 @@ mock_provider "bunnynet" {
 }
 
 variables {
-  application_name          = "bunny-hole-test"
-  region                    = "DE"
-  management_hostname       = "manage.hole.example"
-  application_hostnames     = ["app.hole.example"]
-  connector_hostname        = "connect.hole.example"
-  public_pullzone_id        = "REPLACE_WITH_BOOTSTRAP_PUBLIC_PULLZONE_ID"
-  public_pullzone_name      = "REPLACE_WITH_BOOTSTRAP_PUBLIC_PULLZONE_NAME"
-  connector_pullzone_id     = "REPLACE_WITH_BOOTSTRAP_CONNECTOR_PULLZONE_ID"
-  connector_pullzone_name   = "REPLACE_WITH_BOOTSTRAP_CONNECTOR_PULLZONE_NAME"
-  image_tag                 = "0.1.0"
-  image_digest              = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  owner_public_key          = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-  volume_size_gb            = 2
-  replica_count             = 1
-  dns_zone_domain           = null
-  worker_dns_zone_domain    = null
-  worker_dns_zone_id        = null
-  worker_key_scopes         = []
-  enable_hostname_tls       = false
-  connector_websocket_limit = 500
+  application_name           = "bunny-hole-test"
+  region                     = "DE"
+  management_hostname        = "bunny-hole.hole.example"
+  application_hostnames      = ["app.hole.example"]
+  management_pullzone_id     = "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_ID"
+  management_pullzone_name   = "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_NAME"
+  application_pullzone_id    = "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_ID"
+  application_pullzone_name  = "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_NAME"
+  image_tag                  = "0.1.0"
+  image_digest               = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  owner_public_key           = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  volume_size_gb             = 2
+  replica_count              = 1
+  dns_zone_domain            = null
+  worker_dns_zone_domain     = null
+  worker_dns_zone_id         = null
+  worker_key_scopes          = []
+  enable_hostname_tls        = false
+  management_websocket_limit = 500
 }
 
 run "fixed_topology_plans" {
@@ -59,7 +58,7 @@ run "fixed_topology_plans" {
 
 run "two_replicas_are_rejected" {
   command         = plan
-  expect_failures = [var.replica_count, terraform_data.pullzone_adoption]
+  expect_failures = [var.replica_count]
   variables {
     replica_count = 2
   }
@@ -67,7 +66,7 @@ run "two_replicas_are_rejected" {
 
 run "zero_replicas_are_rejected" {
   command         = plan
-  expect_failures = [var.replica_count, terraform_data.pullzone_adoption]
+  expect_failures = [var.replica_count]
   variables {
     replica_count = 0
   }
@@ -152,6 +151,23 @@ run "worker_dns_scope_must_name_the_dedicated_zone" {
   }
 }
 
+
+run "management_hostname_requires_host_prefix_and_domain" {
+  command         = plan
+  expect_failures = [var.management_hostname]
+  variables {
+    management_hostname = "manage.hole.example"
+  }
+}
+
+run "owner_public_key_requires_lowercase_hex" {
+  command         = plan
+  expect_failures = [var.owner_public_key]
+  variables {
+    owner_public_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  }
+}
+
 run "management_hostname_may_not_be_an_application_hostname" {
   command = plan
   plan_options {
@@ -160,7 +176,7 @@ run "management_hostname_may_not_be_an_application_hostname" {
 
   expect_failures = [var.application_hostnames]
   variables {
-    application_hostnames = ["manage.hole.example"]
+    application_hostnames = ["bunny-hole.hole.example"]
   }
 }
 

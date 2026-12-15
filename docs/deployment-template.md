@@ -12,7 +12,7 @@ rather than a source checkout:
 
 ```sh
 version=VERSION # Replace VERSION with the selected published release.
-archive="bunny-hole-deployment-${version}.tar.gz"
+archive="bunny-hole-deployment.tar.gz"
 gh release download "$version" --repo zimme/bunny-hole --pattern "$archive"
 gh attestation verify "$archive" --repo zimme/bunny-hole
 mkdir my-bunny-deployment
@@ -21,12 +21,12 @@ cd my-bunny-deployment
 bash scripts/setup.sh
 ```
 
-The archive is attested by the release workflow after testing the published images. Its
-`release.json` records the release commit and both image digests; its public example
-already uses that exact host version/digest. Customize public application/backend inputs
-and, for an approved RC evaluation only, explicitly set `allow_release_candidate=true`.
-Stable versions need no opt-in. Private release verification, account protections,
-backend setup, credentials, DNS review, and restore readiness remain prerequisites.
+The archive includes the tagged `templates/bunny-deployment/` tree, the license and
+`release.json` with the host version and digest. The release workflow attests the archive. Verify the attestation before extraction, then review
+the public configuration and set the immutable host image digest for that release. For an
+approved RC evaluation only, explicitly set `allow_release_candidate=true`; stable
+versions need no opt-in. Private release verification, account protections, backend
+setup, credentials, DNS review, and restore readiness remain prerequisites.
 
 Before creating a private consumer repository for these live workflows, check that the
 account supports required deployment reviewers: GitHub requires Enterprise for this
@@ -38,12 +38,11 @@ terminal or dashboard procedure remains available with human checkpoints, but do
 provide equivalent independent review. See
 [GitHub environment availability](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
 
-Run `deno task deployment:scaffold ../my-bunny-deployment` from a Bunny Hole checkout to
-copy the entire checked template, including hidden workflows, agent guidance, shared
-deployment scripts, and offline guard tests. It refuses an existing destination. In the
-new directory, `bash scripts/setup.sh` creates the two public configuration files
-without overwriting edits. Configure those files, then follow the template's protected
-plan/review/apply procedure; scaffolding performs no live operation.
+Download and verify the attested `bunny-hole-deployment.tar.gz` asset from the selected
+release to create a consumer repository. Extract it into an empty directory, then run
+`bash scripts/setup.sh`; this creates the public configuration files without overwriting
+edits. Configure those files, then follow the template's protected plan/review/apply
+procedure. Setup performs no live operation.
 
 The template pins Terraform in `.terraform-version` and `BunnyWay/bunnynet` in
 `terraform/versions.tf` and its provider lockfile because the official provider exposes
@@ -57,14 +56,15 @@ The configuration deliberately creates exactly:
 
 - one Magic Container application in one allowed and required region;
 - one running host instance with autoscaling disabled;
-- one persistent volume mounted at `/var/lib/bunny-hole`;
-- one port-8080 CDN endpoint for management and exact public application hostnames;
-- one port-7000 CDN endpoint for connector WSS only; and
+- one persistent volume mounted at `/data` with private state under `/data/state`;
+- one port-8080 management CDN endpoint for the dashboard, API, and connector WSS;
+- one port-8081 CDN endpoint for exact public application hostnames; and
 - zero wildcard hostnames, public container ports, Edge Scripts, databases, or extra
   replicas.
 
 Both Pull Zones have dynamic caching, error caching, request coalescing, redirects, and
-origin retries disabled. Only the connector zone enables WebSockets. Custom hostname
+origin retries disabled. Only the management zone enables WebSocket upgrades for the
+connector; the public application zone does not enable viewer WebSockets. Custom hostname
 resources are disabled until DNS propagation is reviewed; their later stage requests
 Bunny-managed TLS. Optional `PullZone` records may be created only in an existing Bunny
 DNS zone; the template never creates a zone or changes nameservers.
@@ -95,15 +95,16 @@ exists without proposing a duplicate. The protected workflow therefore:
 3. reproduces the plan, verifies both bindings, and target-applies only
    `bunnynet_compute_container_app.host`;
 4. refreshes and reads the generated Pull Zone IDs from the two endpoint outputs;
-5. imports them at `bunnynet_pullzone.public` and `bunnynet_pullzone.connector`;
+5. imports them at `bunnynet_pullzone.management` and `bunnynet_pullzone.public`;
 6. emits a secret-free bootstrap handoff containing each imported zone's actual
    generated ID, name, and CDN domain; and
 7. stops without applying policy changes.
 
-The operator commits the handoff's exact generated IDs and names, then runs full plan
-mode. The Terraform guard reads those IDs from Bunny, requires each one to equal its
-corresponding Magic Container endpoint-generated Pull Zone, requires public and
-connector identities to remain distinct, and fails if names do not match. That prevents
+The operator commits the handoff's exact generated management and public IDs and names,
+then runs full plan mode. The Terraform guard reads those IDs from Bunny, requires each
+one to equal its corresponding Magic Container endpoint-generated Pull Zone, requires
+management and
+public identities to remain distinct, and fails if names do not match. That prevents
 a replacement-only Pull Zone rename from becoming routine drift cleanup. First review
 and apply only the imported edge policy and any optional Bunny DNS records while
 `enable_hostname_tls=false`; no custom hostname/TLS resources exist in that stage. For
@@ -140,23 +141,17 @@ token in Terraform state.
 
 ## Use and validate
 
-Copy the template directory into a new repository, then follow its README. An agent may
-fill public values and review changes after reading the copied `AGENTS.md` and
-`bunny-hole-setup` skill. A human must enter credentials and handle private identity,
-passkey, enrollment, state, plan, and connector material outside the agent conversation.
+Download the attested template asset from the selected release to create a consumer
+repository. An agent may fill public values and review changes after reading the copied
+`AGENTS.md` and `bunny-hole-setup` skill. A human must enter credentials and handle private
+identity, passkey, enrollment, state, plan, and connector material outside the agent
+conversation.
 
-Maintainers validate the embedded template with:
-
-```sh
-deno task deployment-template:check
-deno task validate
-```
-
-The first command enforces file presence, workflow pins and triggers, topology,
-immutable image inputs, secret hygiene, and Terraform policy. The authoritative full
-validation runs the same check in the Compose-native development environment. A real
-Bunny apply remains an operator-controlled non-production acceptance test because it
-requires a broad account credential, incurs cost, and mutates external infrastructure.
+The release workflow packages the checked-in template directory with `git archive` and
+attests the resulting asset. Before use, verify the release attestation and inspect the
+archive contents. A real Bunny apply remains an operator-controlled non-production
+acceptance test because it requires a broad account credential, incurs cost, and mutates
+external infrastructure.
 
 See [agent-assisted deployment](agent-assisted-deployment.md) for safe delegation and
 [deployment](deployment.md) for connector enrollment, verification, operation, and

@@ -1,0 +1,56 @@
+#!/bin/sh
+# Local listener and image check. No real credentials or hosted resources.
+set -eu
+cd "$(dirname "$0")/.."
+project=$(pwd -P | git hash-object --stdin | cut -c1-12)
+compose_test() {
+  docker compose -p "bh-test-$project" -f compose.test.yaml "$@"
+}
+trap 'compose_test down --volumes' EXIT
+compose_test build host connector
+compose_test create --no-build connector
+connector_id=$(docker inspect --format '{{.Image}}' "$(compose_test ps -aq connector)")
+test "$(docker image inspect --format '{{.Config.User}}' "$connector_id")" = 65532:65532
+version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
+test "$(docker run --rm "$connector_id" --version)" = "bunny-hole $version"
+docker run --rm "$connector_id" --help | grep -q 'connector --trust-cert'
+compose_test up --no-build --detach host
+management=$(compose_test port host 8080)
+application=$(compose_test port host 8081)
+host=bunny-hole.example.test
+probe() {
+  curl --noproxy '*' --silent --show-error --max-time 5 -H "Host: $host" "$@"
+}
+test "$(probe --fail --retry 5 --retry-connrefused "http://$management/healthz")" = ok
+probe --fail "http://$management/" | grep -q 'Bunny Hole'
+for asset in app.js digest.js grants.js style.css; do
+  probe --fail --output /dev/null "http://$management/dashboard/$asset"
+done
+test "$(probe --output /dev/null --write-out '%{http_code}' "http://$management/api/v1/owner/overview")" = 401
+test "$(probe --output /dev/null --write-out '%{http_code}' "http://$application/")" = 404
+path=/.well-known/bunny-hole
+test "$(probe --fail --output /dev/null --write-out '%{content_type}' "http://$management$path")" = application/vnd.bunny-hole.descriptor
+test "$(probe --output /dev/null --write-out '%{http_code}' "http://$application$path")" = 404
+test "$(probe --fail --output /dev/null --write-out '%{content_type}' "http://$management$path/quic")" = application/vnd.bunny-hole.quic
+test "$(probe --output /dev/null --write-out '%{http_code}' "http://$application$path/quic")" = 404
+# The connector endpoint must reject browser origins and application ingress.
+upgrade_status() {
+  probe --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Protocol: bunny-hole.v1' \
+    -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+    --output /dev/null --write-out '%{http_code}' "$@"
+}
+test "$(upgrade_status -H 'Origin: https://example.test' "http://$management/bunny-hole/v1/connect")" = 404
+test "$(upgrade_status "http://$application/bunny-hole/v1/connect")" = 404
+container=$(compose_test ps -q host)
+image_id=$(docker inspect --format '{{.Image}}' "$container")
+test "$(docker run --rm "$image_id" --version)" = "bunny-hole-host $version"
+test "$(docker image inspect --format '{{.Config.User}}' "$image_id")" = 65532:65532
+docker cp "$container:/usr/share/licenses/webpki-roots/LICENSE" - | tar -xO | cmp - third_party/webpki-roots.LICENSE
+echo 'Host image served discovery only on the management socket'
+if [ "$#" -ge 1 ]; then
+  printf '%s\n' "$image_id" > "$1"
+fi
+if [ "$#" -eq 2 ]; then
+  printf '%s\n' "$connector_id" > "$2"
+fi

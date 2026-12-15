@@ -15,46 +15,55 @@ The resulting topology is deliberately fixed:
 
 ```mermaid
 flowchart LR
-  Public["Exact public HTTPS hostname"] --> HTTP["Public / management CDN :443<br/>No cache"]
-  Management["Management HTTPS hostname"] --> HTTP
-  Connector["Outbound connector WSS"] <--> WSS["Connector CDN :443<br/>WebSockets enabled, no cache"]
+  Management["https://bunny-hole.example.com<br/>Management + connector WSS"] --> MCDN["Management CDN :443<br/>No cache; WSS enabled"]
+  Connector["Outbound connector WSS"] <--> MCDN
+  Public["Exact public HTTPS hostname"] --> ACDN["Application CDN :443<br/>No cache; no WebSocket upgrades"]
   subgraph App["One region, one Magic Container instance"]
-    Host["Bunny Hole host :8080"]
-    Relay["frps :7000"]
-    Volume["One persistent state volume"]
+    Host["Management HTTP :8080<br/>Application HTTP :8081"]
+    Volume["Persistent volume mounted at /data<br/>Host state: /data/state"]
     Host --- Volume
-    Relay -->|Loopback authorization plugin| Host
-    Host -->|Loopback HTTP virtual host| Relay
   end
-  HTTP --> Host
-  WSS <--> Relay
+  MCDN --> Host
+  ACDN --> Host
 ```
 
 The connector initiates its outbound WSS connection. The diagram's bidirectional edges
 represent transport over that established session; no inbound connector port is needed.
 
-Terraform provisions the application, one persistent volume, the host container, health
-probes, and two CDN endpoints. Magic Containers creates a Pull Zone for each endpoint. A
-protected bootstrap operation adopts those generated zones into Terraform; subsequent
-plans enforce no caching on either zone, WebSockets only on the connector zone,
-Bunny-managed TLS, and optional linked records in an existing Bunny DNS zone.
+Terraform provisions one application, one persistent volume mounted at `/data`, the host
+container, `/healthz` probes, and two CDN endpoints. The management endpoint on port 8080
+serves the dashboard/API and connector WSS. The separate application endpoint on port
+8081 serves exact public hostnames. Magic Containers creates a Pull Zone for each endpoint.
+A protected bootstrap adopts those generated zones into Terraform; later plans enforce no
+caching on either zone, WebSocket upgrades only on the management zone, Bunny-managed TLS,
+and optional linked records in an existing Bunny DNS zone.
 
 ## 1. Create the repository
 
-The release's attested `bunny-hole-deployment-VERSION.tar.gz` archive contains this
-entire repository template, `LICENSE`, and public `release.json`. Verify the archive's
-GitHub artifact attestation against `zimme/bunny-hole` before extracting it into a new
-directory. It already records the exact release version and tested host digest in the
-public example. Run `bash scripts/setup.sh`, then customize the public configuration;
-you do not need a Bunny Hole source checkout or Deno to use a release archive. The setup
-and offline guard tests use Python 3's standard library; CI provides it.
+The release asset `bunny-hole-deployment.tar.gz` contains the template under a top-level
+`bunny-hole-deployment/` directory, plus `LICENSE` and `release.json`. The release manifest
+records `version`, `host_image`, and `host_digest`. Download and verify the GitHub artifact
+attestation against `zimme/bunny-hole`, then extract the archive and enter the template
+directory:
 
-Copy this directory into a new private repository. Keep `AGENTS.md`, the setup skill,
-workflows, scripts, provider lockfile, and Terraform files together. From a Bunny Hole
-checkout, `deno task deployment:scaffold ../my-bunny-deployment` copies the complete
-validated template into a new directory and refuses an existing destination. Protect the
-consumer's default branch, require the `Check deployment` workflow, and require pull
-requests for changes.
+```sh
+version=VERSION # Replace with the selected published release.
+archive=bunny-hole-deployment.tar.gz
+gh release download "$version" --repo zimme/bunny-hole --pattern "$archive"
+gh attestation verify "$archive" --repo zimme/bunny-hole
+mkdir my-deployment
+tar -xzf "$archive" -C my-deployment
+cd my-deployment/bunny-hole-deployment
+bash scripts/setup.sh
+```
+
+Review the public configuration and use the exact host image tag and digest recorded for
+the selected release.
+
+Copy the complete `bunny-hole-deployment/` directory into a new private repository. Keep
+`AGENTS.md`, the setup skill, workflows, scripts, provider lockfile, and Terraform files
+together. Protect the consumer's default branch, require the `Check deployment` workflow,
+and require pull requests for changes.
 
 An AI agent may customize public configuration and run offline checks, but it must read
 `AGENTS.md` and `.agents/skills/bunny-hole-setup/SKILL.md` first. Never paste a Bunny
@@ -64,21 +73,20 @@ conversation.
 
 ## 2. Choose and verify a release
 
-Select an existing Bunny Hole `MAJOR.MINOR.0` release. In a separate private terminal,
-verify its provenance and record the host image digest. Generate the owner identity:
-
-```sh
-umask 077
-bunny-hole owner generate --output ./bunny-hole-owner.json
-```
-
-Keep `bunny-hole-owner.json` offline. Only its printed public key belongs in Terraform.
-Do not use a branch image, `latest`, or an unreviewed local build.
+Select an existing Bunny Hole `MAJOR.MINOR.0` release and verify its provenance. In a
+separate private terminal, create the owner identity with `bunny-hole owner-init` using a
+private absolute `BUNNY_HOLE_STATE_DIR` on the owner device. See the upstream
+[owner bootstrap procedure](https://github.com/zimme/bunny-hole/blob/main/docs/rfcs/0002-owner-bootstrap.md).
+The command prints only the Ed25519 public key;
+put that public key in the Terraform configuration. Keep the complete `offline-owner`
+directory on the owner device and back it up privately. Never copy the private state to
+the host, repository, or agent. Do not use a branch image, `latest`, or an unreviewed
+local build.
 
 Stable releases are the default. For an explicitly approved evaluation, use the exact
 published lowercase `MAJOR.MINOR.0-rc.N` candidate and its verified digest, then set
 `allow_release_candidate=true` in the public configuration. That consent defaults to
-false even in an RC archive. A candidate is unstable and does not promise the intended
+false for every release. A candidate is unstable and does not promise the intended
 stable compatibility; promotion is a separately authorized release.
 
 ## 3. Configure public inputs
@@ -89,9 +97,11 @@ Copy and commit the two non-secret configuration files:
 bash scripts/setup.sh
 ```
 
-The helper creates only missing files and preserves existing configuration. Supply your
-backend organization/workspace and the deployment's application name, region, exact
-hostnames, verified release version/digest, and owner public key. The other deployment
+The helper creates only missing files and preserves existing configuration. Supply the
+backend organization/workspace, application name, region, management hostname (default
+`bunny-hole.example.com`), exact application hostnames, verified release version/digest,
+and owner public key. The management hostname must begin with `bunny-hole.`; Terraform
+sets `BUNNY_HOLE_DOMAIN` to the remaining domain. No separate connector hostname exists. The other deployment
 settings have conservative defaults. Replace general `REPLACE_WITH` markers, but retain
 the four `REPLACE_WITH_BOOTSTRAP_*` Pull Zone ID/name sentinels until the protected
 bootstrap workflow records the generated values. Then commit
@@ -107,10 +117,10 @@ setting. Other secure remote backends are possible, but adapt the workflow crede
 mapping and retain encryption, locking, access control, and backup. Never use local
 state in shared automation or GitHub caches/artifacts for state.
 
-The deployment variables contain only public configuration: region, hostnames, owner
-public key, release version/digest, connector WebSocket capacity, and optional existing
-Bunny DNS zone information. External DNS remains outside this stack. Do not put any
-credential in `tfvars`.
+The deployment variables contain only public configuration: region, the management and
+exact application hostnames, owner public key, release version/digest, management WSS
+capacity, and optional existing Bunny DNS zone information. External DNS remains outside
+this stack. Do not put any credential in `tfvars`.
 
 ## 4. Protect the GitHub Environment
 
@@ -207,7 +217,7 @@ only then:
 
 1. applies only `bunnynet_compute_container_app.host` when absent;
 2. reads the two generated Pull Zone IDs from safe Terraform outputs;
-3. imports them as `bunnynet_pullzone.public` and `bunnynet_pullzone.connector`; and
+3. imports them as `bunnynet_pullzone.management` and `bunnynet_pullzone.application`; and
 4. prints the secret-free `bootstrap_handoff`, including the actual generated Pull Zone
    names and IDs; and
 5. stops without applying their policy changes.
@@ -215,7 +225,7 @@ only then:
 Commit the exact four generated ID/name values from `bootstrap_handoff` before planning
 again. The full plan fails closed if they do not match the current resources, because a
 Pull Zone rename is replacement-only. It also requires that each ID belongs to its exact
-Magic Container endpoint and that the public and connector Pull Zones are distinct. Keep
+Magic Container endpoint and that the management and application Pull Zones are distinct. Keep
 `enable_hostname_tls=false` for the first full policy/DNS plan and apply. This creates
 no custom hostnames, so DNS can propagate without racing certificate/TLS creation. If
 Bunny DNS is used, its optional records are created in that first stage; otherwise
@@ -243,16 +253,21 @@ as ordered lists and an endpoint rename may replace its Pull Zone. Never use
 After apply, verify the safe outputs and Bunny dashboard:
 
 - exactly one healthy instance in the selected region;
-- the released host digest and persistent `/var/lib/bunny-hole` volume;
-- `/healthz` and `/readyz` return 200 through the management hostname;
-- public/management traffic reaches port 8080 with caching disabled;
-- connector WSS reaches port 7000 with WebSockets enabled and caching disabled;
+- the released host digest and persistent volume mounted at `/data`, with state in
+  `/data/state`;
+- `/healthz` returns 200 through `bunny-hole.example.com`;
+- management and WSS traffic reaches port 8080 with caching disabled;
+- exact application hostnames reach port 8081 with caching disabled and WebSockets off;
 - all configured hostnames have valid managed TLS; and
 - no direct public container port or wildcard hostname exists.
 
-In the private terminal, add the host, bootstrap at least two passkeys, approve the
-device's least-privilege grant, create an exact route, and start the connector as
-documented by Bunny Hole. Keep application authentication enabled.
+In the browser, open `https://bunny-hole.example.com/` and create the first passkey. For
+its one-time offline proof, run `bunny-hole owner-passkey` in the private owner terminal
+and verify the host fingerprint independently before entering the returned signature.
+Follow the linked owner bootstrap procedure for the complete challenge and passkey flow.
+Keep that signature private. Sign in, approve the enrolled device's least-privilege
+grant, create an exact route, and start the connector as documented. Keep application
+authentication enabled.
 
 An AI-visible handoff may include only the values defined in the copied
 [`handoff schema`](.agents/skills/bunny-hole-setup/references/handoff-schema.md): public

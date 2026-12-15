@@ -12,11 +12,12 @@ deployment.
   `sha256:` digest. Never use `latest`, a branch, or a locally built image. A released
   `MAJOR.MINOR.0-rc.N` candidate may be used only for explicitly authorized evaluation
   with `allow_release_candidate=true`; it is not a stable release.
-- `replica_count` is fixed at 1 by validation and the persistent `state` volume is
-  required. Never relax either, or the single `region`, to make a plan pass.
-- Keep the management/public endpoint on container port 8080 and the connector endpoint
-  on port 7000. Disable caching on both Pull Zones and enable WebSockets only on the
-  connector Pull Zone.
+- `replica_count` is fixed at 1 by validation and the persistent `state` volume mounted
+  at `/data` is required. The host state directory is `/data/state`. Never relax either,
+  or the single `region`, to make a plan pass.
+- Keep the management/WSS endpoint on container port 8080 and the public application
+  endpoint on port 8081. Disable caching on both Pull Zones and enable WebSocket upgrades
+  only on the management endpoint.
 - Never request, read, print, store, or handle a Bunny API key, backend credential,
   registry token, owner private key, passkey response, connector configuration,
   Kubernetes Secret, Terraform state, or binary plan. A human supplies secrets through

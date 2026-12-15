@@ -23,15 +23,15 @@ in this skill only for the mode selected below:
 - [review checklist](references/review-checklist.md) for attacker, operator, or
   supply-chain review.
 
-If the request changes application code, protocol behavior, the FRP profile, release
-artifacts, or repository CI, stop using this skill and use the repository's contributor
+If the request changes application code, protocol behavior, release artifacts, or
+repository CI, stop using this skill and use the repository's contributor
 and deployment skills instead. Do not silently turn a consumer deployment into a code
 change.
 
 ## Select the operating mode
 
 Ask for only non-sensitive facts: release `MAJOR.MINOR.0`, tested image digest, region,
-application name, management hostname, connector hostname, exact public route hostnames,
+application name, management hostname, exact public route hostnames,
 local origin protocol/target, DNS ownership, and whether the consumer wants Terraform or
 the dashboard. A public owner key is configuration, but the corresponding private key is
 not. Do not ask for or accept a Bunny API key, Terraform/backend credential, registry
@@ -61,26 +61,29 @@ Stable `MAJOR.MINOR.0` releases remain the default. An explicitly authorized eva
 may use a published lowercase `MAJOR.MINOR.0-rc.N` release with its verified digest and
 consumer `allow_release_candidate=true`. ComVer permits prereleases; candidates are
 unstable and do not replace the stable compatibility baseline. Prefer the attested
-deployment archive from that exact release: it contains all consumer scripts/guidance
-and the version-bound public configuration. Verify its artifact attestation before
-extraction. RC consent must still be configured explicitly.
+`bunny-hole-deployment.tar.gz` template archive from that exact release. Verify its
+artifact attestation before extraction, then set and review the public configuration
+against that release's immutable image digest. RC consent must still be configured
+explicitly.
 
 Preserve one Bunny region, one host instance, one persistent volume, and one active
 connector per enrollment. Use an immutable, release-tested host image digest; never use
-`latest`, a branch tag, or an unreviewed local image. Expose management/public HTTP on
-container port 8080 and connector transport on port 7000 behind a separate WSS CDN
-endpoint. Use exact hostnames, no wildcard route, no direct public connector port, no
-dynamic caching, and the documented `/readyz` and `/healthz` probes. Keep connector
-origins loopback-only unless the consumer deliberately opts into the documented
-private-network exception.
+`latest`, a branch tag, or an unreviewed local image. Expose the management API and
+connector WSS through the management CDN endpoint on container port 8080. Send exact
+public application hostnames through a separate CDN endpoint on container port 8081.
+Enable WebSocket upgrades only on the management endpoint. Use exact hostnames, no
+wildcard route, and no direct public transport port. Disable caching and retries on both
+endpoints. Verify `/healthz` and
+`/.well-known/bunny-hole`. Keep connector origins loopback-only unless the consumer
+deliberately opts into the documented private-network exception.
 
 The pinned provider manages the application and, after adoption, both Pull Zones,
 WebSocket/cache policy, exact hostnames, Bunny-managed TLS, and optional records in an
 existing Bunny DNS zone. Never invent provider arguments or claim deployed behavior from
 configuration alone. Magic Containers creates the endpoint Pull Zones as a side effect,
-so bootstrap must target only the application, import both generated zones, record both
-their IDs and actual generated names in the sanitized handoff, and stop. The generated
-Pull Zone name is replacement-only in the pinned provider: commit the handoff's exact
+so bootstrap must target only the application, import the generated management and public
+zones, record both IDs and actual generated names in the sanitized handoff, and stop. The
+generated Pull Zone name is replacement-only in the pinned provider: commit the handoff's exact
 IDs/names before a separately reviewed full plan, never propose a routine rename. First
 converge only Pull Zone policy and optional Bunny DNS records with hostname TLS
 disabled. Publish and verify DNS propagation, then use a separate reviewed apply to
@@ -106,9 +109,9 @@ Require a fresh, explicit approval for each of: `terraform plan` using a real ba
 credential, `terraform apply`, importing/adopting resources, changing DNS/TLS or CDN
 behavior, replacing the image, rollback, revocation, and destruction. An earlier
 approval does not authorize a later destructive or external action. Verify the final
-state: exactly one healthy instance and volume, two separated endpoints, no cache on
-dynamic traffic, WSS connector health, exact route match, session identity pin, and
-expected public failure behavior.
+state: exactly one healthy instance and volume, distinct management/WSS and
+public-application endpoints, no cache on dynamic traffic, connector WSS health through
+management, exact route match, session identity pin, and expected public failure behavior.
 
 For the complete staged procedure, including connector enrollment, Kubernetes secret
 handling, rollback, and stop conditions, read [workflow.md](references/workflow.md).

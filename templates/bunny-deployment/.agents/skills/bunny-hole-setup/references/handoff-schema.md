@@ -20,23 +20,23 @@ completed handoff must identify immutable artifacts.
     "applicationId": "public-id",
     "containerName": "host",
     "region": "public-region",
-    "endpointIds": { "management": "public-id", "connector": "public-id" },
-    "pullZoneIds": { "management": "public-id", "connector": "public-id" },
+    "endpointIds": { "management": "public-id", "application": "public-id" },
+    "pullZoneIds": { "management": "public-id", "application": "public-id" },
     "pullZoneNames": {
-      "management": "generated-public-pull-zone-name",
-      "connector": "generated-connector-pull-zone-name"
+      "management": "generated-management-pull-zone-name",
+      "application": "generated-application-pull-zone-name"
     },
     "cdnDomains": {
-      "management": "public.b-cdn.net",
-      "connector": "connector.b-cdn.net"
+      "management": "management.b-cdn.net",
+      "application": "application.b-cdn.net"
     }
   },
   "edge": {
-    "managementHostname": "manage.example",
-    "connectorHostname": "connect.example",
+    "managementHostname": "bunny-hole.example.com",
     "routeHostnames": ["service.example"],
     "tls": "not-requested",
-    "dns": "external-not-verified"
+    "dns": "external-not-verified",
+    "managementWss": "not-verified"
   },
   "pendingManualItems": [
     "publish DNS and verify propagation before enabling hostname TLS"
@@ -48,9 +48,8 @@ completed handoff must identify immutable artifacts.
 Allowed values are resource IDs, generated Pull Zone names, public CDN domains, public
 hostnames, public keys, immutable image digests, version, region, route IDs,
 verification phrases, booleans describing verified settings, health timestamps, and a
-redacted target summary. Use `null` or omit an unknown value. Retain generated Pull Zone
-IDs and names from bootstrap so the full plan can prove it is adopting, not replacing,
-those zones.
+redacted target summary. Use `null` or omit an unknown value. Retain the generated management and application Pull Zone IDs and names from bootstrap
+so the full plan can prove it is adopting, not replacing, those zones.
 
 Reject a handoff containing an API key, backend credential, registry credential, owner
 or device private key, passkey response or credential ID, connector config, Kubernetes

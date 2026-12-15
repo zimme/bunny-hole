@@ -2,8 +2,7 @@
 //!
 //! **Internal and unpublished.** Wire revision 1 exists only so the host and connector
 //! built from the same tree can talk to each other. It is not a public API, carries no
-//! compatibility promise and may change without notice. It is independent of the old
-//! FRP or v1 wire contract.
+//! compatibility promise and may change without notice.
 //!
 //! This module is crate-independent, std-only, performs no I/O beyond reading from a
 //! caller-supplied [`std::io::Read`], and opens no sockets.

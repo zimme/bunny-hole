@@ -76,8 +76,8 @@ The dashboard does not report live forwarding yet.
 
 - [Owner tests](../../tests/owner.rs) use a synthetic authenticator against a real HTTP
   listener and SQLite, including replay, CSRF, activation, revocation and logout.
-- [Browser digest test](../../tests/dashboard_test.ts) and
+- [Browser digest test](../../tests/dashboard/digest.test.js) and
   [Rust digest test](../../src/owner/proof.rs) use a common command vector.
 - [Snapshot tests](../../src/api/server/devices.rs) check filter binding and replay.
-- [Image check](../../scripts/check-rust-image.sh) verifies asset delivery and listener
+- [Image check](../../scripts/check-image.sh) verifies asset delivery and listener
   isolation. Public HTTPS and physical authenticator tests remain open.

@@ -47,7 +47,7 @@ Credentials, state, binary plans, and private enrollment material stay out of th
 agent-visible path. Each live stage requires the documented explicit approval.
 
 1. **Prepare public inputs.** Provide the released `MAJOR.MINOR.0` version, tested image
-   digest, region, app name, management and connector hostnames, exact route hostnames,
+   digest, region, app name, management hostname, exact route hostnames,
    local origin summary, DNS ownership, and Terraform/dashboard preference.
 2. **Offline review.** Have the agent read the consumer template README and
    `docs/deployment-template.md` when present. Ask it to run formatting, backend-free
@@ -60,36 +60,36 @@ agent-visible path. Each live stage requires the documented explicit approval.
    reviewed commit and plan digest from the protected workflow, then gives a new
    explicit approval before entering them into the apply dispatch.
 4. **Edge and identity checkpoint.** After bootstrap imports the two
-   Magic-Container-generated Pull Zones, return its sanitized handoff with each actual
-   generated Pull Zone ID/name and CDN domain. Commit those exact values, then review a
-   separate full policy/DNS plan with hostname TLS disabled. The operator publishes and
-   verifies DNS (Bunny DNS records or external CNAME/alias records), then reviews a
+   Magic-Container-generated management and public Pull Zones, return its sanitized
+   handoff with each actual generated Pull Zone ID/name and CDN domain. Commit those exact
+   values, then review a separate full policy/DNS plan with hostname TLS disabled. The
+   operator publishes and verifies DNS (Bunny DNS records or external CNAME/alias records), then reviews a
    distinct TLS-stage plan that creates managed-TLS exact hostnames. The operator
    privately completes certificate validation, owner identity, passkey, and enrollment.
    Pause. Return only public hostnames/IDs, the verification phrase, route IDs, and
    health status.
 5. **Connector and verification.** In the private connector terminal, approve a
    least-privilege exact/suffix grant, create the exact route, and connect over WSS.
-   Test the exact hostname from another network. Verify one healthy instance, both
-   probes, image digest, no cache, endpoint separation, replacement behavior, and
-   documented 404/502/503 responses.
+   Test the exact hostname from another network. Verify one healthy instance, `/healthz`,
+   signed discovery, image digest, no cache, endpoint separation, replacement behavior,
+   and documented 404/502/503 responses.
 6. **Handoff.** Ask the agent to produce a sanitized record using the schema. Keep
    unresolved dashboard/DNS/TLS or registry items as `pending-manual-items`; do not
    claim `verified` until each requested check has evidence.
 
-The pinned provider can manage the application, adopted Pull Zones, WebSocket/cache
-policy, exact custom hostnames, managed TLS, and optional records in an existing Bunny
-DNS zone. It cannot atomically create and manage a Magic Container endpoint's
-side-effect Pull Zone: bootstrap therefore creates only the application, imports both
-generated zones, records their actual IDs/names, and stops. The template-pinned provider
+The pinned provider can manage the application, adopted management and public Pull Zones,
+WebSocket/cache policy, exact custom hostnames, managed TLS, and optional records in an
+existing Bunny DNS zone. It cannot atomically create and manage a Magic Container
+endpoint's side-effect Pull Zone: bootstrap therefore creates only the application,
+imports both generated zones, records their actual IDs/names, and stops. The template-pinned provider
 treats Pull Zone name as replacement-only, so the template fails a full plan unless the
 committed handoff names match the zones at its recorded IDs. The protected apply must
 reproduce both the reviewed commit and canonical plan digest. First review/apply policy
 and DNS with custom hostname TLS disabled; only after propagation is verified should a
 separately reviewed plan enable managed TLS. Use the dashboard only for provider gaps
 and certificate/DNS validation, and never claim a setting is verified without checking
-the deployed result. Endpoint renames require a separate review because they may
-recreate a Pull Zone.
+the deployed result. Management and public endpoint renames require a separate review
+because they may recreate a Pull Zone.
 
 ## Provisioning worker and key boundary
 

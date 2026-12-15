@@ -1,0 +1,39 @@
+services:
+  host:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /state:uid=65532,gid=65532,mode=0700,size=32m
+    environment:
+      BUNNY_HOLE_DOMAIN: example.test
+      BUNNY_HOLE_STATE_DIR: /state
+      BUNNY_HOLE_MANAGEMENT_LISTEN: 0.0.0.0:8080
+      BUNNY_HOLE_APPLICATION_LISTEN: 0.0.0.0:8081
+      # Exercise certificate discovery without publishing a UDP port.
+      BUNNY_HOLE_QUIC_LISTEN: 127.0.0.1:7443
+      BUNNY_HOLE_QUIC_AUTHORITY: quic.example.test:7443
+      BUNNY_HOLE_QUIC_EPHEMERAL: "true"
+      # Public RFC 8032 test vector for this isolated smoke test only.
+      BUNNY_HOLE_OWNER_PUBLIC_KEY: d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+    ports:
+      - "127.0.0.1::8080"
+      - "127.0.0.1::8081"
+
+  connector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: connector
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /state:uid=65532,gid=65532,mode=0700,size=32m
+    environment:
+      BUNNY_HOLE_STATE_DIR: /state
+    command: ["--help"]

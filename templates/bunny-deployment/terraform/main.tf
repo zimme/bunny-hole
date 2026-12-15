@@ -11,12 +11,12 @@ resource "bunnynet_compute_container_app" "host" {
   version = 2
 
   # This is intentionally a fixed topology. Bunny's autoscaling and dynamic-region
-  # features would break the process-local SQLite/FRP session ownership model.
+  # features would break the process-local SQLite/QUIC/WSS session ownership model.
   regions_allowed     = [var.region]
   regions_required    = [var.region]
   regions_max_allowed = 1
-  autoscaling_min     = 1
-  autoscaling_max     = 1
+  autoscaling_min     = var.replica_count
+  autoscaling_max     = var.replica_count
 
   container {
     name            = "host"
@@ -26,10 +26,10 @@ resource "bunnynet_compute_container_app" "host" {
     image_tag       = var.image_tag
     image_digest    = var.image_digest
 
-    # Endpoint blocks must remain sorted by name for provider 0.18.2. The connector
+    # Endpoint blocks must remain sorted by name for provider 0.18.2. The application
     # endpoint is first; references to endpoint[0]/endpoint[1] rely on this contract.
     endpoint {
-      name = "connector"
+      name = "application"
       type = "CDN"
 
       cdn {
@@ -39,12 +39,12 @@ resource "bunnynet_compute_container_app" "host" {
       port {
         # CDN endpoints use Bunny's TCP default; provider 0.18.2 rejects an
         # explicit protocols argument for endpoint type CDN.
-        container = 7000
+        container = 8081
       }
     }
 
     endpoint {
-      name = "public"
+      name = "management"
       type = "CDN"
 
       cdn {
@@ -60,23 +60,18 @@ resource "bunnynet_compute_container_app" "host" {
 
     # Environment blocks must remain sorted by name for provider 0.18.2.
     env {
-      name  = "BUNNY_HOLE_CONNECTOR_HOST"
-      value = var.connector_hostname
+      name  = "BUNNY_HOLE_APPLICATION_LISTEN"
+      value = "0.0.0.0:8081"
     }
 
     env {
-      name  = "BUNNY_HOLE_CONNECTOR_PORT"
-      value = "443"
+      name  = "BUNNY_HOLE_DOMAIN"
+      value = trimprefix(var.management_hostname, "bunny-hole.")
     }
 
     env {
-      name  = "BUNNY_HOLE_CONNECTOR_TRANSPORTS"
-      value = "wss"
-    }
-
-    env {
-      name  = "BUNNY_HOLE_LOG_FORMAT"
-      value = "json"
+      name  = "BUNNY_HOLE_MANAGEMENT_LISTEN"
+      value = "0.0.0.0:8080"
     }
 
     env {
@@ -85,13 +80,28 @@ resource "bunnynet_compute_container_app" "host" {
     }
 
     env {
-      name  = "BUNNY_HOLE_PUBLIC_URL"
-      value = "https://${var.management_hostname}"
+      name  = "BUNNY_HOLE_PUBLIC_HTTP"
+      value = "true"
     }
 
     env {
-      name  = "BUNNY_HOLE_REQUEST_TIMEOUT_MS"
-      value = tostring(var.request_timeout_ms)
+      name  = "BUNNY_HOLE_QUIC_AUTHORITY"
+      value = "${var.management_hostname}:7443"
+    }
+
+    env {
+      name  = "BUNNY_HOLE_QUIC_EPHEMERAL"
+      value = "true"
+    }
+
+    env {
+      name  = "BUNNY_HOLE_QUIC_LISTEN"
+      value = "127.0.0.1:7443"
+    }
+
+    env {
+      name  = "BUNNY_HOLE_STATE_DIR"
+      value = "/data/state"
     }
 
     liveness_probe {
@@ -119,7 +129,7 @@ resource "bunnynet_compute_container_app" "host" {
       success_threshold = 1
 
       http {
-        path            = "/readyz"
+        path            = "/healthz"
         expected_status = 200
       }
     }
@@ -134,14 +144,14 @@ resource "bunnynet_compute_container_app" "host" {
       success_threshold = 1
 
       http {
-        path            = "/readyz"
+        path            = "/healthz"
         expected_status = 200
       }
     }
 
     volumemount {
       name = "state"
-      path = "/var/lib/bunny-hole"
+      path = "/data"
     }
   }
 
@@ -154,16 +164,16 @@ resource "bunnynet_compute_container_app" "host" {
     prevent_destroy = true
 
     precondition {
-      condition     = length(local.all_hostnames) == length(var.application_hostnames) + 2
-      error_message = "management_hostname, connector_hostname, and application_hostnames must all be distinct; host routing is exact."
+      condition     = length(local.all_hostnames) == length(var.application_hostnames) + 1
+      error_message = "management_hostname and application_hostnames must all be distinct; host routing is exact."
     }
 
     precondition {
       condition = var.worker_dns_zone_domain == null ? true : alltrue([
-        for hostname in [var.management_hostname, var.connector_hostname] :
+        for hostname in [var.management_hostname] :
         !(hostname == var.worker_dns_zone_domain || endswith(hostname, ".${var.worker_dns_zone_domain}"))
       ])
-      error_message = "The management and connector hostnames are Terraform-owned and reserved; they may not be inside worker_dns_zone_domain."
+      error_message = "The management hostname is Terraform-owned and reserved; they may not be inside worker_dns_zone_domain."
     }
 
     precondition {
@@ -181,22 +191,22 @@ resource "bunnynet_compute_container_app" "host" {
 # `name` is replacement-only in BunnyWay/bunnynet 0.18.2, so the bootstrap imports the
 # generated resources under sentinel configuration and records their actual IDs/names.
 # A full plan verifies the recorded identity before it can produce an applicable change.
-data "bunnynet_pullzone" "public_adopted" {
+data "bunnynet_pullzone" "management_adopted" {
   count = local.pullzone_adoption_handoff_complete ? 1 : 0
-  id    = try(tonumber(var.public_pullzone_id), 0)
+  id    = try(tonumber(var.management_pullzone_id), 0)
 }
 
-data "bunnynet_pullzone" "connector_adopted" {
+data "bunnynet_pullzone" "application_adopted" {
   count = local.pullzone_adoption_handoff_complete ? 1 : 0
-  id    = try(tonumber(var.connector_pullzone_id), 0)
+  id    = try(tonumber(var.application_pullzone_id), 0)
 }
 
 resource "terraform_data" "pullzone_adoption" {
   input = {
-    connector_id   = var.connector_pullzone_id
-    connector_name = var.connector_pullzone_name
-    public_id      = var.public_pullzone_id
-    public_name    = var.public_pullzone_name
+    application_id   = var.application_pullzone_id
+    application_name = var.application_pullzone_name
+    management_id    = var.management_pullzone_id
+    management_name  = var.management_pullzone_name
   }
 
   lifecycle {
@@ -211,34 +221,34 @@ resource "terraform_data" "pullzone_adoption" {
     # same Bunny account. `try` keeps sentinel-era targeted bootstrap/import valid.
     precondition {
       condition = !local.pullzone_adoption_handoff_complete || (
-        try(tonumber(var.public_pullzone_id), -1) == bunnynet_compute_container_app.host.container[0].endpoint[1].cdn[0].pullzone_id &&
-        try(tonumber(var.connector_pullzone_id), -1) == bunnynet_compute_container_app.host.container[0].endpoint[0].cdn[0].pullzone_id
+        try(tonumber(var.management_pullzone_id), -1) == bunnynet_compute_container_app.host.container[0].endpoint[1].cdn[0].pullzone_id &&
+        try(tonumber(var.application_pullzone_id), -1) == bunnynet_compute_container_app.host.container[0].endpoint[0].cdn[0].pullzone_id
       )
-      error_message = "Full convergence is blocked: the committed Pull Zone IDs must be the exact IDs generated for this application's public and connector endpoints. Re-run bootstrap_handoff; do not copy IDs from another application or swap endpoints."
+      error_message = "Full convergence is blocked: the committed Pull Zone IDs must be the exact IDs generated for this application's management and application endpoints. Re-run bootstrap_handoff; do not copy IDs from another application or swap endpoints."
     }
 
     precondition {
       condition = !local.pullzone_adoption_handoff_complete || (
-        var.public_pullzone_id != var.connector_pullzone_id &&
-        var.public_pullzone_name != var.connector_pullzone_name
+        var.management_pullzone_id != var.application_pullzone_id &&
+        var.management_pullzone_name != var.application_pullzone_name
       )
-      error_message = "Full convergence is blocked: public and connector Pull Zone IDs and names must be distinct. Re-run bootstrap_handoff; one Pull Zone may not serve both roles."
+      error_message = "Full convergence is blocked: management and application Pull Zone IDs and names must be distinct. Re-run bootstrap_handoff; one Pull Zone may not serve both roles."
     }
 
     precondition {
       condition = (
         !local.pullzone_adoption_handoff_complete ||
-        try(data.bunnynet_pullzone.public_adopted[0].name, null) == var.public_pullzone_name
+        try(data.bunnynet_pullzone.management_adopted[0].name, null) == var.management_pullzone_name
       )
-      error_message = "Full convergence is blocked: public_pullzone_name does not match the generated Pull Zone at public_pullzone_id. Copy the exact bootstrap_handoff value; a Pull Zone rename is replacement-only."
+      error_message = "Full convergence is blocked: management_pullzone_name does not match the generated Pull Zone at management_pullzone_id. Copy the exact bootstrap_handoff value; a Pull Zone rename is replacement-only."
     }
 
     precondition {
       condition = (
         !local.pullzone_adoption_handoff_complete ||
-        try(data.bunnynet_pullzone.connector_adopted[0].name, null) == var.connector_pullzone_name
+        try(data.bunnynet_pullzone.application_adopted[0].name, null) == var.application_pullzone_name
       )
-      error_message = "Full convergence is blocked: connector_pullzone_name does not match the generated Pull Zone at connector_pullzone_id. Copy the exact bootstrap_handoff value; a Pull Zone rename is replacement-only."
+      error_message = "Full convergence is blocked: application_pullzone_name does not match the generated Pull Zone at application_pullzone_id. Copy the exact bootstrap_handoff value; a Pull Zone rename is replacement-only."
     }
   }
 }
@@ -246,8 +256,8 @@ resource "terraform_data" "pullzone_adoption" {
 # The Magic Containers application creates these CDN Pull Zones as a side effect of
 # the two CDN endpoints above. Keep these declarations for post-bootstrap adoption:
 # first target-apply the app, then import each auto-created Pull Zone (see README).
-resource "bunnynet_pullzone" "connector" {
-  name = var.connector_pullzone_name
+resource "bunnynet_pullzone" "application" {
+  name = var.application_pullzone_name
 
   cache_enabled              = false
   cache_errors               = false
@@ -255,8 +265,7 @@ resource "bunnynet_pullzone" "connector" {
   safehop_enabled            = false
   safehop_retry_count        = 0
   strip_cookies              = false
-  websockets_enabled         = true
-  websockets_max_connections = var.connector_websocket_limit
+  websockets_enabled         = false
 
   origin {
     type                  = "ComputeContainer"
@@ -279,16 +288,16 @@ resource "bunnynet_pullzone" "connector" {
     # The sentinel branch deliberately remains true for target-bootstrap/import.
     precondition {
       condition = !local.pullzone_adoption_handoff_complete || (
-        try(tonumber(var.connector_pullzone_id), -1) == bunnynet_compute_container_app.host.container[0].endpoint[0].cdn[0].pullzone_id &&
-        try(data.bunnynet_pullzone.connector_adopted[0].name, null) == var.connector_pullzone_name
+        try(tonumber(var.application_pullzone_id), -1) == bunnynet_compute_container_app.host.container[0].endpoint[0].cdn[0].pullzone_id &&
+        try(data.bunnynet_pullzone.application_adopted[0].name, null) == var.application_pullzone_name
       )
-      error_message = "Connector Pull Zone convergence is blocked: the committed ID/name must exactly match the generated connector Pull Zone. Re-run bootstrap_handoff instead of renaming a Pull Zone."
+      error_message = "Application Pull Zone convergence is blocked: the committed ID/name must exactly match the generated application Pull Zone. Re-run bootstrap_handoff instead of renaming a Pull Zone."
     }
   }
 }
 
-resource "bunnynet_pullzone" "public" {
-  name = var.public_pullzone_name
+resource "bunnynet_pullzone" "management" {
+  name = var.management_pullzone_name
 
   cache_enabled              = false
   cache_errors               = false
@@ -296,7 +305,8 @@ resource "bunnynet_pullzone" "public" {
   safehop_enabled            = false
   safehop_retry_count        = 0
   strip_cookies              = false
-  websockets_enabled         = false
+  websockets_enabled         = true
+  websockets_max_connections = var.management_websocket_limit
 
   origin {
     type                  = "ComputeContainer"
@@ -314,23 +324,42 @@ resource "bunnynet_pullzone" "public" {
   lifecycle {
     prevent_destroy = true
 
-    # See the connector Pull Zone guard above. This is resource-local so a wrong
-    # public handoff fails at the resource precondition rather than becoming an
+    # See the application Pull Zone guard above. This is resource-local so a wrong
+    # management handoff fails at the resource precondition rather than becoming an
     # applicable replacement-only rename.
     precondition {
       condition = !local.pullzone_adoption_handoff_complete || (
-        try(tonumber(var.public_pullzone_id), -1) == bunnynet_compute_container_app.host.container[0].endpoint[1].cdn[0].pullzone_id &&
-        try(data.bunnynet_pullzone.public_adopted[0].name, null) == var.public_pullzone_name
+        try(tonumber(var.management_pullzone_id), -1) == bunnynet_compute_container_app.host.container[0].endpoint[1].cdn[0].pullzone_id &&
+        try(data.bunnynet_pullzone.management_adopted[0].name, null) == var.management_pullzone_name
       )
-      error_message = "Public Pull Zone convergence is blocked: the committed ID/name must exactly match the generated public Pull Zone. Re-run bootstrap_handoff instead of renaming a Pull Zone."
+      error_message = "Management Pull Zone convergence is blocked: the committed ID/name must exactly match the generated management Pull Zone. Re-run bootstrap_handoff instead of renaming a Pull Zone."
     }
   }
 }
 
-resource "bunnynet_pullzone_hostname" "public" {
-  for_each = var.enable_hostname_tls ? local.public_hostnames : toset([])
+resource "bunnynet_pullzone_hostname" "management" {
+  count = var.enable_hostname_tls ? 1 : 0
 
-  pullzone    = bunnynet_pullzone.public.id
+  pullzone    = bunnynet_pullzone.management.id
+  name        = var.management_hostname
+  tls_enabled = true
+  force_ssl   = true
+
+  lifecycle {
+    prevent_destroy = true
+
+    precondition {
+      condition = var.dns_zone_domain == null ? true : (
+        var.management_hostname == var.dns_zone_domain || endswith(var.management_hostname, ".${var.dns_zone_domain}")
+      )
+      error_message = "The management hostname must be the existing dns_zone_domain or one of its subdomains when Bunny DNS linking is enabled."
+    }
+  }
+}
+
+resource "bunnynet_pullzone_hostname" "application" {
+  for_each    = var.enable_hostname_tls ? var.application_hostnames : toset([])
+  pullzone    = bunnynet_pullzone.application.id
   name        = each.value
   tls_enabled = true
   force_ssl   = true
@@ -342,26 +371,7 @@ resource "bunnynet_pullzone_hostname" "public" {
       condition = var.dns_zone_domain == null ? true : (
         each.value == var.dns_zone_domain || endswith(each.value, ".${var.dns_zone_domain}")
       )
-      error_message = "Every public hostname must be the existing dns_zone_domain or one of its subdomains when Bunny DNS linking is enabled."
-    }
-  }
-}
-
-resource "bunnynet_pullzone_hostname" "connector" {
-  count       = var.enable_hostname_tls ? 1 : 0
-  pullzone    = bunnynet_pullzone.connector.id
-  name        = var.connector_hostname
-  tls_enabled = true
-  force_ssl   = true
-
-  lifecycle {
-    prevent_destroy = true
-
-    precondition {
-      condition = var.dns_zone_domain == null ? true : (
-        var.connector_hostname == var.dns_zone_domain || endswith(var.connector_hostname, ".${var.dns_zone_domain}")
-      )
-      error_message = "connector_hostname must be the existing dns_zone_domain or one of its subdomains when Bunny DNS linking is enabled."
+      error_message = "Every application hostname must be the existing dns_zone_domain or one of its subdomains when Bunny DNS linking is enabled."
     }
   }
 }

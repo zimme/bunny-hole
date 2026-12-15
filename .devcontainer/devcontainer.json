@@ -1,5 +1,5 @@
 {
-  "name": "bunny-hole",
+  "name": "Bunny Hole",
   "initializeCommand": ["sh", ".devcontainer/initialize.sh"],
   "dockerComposeFile": "../compose.yaml",
   "service": "development",
@@ -16,16 +16,16 @@
   "customizations": {
     "vscode": {
       "extensions": [
-        "denoland.vscode-deno",
+        "rust-lang.rust-analyzer",
         "github.copilot",
         "github.copilot-chat",
         "github.vscode-github-actions",
         "streetsidesoftware.code-spell-checker"
       ],
       "settings": {
-        "deno.enable": true,
-        "editor.defaultFormatter": "denoland.vscode-deno",
-        "editor.formatOnSave": true
+        "editor.defaultFormatter": "rust-lang.rust-analyzer",
+        "editor.formatOnSave": true,
+        "rust-analyzer.check.command": "clippy"
       }
     }
   }

@@ -52,7 +52,7 @@ else
     echo 'Initial bootstrap is required; run Plan deployment with operation=bootstrap first.' >&2
     exit 1
   fi
-  for zone in public connector; do
+  for zone in management application; do
     terraform -chdir=terraform state show "bunnynet_pullzone.${zone}" >/dev/null 2>&1 || {
       echo "Pull Zone ${zone} is not adopted; run Plan deployment with operation=bootstrap first." >&2
       exit 1
@@ -113,8 +113,8 @@ adopt_pullzone() {
   fi
 }
 
-adopt_pullzone bunnynet_pullzone.public bootstrap_public_pullzone_id
-adopt_pullzone bunnynet_pullzone.connector bootstrap_connector_pullzone_id
+adopt_pullzone bunnynet_pullzone.management bootstrap_management_pullzone_id
+adopt_pullzone bunnynet_pullzone.application bootstrap_application_pullzone_id
 {
   echo '## Safe bootstrap handoff'
   terraform -chdir=terraform output -json bootstrap_handoff | jq -S .

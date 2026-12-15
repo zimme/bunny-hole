@@ -7,309 +7,248 @@ on:
 permissions:
   contents: read
 
-env:
-  COMPOSE_BAKE: "false"
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: Release
-    env:
-      BUNNY_HOLE_ENVIRONMENT_NAME: release-validation
-      COMPOSE_PARALLEL_LIMIT: "1"
-      RELEASE_TAG: ${{ github.ref_name }}
     permissions:
       contents: write
       packages: write
       id-token: write
       attestations: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      HOST_IMAGE: ghcr.io/${{ github.repository }}-host
+      CONNECTOR_IMAGE: ghcr.io/${{ github.repository }}-connector
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Validate ComVer tag shape
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          [[ "$TAG" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.0(-rc\.[1-9][0-9]*)?$ ]] || {
-            echo "ComVer releases use MAJOR.MINOR.0 or MAJOR.MINOR.0-rc.N" >&2
-            exit 1
-          }
+
       - name: Require a reviewed default-branch commit
         run: git merge-base --is-ancestor HEAD origin/main
-      - uses: ./.github/actions/rootlesskit-apparmor
+
+      - name: Validate immutable release tag and Cargo version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: sh scripts/check-release.sh "$TAG"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: sh scripts/check-dashboard.sh
+
+      - name: Check product and deployment inputs
+        run: |
+          sh scripts/check-product.sh
+          sh scripts/check-workflows.sh templates/bunny-deployment/.github/workflows
+          cd templates/bunny-deployment
+          python3 scripts/check_contract.py
+          python3 scripts/test_contract.py
+          python3 scripts/test_workflows.py
+
+      - name: Test release tag guard
+        run: sh tests/check_release_test.sh
+
+      - name: Validate source and release history in the pinned toolchain
+        env:
+          WORKSPACE: ${{ github.workspace }}
+        run: |
+          docker run --rm \
+            --volume "$WORKSPACE:/workspace" \
+            --workdir /workspace \
+            rust:1.93.1-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea \
+            sh -ec 'rustup component add clippy rustfmt && sh scripts/check-rust.sh'
+
+      - name: Build and verify the exact amd64 release images
+        run: |
+          sh scripts/check-image.sh "$RUNNER_TEMP/host-image-id" "$RUNNER_TEMP/connector-image-id"
+          host_id="$(cat "$RUNNER_TEMP/host-image-id")"
+          connector_id="$(cat "$RUNNER_TEMP/connector-image-id")"
+          [[ "$host_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$connector_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$host_id")" = linux/amd64
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$connector_id")" = linux/amd64
+          echo "host_id=$host_id" >> "$GITHUB_ENV"
+          echo "connector_id=$connector_id" >> "$GITHUB_ENV"
+
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Initialize Compose workspace
-        run: sh .devcontainer/initialize.sh
-      - name: Run the authoritative validation
-        uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3
-        env:
-          # Keep the generated Dockerfile inside the checkout for Bake.
-          TMPDIR: ${{ github.workspace }}/.devcontainer/.tmp
-        with:
-          configFile: .devcontainer/devcontainer.json
-          cacheFrom: ghcr.io/${{ github.repository }}-devcontainer:cache
-          push: never
-          env: |
-            CI
-            BUNNY_HOLE_ENVIRONMENT_NAME
-            COMPOSE_PARALLEL_LIMIT
-            RELEASE_TAG
-          runCmd: >-
-            deno task validate &&
-            deno task release:check "$RELEASE_TAG" &&
-            deno task release:artifacts
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Refuse to overwrite released OCI versions
+
+      - name: Refuse to overwrite published images or a GitHub release
         env:
-          VERSION: ${{ github.ref_name }}
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for image in \
-            "ghcr.io/${GITHUB_REPOSITORY}-host:${VERSION}" \
-            "ghcr.io/${GITHUB_REPOSITORY}-connector:${VERSION}"; do
+          for image in "$HOST_IMAGE:$TAG" "$CONNECTOR_IMAGE:$TAG"; do
             if output="$(docker buildx imagetools inspect "$image" 2>&1)"; then
               echo "Refusing to overwrite released image $image" >&2
               exit 1
             fi
             case "$output" in
-              *"manifest unknown"*|*"not found"*) ;;
-              *)
-                echo "Unable to prove that $image is unpublished" >&2
-                echo "$output" >&2
-                exit 1
-                ;;
+              *"manifest unknown"*|*"not found"*|*"no such manifest"*) ;;
+              *) echo "Unable to prove that $image is unpublished" >&2; echo "$output" >&2; exit 1 ;;
             esac
           done
-      - name: Test and publish the Rust evaluation host
-        if: contains(github.ref_name, '-rc.')
-        id: rust_host
-        run: |
-          repo="ghcr.io/${GITHUB_REPOSITORY}-rust-host"
-          ref="$repo:$RELEASE_TAG"
-          if result="$(docker buildx imagetools inspect "$ref" 2>&1)"; then
-            echo "Refusing to overwrite $ref" >&2
+          if output="$(gh release view "$TAG" 2>&1)"; then
+            echo "Refusing to overwrite GitHub release $TAG" >&2
             exit 1
           fi
-          case "$result" in
-            *"manifest unknown"*|*"$ref: not found"*) ;;
-            *) echo "Unable to verify that $ref is unpublished" >&2; exit 1 ;;
+          case "$output" in
+            *"HTTP 404"*|*"release not found"*) ;;
+            *) echo "Unable to prove that GitHub release $TAG is unpublished" >&2; echo "$output" >&2; exit 1 ;;
           esac
-          sh scripts/check-rust-image.sh "$RUNNER_TEMP/rust-image-id"
-          tested="$(cat "$RUNNER_TEMP/rust-image-id")"
-          docker tag "$tested" "$ref"
-          docker push "$ref" > "$RUNNER_TEMP/rust-push"
-          digest="$(awk '$2 == "digest:" {print $3}' "$RUNNER_TEMP/rust-push")"
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          docker pull "$repo@$digest"
-          test "$(docker image inspect --format '{{.Id}}' "$repo@$digest")" = "$tested"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - name: Attest the Rust evaluation host
-        if: contains(github.ref_name, '-rc.')
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
-        with:
-          subject-name: ghcr.io/${{ github.repository }}-rust-host
-          subject-digest: ${{ steps.rust_host.outputs.digest }}
-          push-to-registry: true
-      - name: Build and publish host
-        id: host
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          target: host-runtime
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ghcr.io/${{ github.repository }}-host:${{ github.ref_name }}
-            ghcr.io/${{ github.repository }}-host:sha-${{ github.sha }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}-host:buildcache
-          cache-to: type=registry,ref=ghcr.io/${{ github.repository }}-host:buildcache,mode=max
-          sbom: true
-          provenance: mode=max
-      - name: Build and publish connector
-        id: connector
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          target: connector-runtime
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ghcr.io/${{ github.repository }}-connector:${{ github.ref_name }}
-            ghcr.io/${{ github.repository }}-connector:sha-${{ github.sha }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}-connector:buildcache
-          cache-to: type=registry,ref=ghcr.io/${{ github.repository }}-connector:buildcache,mode=max
-          sbom: true
-          provenance: mode=max
-      - name: Smoke exact published digests
+
+      - name: Publish the tested images by immutable version tag
+        id: publish
         env:
-          HOST_IMAGE: ghcr.io/${{ github.repository }}-host@${{ steps.host.outputs.digest }}
-          CONNECTOR_IMAGE: ghcr.io/${{ github.repository }}-connector@${{ steps.connector.outputs.digest }}
+          TAG: ${{ github.ref_name }}
         run: |
-          for image in "$HOST_IMAGE" "$CONNECTOR_IMAGE"; do
-            docker pull "$image"
-            test "$(docker inspect --format '{{.Config.User}}' "$image")" != "0"
-            test "$(docker inspect --format '{{.Config.User}}' "$image")" != "root"
-          done
-          docker run --rm "$CONNECTOR_IMAGE" --version
-      - name: Exercise the exact published images end to end
-        uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3
-        env:
-          # Keep the generated Dockerfile inside the checkout for Bake.
-          TMPDIR: ${{ github.workspace }}/.devcontainer/.tmp
-          BUNNY_HOLE_HOST_IMAGE: ghcr.io/${{ github.repository }}-host@${{ steps.host.outputs.digest }}
-          BUNNY_HOLE_CONNECTOR_IMAGE: ghcr.io/${{ github.repository }}-connector@${{ steps.connector.outputs.digest }}
-        with:
-          configFile: .devcontainer/devcontainer.json
-          cacheFrom: ghcr.io/${{ github.repository }}-devcontainer:cache
-          push: never
-          env: |
-            CI
-            BUNNY_HOLE_ENVIRONMENT_NAME
-            COMPOSE_PARALLEL_LIMIT
-            BUNNY_HOLE_HOST_IMAGE
-            BUNNY_HOLE_CONNECTOR_IMAGE
-          runCmd: deno task integration
-      - name: Initialize runner-owned SBOM output
-        run: mkdir -p dist/release-sboms
+          docker tag "$host_id" "$HOST_IMAGE:$TAG"
+          docker tag "$connector_id" "$CONNECTOR_IMAGE:$TAG"
+          host_push="$(docker push "$HOST_IMAGE:$TAG")"
+          connector_push="$(docker push "$CONNECTOR_IMAGE:$TAG")"
+          host_digest="$(printf '%s\n' "$host_push" | awk '/digest:/ {print $3; exit}')"
+          connector_digest="$(printf '%s\n' "$connector_push" | awk '/digest:/ {print $3; exit}')"
+          [[ "$host_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$connector_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker pull "$HOST_IMAGE@$host_digest"
+          docker pull "$CONNECTOR_IMAGE@$connector_digest"
+          test "$(docker image inspect --format '{{.Id}}' "$HOST_IMAGE@$host_digest")" = "$host_id"
+          test "$(docker image inspect --format '{{.Id}}' "$CONNECTOR_IMAGE@$connector_digest")" = "$connector_id"
+          {
+            echo "host_digest=$host_digest"
+            echo "connector_digest=$connector_digest"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Prepare SBOM output directory
+        run: mkdir -p dist/sbom
       - name: Generate host SPDX SBOM
         uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
         with:
-          image: ghcr.io/${{ github.repository }}-host@${{ steps.host.outputs.digest }}
+          image: ${{ env.HOST_IMAGE }}@${{ steps.publish.outputs.host_digest }}
+          upload-artifact: false
+          upload-release-assets: false
           format: spdx-json
-          output-file: dist/release-sboms/bunny-hole-host-${{ github.ref_name }}.spdx.json
+          output-file: dist/sbom/bunny-hole-host.spdx.json
+
       - name: Generate connector SPDX SBOM
         uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
         with:
-          image: ghcr.io/${{ github.repository }}-connector@${{ steps.connector.outputs.digest }}
+          image: ${{ env.CONNECTOR_IMAGE }}@${{ steps.publish.outputs.connector_digest }}
+          upload-artifact: false
+          upload-release-assets: false
           format: spdx-json
-          output-file: dist/release-sboms/bunny-hole-connector-${{ github.ref_name }}.spdx.json
+          output-file: dist/sbom/bunny-hole-connector.spdx.json
+
       - name: Attest host image provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-name: ghcr.io/${{ github.repository }}-host
-          subject-digest: ${{ steps.host.outputs.digest }}
+          subject-name: ${{ env.HOST_IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.host_digest }}
           push-to-registry: true
+
       - name: Attest connector image provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-name: ghcr.io/${{ github.repository }}-connector
-          subject-digest: ${{ steps.connector.outputs.digest }}
+          subject-name: ${{ env.CONNECTOR_IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.connector_digest }}
           push-to-registry: true
+
       - name: Attest host SBOM
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-name: ghcr.io/${{ github.repository }}-host
-          subject-digest: ${{ steps.host.outputs.digest }}
-          sbom-path: dist/release-sboms/bunny-hole-host-${{ github.ref_name }}.spdx.json
+          subject-name: ${{ env.HOST_IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.host_digest }}
+          predicate-type: https://spdx.dev/Document
+          predicate-path: dist/sbom/bunny-hole-host.spdx.json
           push-to-registry: true
+
       - name: Attest connector SBOM
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-name: ghcr.io/${{ github.repository }}-connector
-          subject-digest: ${{ steps.connector.outputs.digest }}
-          sbom-path: dist/release-sboms/bunny-hole-connector-${{ github.ref_name }}.spdx.json
+          subject-name: ${{ env.CONNECTOR_IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.connector_digest }}
+          predicate-type: https://spdx.dev/Document
+          predicate-path: dist/sbom/bunny-hole-connector.spdx.json
           push-to-registry: true
-      - name: Package the version-bound deployment template
-        uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3
+
+      - name: Extract release binaries from the tested images
         env:
-          # Keep the generated Dockerfile inside the checkout for Bake.
-          TMPDIR: ${{ github.workspace }}/.devcontainer/.tmp
-        with:
-          configFile: .devcontainer/devcontainer.json
-          cacheFrom: ghcr.io/${{ github.repository }}-devcontainer:cache
-          push: never
-          env: |
-            RELEASE_TAG
-            RELEASE_COMMIT=${{ github.sha }}
-            RELEASE_REPOSITORY=${{ github.repository }}
-            HOST_DIGEST=${{ steps.host.outputs.digest }}
-            CONNECTOR_DIGEST=${{ steps.connector.outputs.digest }}
-          runCmd: deno task release:deployment-template
-      - name: Attest release files
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist/release
+          mkdir -p dist/bunny-hole-deployment
+          git archive HEAD:templates/bunny-deployment | tar -xf - -C dist/bunny-hole-deployment
+          cp LICENSE dist/bunny-hole-deployment/
+          jq -n --arg version "$TAG" --arg host_image "$HOST_IMAGE" \
+            --arg host_digest "${{ steps.publish.outputs.host_digest }}" \
+            '{version: $version, host_image: $host_image, host_digest: $host_digest}' \
+            > dist/bunny-hole-deployment/release.json
+          tar -czf dist/release/bunny-hole-deployment.tar.gz -C dist bunny-hole-deployment
+          host_container="$(docker create "$host_id")"
+          connector_container="$(docker create "$connector_id")"
+          trap 'docker rm -f "$host_container" "$connector_container" >/dev/null 2>&1 || true' EXIT
+          docker cp "$host_container:/usr/local/bin/bunny-hole-host" "dist/release/bunny-hole-host-linux-amd64"
+          docker cp "$connector_container:/usr/local/bin/bunny-hole" "dist/release/bunny-hole-linux-amd64"
+          cp LICENSE third_party/webpki-roots.LICENSE dist/release/
+          chmod 0755 dist/release/bunny-hole-host-linux-amd64 dist/release/bunny-hole-linux-amd64
+          (cd dist/release && sha256sum bunny-hole-host-linux-amd64 bunny-hole-linux-amd64 bunny-hole-deployment.tar.gz LICENSE webpki-roots.LICENSE > SHA256SUMS)
+          printf 'Bunny Hole %s\nCommit %s\nHost image %s@%s\nConnector image %s@%s\n' \
+            "$TAG" "$GITHUB_SHA" "$HOST_IMAGE" "${{ steps.publish.outputs.host_digest }}" \
+            "$CONNECTOR_IMAGE" "${{ steps.publish.outputs.connector_digest }}" > dist/release/BUILD-INFO.txt
+
+      - name: Attest release binaries and checksums
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: |
-            dist/release/*
-            dist/release-sboms/*
-      - name: Publish the connector library to JSR
-        uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3
+            dist/release/bunny-hole-host-linux-amd64
+            dist/release/bunny-hole-linux-amd64
+            dist/release/bunny-hole-deployment.tar.gz
+            dist/release/SHA256SUMS
+            dist/release/BUILD-INFO.txt
+
+      - name: Generate release notes
         env:
-          # Keep the generated Dockerfile inside the checkout for Bake.
-          TMPDIR: ${{ github.workspace }}/.devcontainer/.tmp
-        with:
-          configFile: .devcontainer/devcontainer.json
-          cacheFrom: ghcr.io/${{ github.repository }}-devcontainer:cache
-          push: never
-          # Forward only the short-lived OIDC request and public provenance inputs.
-          inheritEnv: false
-          env: |
-            CI
-            BUNNY_HOLE_ENVIRONMENT_NAME
-            COMPOSE_PARALLEL_LIMIT
-            RELEASE_TAG
-            ACTIONS_ID_TOKEN_REQUEST_URL
-            ACTIONS_ID_TOKEN_REQUEST_TOKEN
-            GITHUB_ACTIONS
-            GITHUB_EVENT_NAME
-            GITHUB_REF
-            GITHUB_REPOSITORY
-            GITHUB_REPOSITORY_ID
-            GITHUB_REPOSITORY_OWNER_ID
-            GITHUB_RUN_ATTEMPT
-            GITHUB_RUN_ID
-            GITHUB_SERVER_URL
-            GITHUB_SHA
-            GITHUB_WORKFLOW_REF
-            RUNNER_ENVIRONMENT
-          runCmd: deno task release:publish-package
-      - name: Generate Conventional Commit release notes
-        env:
-          HOST_DIGEST: ${{ steps.host.outputs.digest }}
-          CONNECTOR_DIGEST: ${{ steps.connector.outputs.digest }}
-          RUST_DIGEST: ${{ steps.rust_host.outputs.digest }}
+          TAG: ${{ github.ref_name }}
+          HOST_DIGEST: ${{ steps.publish.outputs.host_digest }}
+          CONNECTOR_DIGEST: ${{ steps.publish.outputs.connector_digest }}
         run: |
           previous="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
           range="${previous:+${previous}..}HEAD"
           {
-            echo "## Changes"
-            git log "$range" --format='- %s (%h)' --grep='^\(feat\|fix\|docs\|perf\|refactor\)(\|^\(feat\|fix\|docs\|perf\|refactor\):'
+            echo '## Changes'
+            git log "$range" --format='- %s (%h)' --extended-regexp --grep='^(feat|fix|docs|perf|refactor)(\([^)]+\))?!?:'
             echo
-            if [ -n "$RUST_DIGEST" ]; then
-              echo "Rust management evaluation only (Linux amd64, outside the deployment archive)"
-              echo "ghcr.io/${GITHUB_REPOSITORY}-rust-host@${RUST_DIGEST}"
-            fi
-            echo "## OCI images"
+            echo '## Published images (Linux amd64)'
             echo '```text'
-            echo "ghcr.io/${GITHUB_REPOSITORY}-host@${HOST_DIGEST}"
-            echo "ghcr.io/${GITHUB_REPOSITORY}-connector@${CONNECTOR_DIGEST}"
+            echo "$HOST_IMAGE@$HOST_DIGEST"
+            echo "$CONNECTOR_IMAGE@$CONNECTOR_DIGEST"
             echo '```'
             echo
-            echo "The same connector library version is published as @zimme/bunny-hole on JSR. npm registry publication is deferred. Candidates are not stable releases."
-            echo "The deployment archive includes the complete template and release.json with these exact image digests. Verify its GitHub artifact attestation before extraction."
+            echo 'The release binaries are provided for Linux amd64 only. Their checksums and build provenance are included.'
+            case "$TAG" in *-rc.*) echo 'This is an evaluation release candidate.' ;; esac
           } > release-notes.md
+
       - name: Create GitHub release
         env:
+          TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           channel_flags=()
-          if [[ "$RELEASE_TAG" == *-rc.* ]]; then
-            channel_flags=(--prerelease --latest=false)
-          fi
-          gh release create "$RELEASE_TAG" \
-            dist/release/* \
-            dist/release-sboms/* \
-            --verify-tag --title "Bunny Hole $RELEASE_TAG" \
+          if [[ "$TAG" == *-rc.* ]]; then channel_flags=(--prerelease --latest=false); fi
+          gh release create "$TAG" \
+            dist/release/* dist/sbom/* \
+            --verify-tag --title "Bunny Hole $TAG" \
             --notes-file release-notes.md "${channel_flags[@]}"
-      - name: Tear down release validation environment
-        if: always()
-        run: |
-          if [ -f .env ]; then
-            docker compose --profile development down --volumes --remove-orphans
-          fi

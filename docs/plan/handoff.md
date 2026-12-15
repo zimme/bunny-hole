@@ -1,12 +1,12 @@
 # Coordinator handoff
 
-State at the end of the first coordination session (2026-12-13). Read this with the
+Updated 2026-12-15. Read this with the
 [queue](README.md). The queue rows carry the evidence links; this page carries what the
 rows do not: decisions, open risks, human steps and working practice.
 
 ## Current integration checkpoint
 
-The [Rust image check](../../scripts/check-rust-image.sh) runs discovery and health on
+The [production image check](../../scripts/check-image.sh) runs discovery and health on
 separate management and application sockets with a non-root host. The
 [client TLS test](../../src/client/tests.rs) covers pinning and pending enrollment, and
 the [process test](../../tests/control.rs) exercises signed enrollment status.
@@ -24,10 +24,9 @@ request. A grant alone exposes no service. The host drains durable disconnect wo
 startup, after device revocation and every two seconds to recover abandoned requests.
 The dashboard lists active grants and supports individual grant revocation. It also
 [reviews pending requests](control.md#owner-route-decisions) with a fresh passkey proof
-per decision. The [foreground QUIC connector](../development.md#rust-connector-check)
+per decision. The [foreground QUIC connector](../development.md#connector-check)
 authenticates and monitors a session. It carries device requests, queries and releases
-from the [local socket](../../src/client/ipc.rs). The evaluation workflow also publishes
-the tested Rust host image. The Release environment has one required reviewer and
+from the [local socket](../../src/client/ipc.rs). The release workflow targets the tested host and connector images. The Release environment has one required reviewer and
 permits stable and evaluation tags. Recheck those protections before tagging.
 
 ### Hosted evaluation on 2026-12-14
@@ -68,12 +67,13 @@ immediately after release. The connector and disposable origin were stopped. Thi
 covered a manually provisioned CDN hostname and connector WSS. Viewer WebSocket upgrades
 remain unverified.
 
-### Release maintenance
+### Single release path
 
-Migrate both SBOM steps in the [release workflow](../../.github/workflows/release.yml)
-from [the deprecated wrapper](https://github.com/actions/attest-sbom) to a commit-pinned
-`actions/attest`. Preserve the exact image subjects, digests and SBOM inputs. Check the
-workflow policy and verify both attestations on the next approved evaluation release.
+Cargo.toml sets one version for the CLI and host. The [image check](../../scripts/check-image.sh)
+builds both production targets. The [release workflow](../../.github/workflows/release.yml)
+is responsible for publishing the tested IDs and attesting both images. Verify the
+resulting digests and SBOMs after human approval. The previous rc.9 tag is immutable.
+See [development](../development.md) for all current commands.
 
 The sections below record earlier checkpoints and their original assignments.
 
@@ -142,7 +142,6 @@ O03 so that only new code is tested.
   while it shares a Pull Zone with application hostnames.
 - Decide ring versus a post-quantum key exchange provider before public endpoints.
 - Approve the hosted report (G2) and the stable release (G3) in GitHub Actions.
-- Update `docs/threat-model.md`; it still describes the Deno and FRP design.
 
 ## Working practice that paid off
 

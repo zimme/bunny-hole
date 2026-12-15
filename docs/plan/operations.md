@@ -147,7 +147,13 @@ slow shutdown, stream cancellation, log redaction, backup mismatch, and restore 
 replacement volume. Add fault-injection tests and a restore runbook. Do not promise
 zero-downtime updates or automatic volume recovery.
 
-### O08 — Retire Deno delivery and document the greenfield runtime
+### O08 — Consolidate delivery
+
+The product owner advanced retirement of the previous implementation ahead of G1.
+[Product checks](../../scripts/check-product.sh), [release guards](../../tests/check_release_test.sh)
+and the [image smoke test](../../scripts/check-image.sh) cover the replacement.
+G1 and G2 remain open for full integration and published artifact verification.
+The original work order follows.
 
 **Depends on:** O01, O02, O03, O05, O06, O07, G1. **Files:** `.github/workflows/`,
 `scripts/`, `compose.yaml`, `.devcontainer/`, Deno app/package paths, deployment

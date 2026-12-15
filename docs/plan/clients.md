@@ -81,7 +81,7 @@ DNS errors. Use an explicit HTTPS origin for apex deployments. The CLI now queri
 status endpoint using the saved enrollment ID and a fresh device signature. First
 pairing installs the pin via a hard link after syncing its contents. Registration
 updates use atomic replacement. See the
-[foreground connector](../development.md#rust-connector-check).
+[foreground connector](../development.md#connector-check).
 
 ## C03 — Local daemon and restricted control socket
 
@@ -144,7 +144,7 @@ with same-origin JavaScript and CSS. The
 Device review, persistent reservations and recent owner activity have authenticated
 reads. The [grant controls](../../dashboard/grants.js) create explicit grants, list
 active grants for a selected device and revoke one grant at a time. The
-[dashboard tests](../../tests/dashboard_test.ts) cover command digests, stale list
+[dashboard tests](../../tests/dashboard/digest.test.js) cover command digests, stale list
 responses and an owner flow with simulated browser credentials. Active forwarding, route
 confirmation and a hosted browser walkthrough remain open. The earlier file layout below
 is a target for any future server-side rendering work.

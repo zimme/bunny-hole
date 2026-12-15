@@ -1,19 +1,13 @@
 ---
 name: tunnel-protocol
-description: Modify or review Bunny Hole control API, FRP profile, host, connector, routing, and security behavior.
+description: Modify or review Bunny Hole control API, wire format, host, connector, routing, and security behavior.
 ---
 
 # Tunnel protocol work
 
 Read `AGENTS.md`, `docs/protocol.md`, and `docs/threat-model.md` completely.
 
-Preserve API and pinned FRP-profile compatibility unless a ComVer release explicitly
-changes it. Treat every FRP plugin operation, header, URL, hostname, identifier, token,
-and state transition as untrusted. Maintain explicit bounds and ensure all error paths
-clean streams, timers, sessions, processes, and abort controllers without revealing
-secrets.
-
-Add behavior tests for success, malformed/duplicate operations, cancellation, timeout,
-replacement, revocation, disconnection, concurrent isolation, and secret/header
-isolation as applicable. Run focused tests and the production-image integration
-topology, then `deno task validate`.
+Validate every frame, header, URL, identity, grant and state transition. Preserve
+bounded reads, admission binding, cancellation and cleanup. Check both transports and
+listener separation. Map changes to behavior tests and mutation witnesses in
+scripts/check-rust.sh. Run that gate and sh scripts/check-image.sh.

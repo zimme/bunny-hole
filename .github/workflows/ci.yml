@@ -12,13 +12,22 @@ concurrency:
 permissions:
   contents: read
 
-# The Dev Container Dockerfile is generated outside the checkout. Use Compose
-# directly so Bake does not reject those generated paths.
-env:
-  COMPOSE_BAKE: "false"
-
 jobs:
   rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: rust:1.93.1-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup component add clippy rustfmt
+      - name: Run locked Rust checks and security witnesses
+        run: sh scripts/check-rust.sh
+      - name: Check product invariants
+        run: sh scripts/check-product.sh
+
+  supply-chain:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container: rust:1.93.1-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea
@@ -26,20 +35,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: rustup component add clippy rustfmt
-      # Format, lint, locked tests, lockfile drift, mutation witnesses, delivery
-      # contract, workflow policy and secret scan.
-      - run: sh scripts/check-rust.sh
-
-  supply-chain:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    container: rust:1.93.1-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      # cargo-deny is installed by exact version with --locked inside the script.
       - run: sh scripts/check-supply-chain.sh
 
   workflow-policy:
@@ -50,6 +45,8 @@ jobs:
         with:
           persist-credentials: false
       - run: sh scripts/check-workflows.sh
+      - run: sh scripts/check-workflows.sh templates/bunny-deployment/.github/workflows
+      - run: sh tests/check_release_test.sh
 
   secret-scan:
     runs-on: ubuntu-latest
@@ -60,57 +57,46 @@ jobs:
           persist-credentials: false
       - run: sh scripts/check-secrets.sh
 
-  validate:
+  production-image:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      BUNNY_HOLE_ENVIRONMENT_NAME: ci-validation
-      COMPOSE_PARALLEL_LIMIT: "1"
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/rootlesskit-apparmor
-      - name: Initialize Compose workspace
-        run: sh .devcontainer/initialize.sh
-      - name: Validate in the Dev Container
-        uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3
-        env:
-          # Keep the generated Dockerfile inside the checkout for Bake.
-          TMPDIR: ${{ github.workspace }}/.devcontainer/.tmp
-        with:
-          configFile: .devcontainer/devcontainer.json
-          cacheFrom: ghcr.io/${{ github.repository }}-devcontainer:cache
-          push: never
-          env: |
-            CI
-            BUNNY_HOLE_ENVIRONMENT_NAME
-            COMPOSE_PARALLEL_LIMIT
-          runCmd: deno task validate
-      - name: Diagnose validation failure
-        if: failure()
-        run: bash .devcontainer/diagnose.sh
-      - name: Tear down validation environment
-        if: always()
-        run: |
-          if [ -f .env ]; then
-            docker compose --profile development down --volumes --remove-orphans
-          fi
+      - name: Verify the production images
+        run: sh scripts/check-image.sh
 
-  windows-state:
-    runs-on: windows-latest
+  dashboard:
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          deno-version: 2.9.5
-      - name: Install frozen dependencies
-        run: deno ci
-      - name: Test Windows configuration replacement and recovery
-        run: >-
-          deno test --allow-env --allow-read --allow-write
-          tests/session_state_test.ts tests/state_recovery_test.ts
+          node-version: 22
+      - run: sh scripts/check-dashboard.sh
+
+  deployment-template:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: templates/bunny-deployment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.2
+          terraform_wrapper: false
+      - run: python3 scripts/test_workflows.py
+      - run: python3 scripts/check_contract.py
+      - run: python3 scripts/test_contract.py
+      - run: terraform -chdir=terraform fmt -check -recursive
+      - run: terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly
+      - run: terraform -chdir=terraform validate -no-color
+      - run: terraform -chdir=terraform test -no-color

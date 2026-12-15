@@ -19,17 +19,17 @@ variable "region" {
 }
 
 variable "management_hostname" {
-  description = "Exact lower-case hostname for the Bunny Hole management/public API origin."
+  description = "Exact lower-case Bunny Hole management hostname. It must be bunny-hole.<domain>; the host adds the bunny-hole. prefix to BUNNY_HOLE_DOMAIN."
   type        = string
 
   validation {
-    condition     = length(var.management_hostname) <= 253 && can(regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$", var.management_hostname)) && !strcontains(var.management_hostname, "*")
-    error_message = "management_hostname must be a lower-case exact DNS name without a scheme, path, wildcard, or trailing dot."
+    condition     = length(var.management_hostname) <= 253 && startswith(var.management_hostname, "bunny-hole.") && length(split(".", var.management_hostname)) >= 3 && can(regex("^bunny-hole\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$", var.management_hostname)) && !strcontains(var.management_hostname, "*")
+    error_message = "management_hostname must be an exact lower-case bunny-hole.<domain> hostname with at least two domain labels and no scheme, path, wildcard, or trailing dot."
   }
 }
 
 variable "application_hostnames" {
-  description = "Exact lower-case public route hostnames to attach to the 8080 Pull Zone."
+  description = "Exact lower-case application route hostnames to attach to the 8081 Pull Zone."
   type        = set(string)
   default     = []
 
@@ -42,68 +42,59 @@ variable "application_hostnames" {
   }
 
   validation {
-    condition     = !contains(var.application_hostnames, var.management_hostname) && !contains(var.application_hostnames, var.connector_hostname)
-    error_message = "application_hostnames may not include the management or connector hostname: endpoints are separate and management stays reserved."
+    condition     = !contains(var.application_hostnames, var.management_hostname)
+    error_message = "application_hostnames may not include management_hostname: management and application endpoints are separate."
   }
 }
 
-variable "connector_hostname" {
-  description = "Exact lower-case hostname used only for the connector WSS endpoint."
+
+variable "management_pullzone_name" {
+  description = "Actual generated name of the adopted 8080 management Pull Zone. Bootstrap starts with its sentinel, then the imported name must be committed before full convergence."
   type        = string
+  default     = "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_NAME"
 
   validation {
-    condition     = length(var.connector_hostname) <= 253 && can(regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$", var.connector_hostname)) && !strcontains(var.connector_hostname, "*")
-    error_message = "connector_hostname must be a lower-case exact DNS name without a scheme, path, wildcard, or trailing dot."
+    condition     = length(trimspace(var.management_pullzone_name)) >= 1 && length(var.management_pullzone_name) <= 250
+    error_message = "management_pullzone_name must be the non-empty actual Bunny Pull Zone name recorded by bootstrap_handoff."
   }
 }
 
-variable "public_pullzone_name" {
-  description = "Actual generated name of the adopted 8080 Pull Zone. Bootstrap starts with its sentinel, then the imported name must be committed before full convergence."
+variable "application_pullzone_name" {
+  description = "Actual generated name of the adopted 8081 application Pull Zone. Bootstrap starts with its sentinel, then the imported name must be committed before full convergence."
   type        = string
-  default     = "REPLACE_WITH_BOOTSTRAP_PUBLIC_PULLZONE_NAME"
+  default     = "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_NAME"
 
   validation {
-    condition     = length(trimspace(var.public_pullzone_name)) >= 1 && length(var.public_pullzone_name) <= 250
-    error_message = "public_pullzone_name must be the non-empty actual Bunny Pull Zone name recorded by bootstrap_handoff."
+    condition     = length(trimspace(var.application_pullzone_name)) >= 1 && length(var.application_pullzone_name) <= 250
+    error_message = "application_pullzone_name must be the non-empty actual Bunny Pull Zone name recorded by bootstrap_handoff."
   }
 }
 
-variable "connector_pullzone_name" {
-  description = "Actual generated name of the adopted 7000 Pull Zone. Bootstrap starts with its sentinel, then the imported name must be committed before full convergence."
+variable "management_pullzone_id" {
+  description = "Actual generated ID of the adopted 8080 management Pull Zone. Bootstrap starts with its sentinel, then the imported ID must be committed before full convergence."
   type        = string
-  default     = "REPLACE_WITH_BOOTSTRAP_CONNECTOR_PULLZONE_NAME"
-
-  validation {
-    condition     = length(trimspace(var.connector_pullzone_name)) >= 1 && length(var.connector_pullzone_name) <= 250
-    error_message = "connector_pullzone_name must be the non-empty actual Bunny Pull Zone name recorded by bootstrap_handoff."
-  }
-}
-
-variable "public_pullzone_id" {
-  description = "Actual generated ID of the adopted 8080 Pull Zone. Bootstrap starts with its sentinel, then the imported ID must be committed before full convergence."
-  type        = string
-  default     = "REPLACE_WITH_BOOTSTRAP_PUBLIC_PULLZONE_ID"
+  default     = "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_ID"
 
   validation {
     condition = (
-      var.public_pullzone_id == "REPLACE_WITH_BOOTSTRAP_PUBLIC_PULLZONE_ID" ||
-      can(regex("^[1-9][0-9]*$", var.public_pullzone_id))
+      var.management_pullzone_id == "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_ID" ||
+      can(regex("^[1-9][0-9]*$", var.management_pullzone_id))
     )
-    error_message = "public_pullzone_id must be the bootstrap sentinel or a positive numeric Bunny Pull Zone ID recorded by bootstrap_handoff."
+    error_message = "management_pullzone_id must be the bootstrap sentinel or a positive numeric Bunny Pull Zone ID recorded by bootstrap_handoff."
   }
 }
 
-variable "connector_pullzone_id" {
-  description = "Actual generated ID of the adopted 7000 Pull Zone. Bootstrap starts with its sentinel, then the imported ID must be committed before full convergence."
+variable "application_pullzone_id" {
+  description = "Actual generated ID of the adopted 8081 application Pull Zone. Bootstrap starts with its sentinel, then the imported ID must be committed before full convergence."
   type        = string
-  default     = "REPLACE_WITH_BOOTSTRAP_CONNECTOR_PULLZONE_ID"
+  default     = "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_ID"
 
   validation {
     condition = (
-      var.connector_pullzone_id == "REPLACE_WITH_BOOTSTRAP_CONNECTOR_PULLZONE_ID" ||
-      can(regex("^[1-9][0-9]*$", var.connector_pullzone_id))
+      var.application_pullzone_id == "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_ID" ||
+      can(regex("^[1-9][0-9]*$", var.application_pullzone_id))
     )
-    error_message = "connector_pullzone_id must be the bootstrap sentinel or a positive numeric Bunny Pull Zone ID recorded by bootstrap_handoff."
+    error_message = "application_pullzone_id must be the bootstrap sentinel or a positive numeric Bunny Pull Zone ID recorded by bootstrap_handoff."
   }
 }
 
@@ -163,12 +154,8 @@ variable "owner_public_key" {
   type        = string
 
   validation {
-    # Terraform has no binary string type, and base64decode interprets bytes as
-    # UTF-8. A canonical, unpadded base64url encoding of exactly 32 bytes is
-    # therefore checked structurally: 43 characters, with the final sextet's
-    # unused two bits set to zero (the 16 canonical base64url symbols).
-    condition     = can(regex("^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$", var.owner_public_key))
-    error_message = "owner_public_key must be a canonical unpadded base64url Ed25519 public key (exactly 43 characters encoding 32 bytes), not a private key or JSON credential file."
+    condition     = can(regex("^[0-9a-f]{64}$", var.owner_public_key))
+    error_message = "owner_public_key must be 64 lower-case hexadecimal characters encoding the public Ed25519 key. Never provide the private key."
   }
 }
 
@@ -183,25 +170,15 @@ variable "volume_size_gb" {
   }
 }
 
-variable "request_timeout_ms" {
-  description = "Bunny Hole public HTTP timeout in milliseconds."
-  type        = number
-  default     = 30000
 
-  validation {
-    condition     = var.request_timeout_ms >= 1000 && var.request_timeout_ms <= 120000 && floor(var.request_timeout_ms) == var.request_timeout_ms
-    error_message = "request_timeout_ms must be a whole number between 1000 and 120000."
-  }
-}
-
-variable "connector_websocket_limit" {
-  description = "Maximum simultaneous connector WebSockets accepted by the connector Pull Zone; Bunny requires increments of 100."
+variable "management_websocket_limit" {
+  description = "Maximum simultaneous connector WebSockets accepted by the application Pull Zone; Bunny requires increments of 100."
   type        = number
   default     = 500
 
   validation {
-    condition     = var.connector_websocket_limit >= 100 && var.connector_websocket_limit <= 10000 && var.connector_websocket_limit % 100 == 0
-    error_message = "connector_websocket_limit must be from 100 through 10000 in increments of 100."
+    condition     = var.management_websocket_limit >= 100 && var.management_websocket_limit <= 10000 && var.management_websocket_limit % 100 == 0
+    error_message = "management_websocket_limit must be from 100 through 10000 in increments of 100."
   }
 }
 
@@ -263,7 +240,7 @@ variable "dns_zone_id" {
 }
 
 variable "replica_count" {
-  description = "Fixed Magic Containers instance count. Exactly 1: SQLite state and the live FRP session are process-local."
+  description = "Fixed Magic Containers instance count. Exactly 1: SQLite state and live connector sessions are process-local."
   type        = number
   default     = 1
 

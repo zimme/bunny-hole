@@ -23,29 +23,28 @@ completed handoff must identify immutable artifacts.
     "region": "public-region",
     "endpointIds": {
       "management": "public-id",
-      "connector": "public-id"
+      "public": "public-id"
     },
     "pullZoneIds": {
       "management": "public-id",
-      "connector": "public-id"
+      "public": "public-id"
     },
     "pullZoneNames": {
-      "management": "generated-public-pull-zone-name",
-      "connector": "generated-connector-pull-zone-name"
+      "management": "generated-management-pull-zone-name",
+      "public": "generated-public-pull-zone-name"
     },
     "cdnDomains": {
-      "management": "public.b-cdn.net",
-      "connector": "connector.b-cdn.net"
+      "management": "management.b-cdn.net",
+      "public": "public.b-cdn.net"
     },
     "healthyAt": "2026-09-12T12:00:00Z"
   },
   "edge": {
     "managementHostname": "manage.example",
-    "connectorHostname": "connect.example",
     "routeHostnames": ["service.example"],
     "tls": "verified",
     "dns": "verified",
-    "websockets": "verified",
+    "managementWss": "verified",
     "cacheDisabled": "verified"
   },
   "enrollment": {

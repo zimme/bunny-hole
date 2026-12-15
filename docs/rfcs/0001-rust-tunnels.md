@@ -55,8 +55,7 @@ released names against immediate reuse.
 
 ## Dashboard and policy
 
-The [offline interaction preview](../previews/dashboard.html) uses synthetic data. Begin
-with server-rendered Rust HTML and small same-origin forms. Authenticate owners with
+The [dashboard](../../dashboard/index.html) ships with the host and uses same-origin requests. Authenticate owners with
 user-verified passkeys. Use host-only secure cookies, short sessions, origin and CSRF
 checks, no caching, a restrictive content security policy and fresh approval of
 sensitive changes. Display the immutable approval request and bind the proof to the

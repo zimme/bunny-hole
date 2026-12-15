@@ -2,7 +2,7 @@
 use bunny_hole::cli::{Intent, parse};
 use std::process::ExitCode;
 
-const HELP: &str = "Bunny Hole — Rust development build
+const HELP: &str = "Bunny Hole
 
 Usage
   bunny-hole login <domain-or-https-url>

@@ -1,148 +1,22 @@
 # Development
 
-The Deno version pinned in `.tool-versions` is the only task runner and is also the
-compiler, dependency manager, formatter, linter, test runner, coverage tool, and build
-tool. The template-pinned Terraform version exists only to validate the copyable
-consumer deployment configuration against its pinned provider. Python's standard library
-runs the consumer template's offline workflow guard tests; Deno remains the task runner.
-The image-pinned Node and npm versions exist in the development image only for GitHub
-Copilot CLI, Dev Container tooling, and validating the actual npm package. There are no
-npm task wrappers or repository `package.json`.
+Use the pinned toolchain locally or run `sh scripts/rust-docker.sh 'cargo test --locked'`
+with Docker. For an interactive checkout, run `sh .devcontainer/initialize.sh`,
+`docker compose up --build --detach development` and
+`docker compose exec --user vscode development bash`. Run `docker compose down` when finished.
+The production smoke test uses a separate per-worktree project.
 
-Deno, Node and Terraform versions come from `.tool-versions`. Other development tools
-are pinned by the defaults in `.devcontainer/Dockerfile` and mirrored into Compose.
-`version:check` enforces required Docker/Compose/CI/template mirrors and the shared
-immutable integration image in `scripts/toolchain.ts`. A Deno upgrade must also select
-its verified image digest; changing a version label cannot substitute a mutable image
-tag.
-
-## Compose-native toolchain
-
-The complete environment is an ordinary Compose service:
+Run these from the checkout. The dashboard check requires Node 22 or newer and installs
+the locked test-only YAML parser with npm lifecycle scripts disabled. The image check requires Docker Compose and curl on the host.
 
 ```sh
-sh .devcontainer/initialize.sh
-docker compose up --build --detach development
-docker compose exec --user vscode development deno task setup
-docker compose exec --user vscode development deno task validate
-docker compose down
+sh scripts/check-product.sh
+sh scripts/check-dashboard.sh
+sh tests/check_release_test.sh
+sh scripts/check-rust.sh
+sh scripts/check-supply-chain.sh
+sh scripts/check-image.sh
 ```
-
-This works without a Dev Container CLI. The equivalent Deno shorthands are:
-
-```sh
-deno task devcontainer:up
-deno task devcontainer:exec -- deno task validate
-deno task devcontainer:down
-```
-
-`.devcontainer/devcontainer.json` is only an editor adapter pointing at that same
-service. It has no Features, lifecycle tool installation, or separate toolchain, so
-there is no Dev Container Feature lockfile to drift. It explicitly disables Dev
-Container UID rewriting so the editor path retains the same `vscode` UID as plain
-Compose and the rootless engine. The development service includes the Docker CLI and
-Compose plugin. It connects to the pinned rootless Docker-in-Docker service in
-`compose.yaml`, so validation can build and exercise the sibling production-image
-topology without exposing the host Docker socket.
-
-Copilot's setup action declares `COMPOSE_BAKE=false` on the action step itself. The
-embedded review runner does not inherit the workflow-level environment, and Bake would
-reject the Dev Container CLI's generated Dockerfile outside the checkout. The explicit
-step environment keeps embedded and standalone setup on the same Compose builder.
-
-The startup entrypoint leaves repository sources host-owned and makes only the ignored
-`.tmp`, `coverage`, and `dist` directories writable by the fixed development user.
-Compose configures Git to trust only `/workspaces/bunny-hole` despite that ownership
-difference and disables the host's filesystem monitor. It never trusts every directory.
-Validation requires readable Git commit metadata before its checks, so ownership errors
-cannot silently skip tracked-file, history, or release checks. A regression queries the
-actual Git configuration, and a mutation witness rejects wildcard trust. Integration
-writes only a secret-free Compose override beneath `.tmp`. It streams the ephemeral
-connector configuration over standard input into a per-run Docker volume, where the file
-is owned by the production connector user with mode `0600`. Private keys therefore never
-enter command arguments, environment variables, host bind mounts, or the repository
-workspace.
-
-Inside the service, run `deno task setup` once and then focused tasks such as `fmt`,
-`lint`, `check`, `test`, `coverage`, `integration`, `build`, `package:check`, `audit`,
-or `container:smoke`. `deno task validate` is authoritative and executes, in order:
-
-- agent, workflow, version, deployment-template, generated-file, and license policy
-  checks, including real backend-free Terraform initialization, validation, and
-  mock-provider regression tests;
-- frozen dependency resolution, formatting, spelling, Deno lint and type checking;
-- documentation checks, tests, and coverage threshold enforcement;
-- the production host/connector image integration topology;
-- native production builds plus container build and smoke checks; and
-- dependency audit, secret scan, and Conventional Commit validation.
-
-Three independent settings describe an execution:
-
-| Setting                                                   | Meaning                                                                                                                                                                                                                |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CI=true`                                                 | Signals an unattended runner to tools that recognize `CI`. It does not choose tests, start services, or tear them down. GitHub Actions sets it automatically, and the Dev Container action passes it into the service. |
-| `BUNNY_HOLE_DEVELOPMENT=true` / connector `--development` | Explicitly enables HTTP and direct transport behavior for isolated fixtures with reserved test or loopback hostnames. This opt-in is independent of `CI` and is never inferred from an environment name.               |
-| `BUNNY_HOLE_ENVIRONMENT_NAME`                             | Descriptive name for validation output, defaulting to `development`. It can be `ci-e2e-tests`, `copilot`, or another useful label; it changes no behavior.                                                             |
-
-`COMPOSE_PROJECT_NAME` is a separate technical identity: it scopes containers, networks,
-and volumes so worktrees do not interfere. A job can therefore run with `CI=true`, local
-development behavior, and the name `ci-e2e-tests` at the same time. The selected command
-controls validation (`deno task validate` or a focused task); the caller controls
-lifecycle (`up`, `exec`, and `down`). CI and release workflows explicitly tear down
-their Compose projects after running, while Copilot setup leaves its service available
-for the agent. GitHub Actions runs the same tasks inside the same development service.
-
-The initializer writes a path-derived `COMPOSE_PROJECT_NAME` to the ignored `.env` file
-unless one is already configured, and creates the external Deno cache volume. The Dev
-Container adapter runs it during startup; GitHub workflows run it before
-`devcontainers/ci` reads Compose for its build. `deno task devcontainer:up` does too.
-This keeps same-named Git worktrees in separate projects, each with its own rootless
-Docker daemon data and host state. It also mounts the Git common directory at its
-original path, so linked worktrees can run tracked-file, secret, and commit checks
-inside the container. Before entering RootlessKit, the nested daemon selects a private
-address pool disjoint from its outer connected routes. This prevents a nested fixture IP
-from capturing responses to a development client's Docker API requests. Its default
-bridge and project networks use that pool; startup fails if no safe pool is available or
-a route cannot be parsed. Docker selects project subnets and published host ports within
-that isolation. Inside a Compose project, services resolve `host.test`,
-`connector-gateway.test`, and `origin` through Docker's project-local DNS. Nothing needs
-to be added to the developer machine's `/etc/hosts`. From the host machine, use
-`docker compose --profile tunnel port host 8080` to find the loopback-bound HTTP port.
-The `host.test` alias is only available inside the Compose networks, so host tools can
-connect to `127.0.0.1` at that port and send `Host: host.test` when exercising
-management APIs. Set `BUNNY_HOLE_HOST_HTTP_PORT` only when a stable port is needed and
-unused. The connector listener stays inside Compose networking and has no published host
-port.
-
-Use Docker Engine 28 or newer when relying on loopback port publishing for host-only
-access. Earlier Engine releases could expose loopback-published ports to peers on the
-same local network. The container network aliases do not make the advertised `host.test`
-management URL resolve in a host browser; this fixture is intended for container and
-command-line integration checks. Browser passkey testing needs a separately reachable,
-trusted management origin.
-
-The `copilot-setup-steps.yml` workflow uses the pinned `devcontainers/ci` action to
-start this service and runs `deno ci` inside it. That command installs the frozen
-dependencies; it does not run the validation pipeline or stop the service. Copilot can
-then use `docker compose exec -T --user vscode development deno task ...` for focused
-checks. The CI workflow uses the same action and service with `deno task validate` as
-its `runCmd` to execute the full gate. The action forwards GitHub's `CI` variable into
-the container. CI also forwards `COMPOSE_PARALLEL_LIMIT=1` so nested integration startup
-uses one Docker engine call at a time on the hosted runner. A local agent can start the
-service directly with Compose, without running either GitHub workflow. The workflows set
-`COMPOSE_BAKE=false` on the runner because the Dev Container CLI generates its
-Dockerfile outside the checkout, which Bake refuses without additional filesystem
-entitlements. The development service also disables Bake, so nested builds use the same
-Compose builder and honor its service-build parallelism limit instead of a separate Bake
-execution path. The Dockerfile and pinned toolchain stay the same.
-
-On failure, CI and Copilot setup run `bash .devcontainer/diagnose.sh` before cleanup.
-The script collects host memory and disk availability, container exit and out-of-memory
-state, resource usage, nested Docker status, and the daemon's recent logs. Each command
-has a 30-second timeout followed by a force kill after five more seconds, so an
-unresponsive daemon cannot block the remaining evidence. It inspects selected lifecycle
-fields without dumping container environments. These diagnostics do not retry validation
-or turn a failed gate into a success.
 
 ## Rust delivery contract
 
@@ -156,15 +30,9 @@ split waits for a dependency boundary that needs it. The toolchain is pinned in
 | `bunny-hole`      | CLI and connector. The local control daemon is a subcommand of this binary.  |
 | `bunny-hole-host` | Host: management listener, application listener, SQLite policy and identity. |
 
-Both are skeletons until their owning tickets land. The management and provisioning
-binaries named by O03 do not exist yet; O03 packages only binaries their owners add.
-
 **Supported targets.** Only `x86_64-unknown-linux-gnu`, the target the CI container
 builds and tests. macOS, Windows, musl and arm64 are unsupported until a CI job builds
 and tests them (O08/G2). `rust-toolchain.toml` lists no extra targets.
-
-**Wire contract.** The Rust wire protocol is a clean contract defined by the RFC. It
-excludes FRP negotiation, FRP-compatible framing and import of Deno state.
 
 **Configuration.** Typed in `src/config.rs`; behavior covered by `tests/config.rs`. No
 required setting has a default, errors name a setting but never its value, and unknown
@@ -192,7 +60,7 @@ sh scripts/check-delivery.sh          # clean locked build, lockfile and policy 
 `check-delivery.sh` builds a copy containing only tracked build inputs with a fresh
 target directory, requires `--locked` to reject a missing `Cargo.lock`, rejects git,
 path, patch and wildcard dependencies and build scripts, and rejects any reference to
-the Deno runtime in Rust sources. Always pass `--locked`.
+a second runtime in Rust sources. Always pass `--locked`.
 
 **Dependency and license inventory.** Add an entry here (crate, version, license,
 enabled features, purpose, reviewer) with each direct dependency. Default features are
@@ -299,8 +167,7 @@ frames; a stream that ends without END is a reset. WSS uses its own TLS configur
 
 `.github/workflows/ci.yml` runs these jobs on every pull request and on `main`, in the
 digest-pinned Rust container. They use locked dependencies,
-`permissions: contents:
-read`, `persist-credentials: false`, and no secrets. Pull
+`permissions: contents: read`, `persist-credentials: false`, and no secrets. Pull
 requests publish nothing.
 
 | Required check (job id)                 | Command                            | Fails on                                                                                                                                                 |
@@ -308,12 +175,8 @@ requests publish nothing.
 | `rust`                                  | `sh scripts/check-rust.sh`         | format, clippy warnings, test failures, `Cargo.lock` drift after a locked build, a mutation that survives or a skipped witness, delivery-contract breaks |
 | `supply-chain`                          | `sh scripts/check-supply-chain.sh` | RustSec advisory or yanked crate, license outside the `deny.toml` allowlist, non-crates.io or git source, wildcard requirement, malformed lockfile       |
 | `workflow-policy`                       | `sh scripts/check-workflows.sh`    | an action not pinned to a full commit SHA, missing `permissions`, secrets, `pull_request_target` or write permissions in pull request workflows          |
-| `secret-scan`                           | `sh scripts/check-secrets.sh`      | private keys, Bunny API keys, GitHub tokens (same patterns as `scripts/secret_scan.ts`); prints file names only                                          |
+| `secret-scan`                           | `sh scripts/check-secrets.sh`      | private keys, Bunny API keys, GitHub tokens; prints file names only                                          |
 | `review` (workflow "Dependency review") | `actions/dependency-review-action` | newly introduced vulnerable dependencies of moderate or higher severity                                                                                  |
-
-O08 and G1 mark these five contexts required in branch protection. The legacy Deno
-`validate` and `windows-state` jobs stay until O08 retires them. `check-rust.sh` also
-runs the workflow and secret checks so one local command covers them.
 
 The checks fail closed and prove it: `scripts/fixtures/workflows/` holds one
 deliberately bad workflow per rule (each names its expected failure), the secret scan
@@ -326,135 +189,9 @@ installed at the exact version pinned in `scripts/check-supply-chain.sh` with
 dependency inventory above. Workflow rules that need repository settings (required
 checks, protected `Release` environment) cannot be verified from the checkout.
 
-## Cache design
+## Connector check
 
-The development Dockerfile copies `deno.json`, `deno.lock`, and the smaller
-`deno.runtime.json`/`deno.runtime.lock` production graph before source. It freezes and
-prewarms both graphs, so dependency changes invalidate the layer while ordinary source
-changes do not. It also prewarms the provider graph from the consumer template's frozen
-Terraform lockfile. The split prevents repository-only tools such as cspell from being
-embedded by `deno compile`; `deno task validate` checks both lockfiles. `/deno-dir` and
-the image's Terraform provider cache are writable by the non-root `vscode` user. The
-GHCR development prebuild is the primary CI toolchain/dependency cache, and BuildKit
-registry layers cache production images.
-
-No GitHub Actions dependency cache is layered on top: local volumes do not transfer to
-hosted runners, and a second Deno cache would duplicate the image. npm caching is absent
-because npm has no dependency lockfile in this repository and is not the task runner.
-
-The development services in different worktrees share one external Deno dependency cache
-volume, `bunny-hole-development-deno-cache-v1`. Deno's cache is designed to be shared
-across projects, while each checkout retains its own frozen lockfiles and build output.
-Docker does not remove this external cache with `compose down`, even with `--volumes`.
-Terraform's provider cache remains prewarmed in the image; the rootless daemon's data
-and host state remain project-local.
-
-The isolated daemon and development container share the repository at the stable
-`/workspaces/bunny-hole` path so nested integration bind mounts work identically on
-Docker Desktop and Linux. Its data lives in the `development-docker-data` named volume.
-The rootless daemon needs a privileged outer container to initialize its user namespace,
-but its unauthenticated API is reachable only on the dedicated project-local `engine`
-network, which contains the daemon and development service, and controls only the nested
-daemon—not the host daemon. This is the boundary used by pull-request CI.
-
-Ubuntu 24.04 and newer restrict unprivileged user namespaces through AppArmor. GitHub
-workflows load the narrowly scoped profile recommended by RootlessKit before starting
-the same Compose topology; Docker Desktop does not require that host compatibility step.
-The profile permits user-namespace creation only for the RootlessKit binary in the
-pinned sidecar image.
-
-## Production topology tests
-
-`deno task integration` creates an isolated Compose project, a per-run configuration
-volume, and random credential material. It builds the exact `host-runtime` and
-`connector-runtime` Dockerfile targets, enrolls a connector, approves its grant, starts
-FRP over a verified local WSS gateway, and exercises public HTTP through the host to the
-deterministic origin. It first proves that a different CA rejects the gateway
-certificate and cannot establish a usable route, then trusts the gateway certificate and
-runs the public-traffic checks. These cover concurrent isolation, streaming and binary
-bodies, public-disconnect propagation, header stripping, oversized requests, origin
-timeouts, route confusion, connector disconnect/recovery, origin 404 preservation, and
-secret-free logs. The management origin remains local HTTP under explicit development
-mode; this is not a Bunny CDN or public management-TLS acceptance test. Cleanup targets
-only the generated Compose project and its exact configuration volume.
-
-Bunny-specific acceptance remains a manual, protected-environment operation: verify the
-Magic Container's persistent state across restarts, the exact CDN ports and custom TLS
-hostnames, disabled caching/retries, connector WebSocket policy, DNS, and the
-one-region, one-instance topology before a real deployment or material platform change.
-
-`deno task container:smoke` verifies the production process user and health behavior.
-The final images are distroless and contain only the compiled application plus `frps` or
-`frpc`. The connector also carries its checksum-pinned public CA bundle for FRP WSS
-verification; Deno and source files remain in build stages.
-
-## Package and release artifacts
-
-`deno task package:check` performs a JSR dry run, builds the dependency-free npm
-tarball, installs it into an isolated Node consumer with lifecycle scripts disabled, and
-exercises the exported control library. `deno task release:artifacts` is intentionally
-tag-workflow work because it downloads a Deno runtime and checksum-verified FRP archive
-for every Linux, macOS, and Windows target. It also bundles the same checksum-pinned
-public CA file and MPL-2.0 license used by the connector OCI image; native users keep
-`bunny-hole`, `frpc`, and `ca-certificates.crt` together.
-
-When changing the native builder or its task permissions, run
-`deno task release:artifacts` in the development service as well as the normal
-validation gate. This builds all six targets without publishing anything. Downloads and
-bundle assembly use a temporary directory under the ignored `dist/release` output tree,
-covered by the task's scoped permissions and removed on success or failure.
-
-Release SBOMs belong under the runner-owned `dist/release-sboms` directory: generating
-them in the source checkout would make it dirty before JSR publication, while the
-container-owned `dist/release` directory does not permit hosted-runner writes. The
-shared development entrypoint makes only their parent `dist` writable by both users;
-each creates and owns its own output directory. The release staging regression uses the
-workflow's actual SBOM paths and Git ignore rules in a temporary repository, then runs
-the real Deno publication dry run without `--allow-dirty`. Source changes must still
-stop publication. SBOM attestation and GitHub release attachments use those same output
-paths.
-
-Every published release surface uses one immutable ComVer version: host OCI, connector
-OCI, native bundle, and JSR module. Local npm packaging uses the same product version
-for compatibility checks; npm registry publication is deferred. Releases occur only from
-increasing `MAJOR.MINOR.0` or explicit `MAJOR.MINOR.0-rc.N` tags. See
-[versioning](versioning.md).
-
-## Contribution workflow
-
-Install the Conventional Commit hook with `deno task hooks:install`. Add behavior tests
-at the nearest boundary, run focused checks while iterating, then run the complete
-Compose-native validation. Review the final diff for credentials, generated artifacts,
-stale names, unsupported transport claims, and dependency/license changes.
-
-## Correctness gates
-
-Read [correctness engineering](correctness.md) before changing security or lifecycle
-behavior. `deno task correctness:check` runs mutation witnesses in disposable copies;
-the full validation command requires those witnesses to be rejected by behavior tests.
-
-`deno task coverage` enforces a 90% whole-suite gate plus complete application source
-accounting, application line/branch/function gates, and per-file line floors. See
-[coverage accountability](correctness.md#coverage-accountability) for targets and
-visible remaining gaps. Inspect `coverage/html/index.html` and
-`coverage/application.lcov` after validation. CI also runs Windows configuration
-replacement/recovery tests with the same pinned Deno version; the complete container
-validation remains on Linux.
-
-## Rust management image smoke test
-
-Run `sh scripts/check-rust-image.sh` from the checkout with Docker Compose and curl. The
-script builds [the Rust host](../Dockerfile.rust), runs it read-only as UID 65532 with
-temporary private state, checks health and discovery on dynamically assigned loopback
-ports and removes the test container. The example owner key is a public test vector.
-Never use these settings or temporary storage in a live deployment.
-
-This covers the host image only. The existing default Dockerfile and release workflow
-still package the reference implementation. A hosted t
-
-## Rust connector check
-
-Use `sh scripts/check-rust-image.sh` to build the non-root host and connector images and
+Use `sh scripts/check-image.sh` to build the non-root host and connector images and
 check their entry points, dashboard assets and listener isolation. The Compose smoke
 test uses temporary state. It publishes only random loopback ports.
 
@@ -550,7 +287,7 @@ drain results in a nonzero exit.
 Only `webpki-roots` 1.0.12 has a package-specific CDLA-Permissive-2.0 exception. This
 data provides public trust roots for HTTPS discovery and enrollment. It does not replace
 direct QUIC certificate verification. Redistribution includes the
-[packaged agreement](../third_party/webpki-roots.LICENSE) in both Rust images at
+[packaged agreement](../third_party/webpki-roots.LICENSE) in both images at
 `/usr/share/licenses/webpki-roots/LICENSE`. Review the data and license again before
 updating the dependency. Keep the agreement with any distributed native binary.
 

@@ -1,40 +1,36 @@
 locals {
   bootstrap_pullzone_sentinels = {
-    connector_id   = "REPLACE_WITH_BOOTSTRAP_CONNECTOR_PULLZONE_ID"
-    connector_name = "REPLACE_WITH_BOOTSTRAP_CONNECTOR_PULLZONE_NAME"
-    public_id      = "REPLACE_WITH_BOOTSTRAP_PUBLIC_PULLZONE_ID"
-    public_name    = "REPLACE_WITH_BOOTSTRAP_PUBLIC_PULLZONE_NAME"
+    application_id   = "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_ID"
+    application_name = "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_NAME"
+    management_id    = "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_ID"
+    management_name  = "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_NAME"
   }
 
   pullzone_adoption_handoff_complete = (
-    var.public_pullzone_id != local.bootstrap_pullzone_sentinels.public_id &&
-    var.connector_pullzone_id != local.bootstrap_pullzone_sentinels.connector_id &&
-    var.public_pullzone_name != local.bootstrap_pullzone_sentinels.public_name &&
-    var.connector_pullzone_name != local.bootstrap_pullzone_sentinels.connector_name
+    var.management_pullzone_id != local.bootstrap_pullzone_sentinels.management_id &&
+    var.application_pullzone_id != local.bootstrap_pullzone_sentinels.application_id &&
+    var.management_pullzone_name != local.bootstrap_pullzone_sentinels.management_name &&
+    var.application_pullzone_name != local.bootstrap_pullzone_sentinels.application_name
   )
 
-  public_hostnames = setunion(toset([var.management_hostname]), var.application_hostnames)
-
-  all_hostnames = setunion(
-    local.public_hostnames,
-    toset([var.connector_hostname]),
-  )
+  management_hostnames = toset([var.management_hostname])
+  all_hostnames        = setunion(local.management_hostnames, var.application_hostnames)
 
   dns_targets = merge(
     {
-      for hostname in local.public_hostnames : "public/${hostname}" => {
+      for hostname in local.management_hostnames : "management/${hostname}" => {
         hostname      = hostname
-        pullzone_id   = bunnynet_pullzone.public.id
-        pullzone_name = bunnynet_pullzone.public.name
+        pullzone_id   = bunnynet_pullzone.management.id
+        pullzone_name = bunnynet_pullzone.management.name
         record_name   = hostname
       }
     },
     {
-      "connector/${var.connector_hostname}" = {
-        hostname      = var.connector_hostname
-        pullzone_id   = bunnynet_pullzone.connector.id
-        pullzone_name = bunnynet_pullzone.connector.name
-        record_name   = var.connector_hostname
+      for hostname in var.application_hostnames : "application/${hostname}" => {
+        hostname      = hostname
+        pullzone_id   = bunnynet_pullzone.application.id
+        pullzone_name = bunnynet_pullzone.application.name
+        record_name   = hostname
       }
     },
   )

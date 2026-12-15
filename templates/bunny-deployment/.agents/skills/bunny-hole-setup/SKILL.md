@@ -39,9 +39,10 @@ application/protocol code or substitute an unpublished image.
 
 Stable `MAJOR.MINOR.0` releases remain the default. An explicitly authorized RC
 evaluation may use a published lowercase `MAJOR.MINOR.0-rc.N` release with matching
-verified digest and `allow_release_candidate=true`. A release deployment archive
-includes the exact public version/digest and `release.json`; verify its GitHub artifact
-attestation before extraction, then run `bash scripts/setup.sh`. RC consent remains
+verified digest and `allow_release_candidate=true`. The release asset `bunny-hole-deployment.tar.gz` contains the `bunny-hole-deployment/`
+template directory, `LICENSE`, and `release.json` with the exact `version`, `host_image`,
+and `host_digest`. Verify its GitHub artifact attestation before extraction, then run
+`bash scripts/setup.sh`. RC consent remains
 false until deliberately configured. Never infer deployment readiness from a candidate
 tag or from public configuration alone.
 
@@ -56,9 +57,11 @@ digest, resource/Pull Zone/enrollment/route IDs, verification phrase, and health
 ## Required review
 
 Confirm the final state has one region, one instance, one state volume, immutable host
-digest, ports 8080 and 7000 on separate CDN endpoints, caching disabled on both zones,
-WebSockets enabled only for the connector, exact non-wildcard hostnames, managed TLS,
-and successful `/healthz` and `/readyz`. First converge policy and optional Bunny DNS
+digest, management/WSS on port 8080 and exact public application routes on port 8081, caching
+disabled on both zones, WebSocket upgrades enabled only on management, exact non-wildcard
+hostnames, managed TLS, and successful `/healthz`. Use the management hostname
+`bunny-hole.example.com`; configure no separate connector hostname. The volume mounts at
+`/data` and host state lives at `/data/state`. First converge policy and optional Bunny DNS
 with `enable_hostname_tls=false`; publish and verify DNS propagation, then separately
 review the TLS-stage apply. Check that actions and the provider are pinned, PR jobs
 receive no secrets, live jobs check out only the protected default branch, and no state,

@@ -10,8 +10,8 @@ implementation and approves each external action.
 - A repository contributor changes host/connector/protocol/release code, provider
   integrations, workflows, or tests and must follow `AGENTS.md` and the relevant
   contributor skill.
-- A deployment request must not silently alter protocol claims, authentication, FRP
-  settings, public API, release tags, or CI trust boundaries.
+- A deployment request must not silently alter protocol claims, authentication, public
+  API, release tags, or CI trust boundaries.
 
 ## Attacker review
 
@@ -34,10 +34,11 @@ implementation and approves each external action.
   explicitly authorized published `MAJOR.MINOR.0-rc.N` candidate with RC opt-in) with
   provenance/SBOM evidence and the architecture is supported.
 - Region and replicas are both fixed at one. There is one durable volume mounted at
-  `/var/lib/bunny-hole`; the operator understands rolling replacement drops live
+  `/data` with private state under `/data/state`; the operator understands rolling replacement drops live
   connections and makes no zero-downtime claim.
-- Port 8080 is the management/public HTTP endpoint and port 7000 is only the separate
-  connector WSS endpoint. `/readyz` is readiness/startup and `/healthz` is liveness.
+- Port 8080 is the management endpoint and carries connector WSS. Port 8081 is the
+  separate exact-host application endpoint. WebSocket upgrades are enabled only on the
+  management endpoint. Verify `/healthz` and `/.well-known/bunny-hole`.
 - CDN dynamic traffic is uncached; methods, bodies, query strings, auth headers,
   cookies, and `Set-Cookie` are preserved as required. TLS/DNS and custom hostnames are
   verified rather than assumed.
@@ -48,7 +49,7 @@ implementation and approves each external action.
 
 ## Supply-chain review
 
-- Terraform provider, lockfile hashes, CI actions, base image, FRP archive, and release
+- Terraform provider, lockfile hashes, CI actions, base image and release
   image references are pinned to reviewed immutable versions.
 - No `latest`, branch action, floating provider, unreviewed generated plan, or image
   digest that differs from the tested release is accepted.

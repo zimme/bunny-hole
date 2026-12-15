@@ -8,54 +8,54 @@ output "host_container_id" {
   value       = bunnynet_compute_container_app.host.container[0].id
 }
 
-output "public_endpoint_id" {
-  description = "Bunny 8080 public endpoint ID."
+output "management_endpoint_id" {
+  description = "Bunny management HTTP and WebSocket endpoint on container port 8080."
   value       = bunnynet_compute_container_app.host.container[0].endpoint[1].id
 }
 
-output "connector_endpoint_id" {
-  description = "Bunny 7000 connector endpoint ID."
+output "application_endpoint_id" {
+  description = "Bunny application HTTP endpoint on container port 8081."
   value       = bunnynet_compute_container_app.host.container[0].endpoint[0].id
 }
 
-output "public_pullzone_id" {
-  description = "Adopted Bunny Pull Zone ID for management and exact public application hostnames."
-  value       = bunnynet_pullzone.public.id
+output "management_pullzone_id" {
+  description = "Adopted Bunny Pull Zone ID for management and connector WSS."
+  value       = bunnynet_pullzone.management.id
 }
 
-output "connector_pullzone_id" {
-  description = "Adopted Bunny Pull Zone ID for the connector WSS hostname."
-  value       = bunnynet_pullzone.connector.id
+output "application_pullzone_id" {
+  description = "Adopted Bunny Pull Zone ID for exact application hostnames."
+  value       = bunnynet_pullzone.application.id
 }
 
-output "public_pullzone_name" {
-  description = "Actual imported Bunny Pull Zone name for management and exact public application hostnames."
-  value       = bunnynet_pullzone.public.name
+output "management_pullzone_name" {
+  description = "Actual imported management Pull Zone name."
+  value       = bunnynet_pullzone.management.name
 }
 
-output "connector_pullzone_name" {
-  description = "Actual imported Bunny Pull Zone name for the connector WSS hostname."
-  value       = bunnynet_pullzone.connector.name
+output "application_pullzone_name" {
+  description = "Actual imported application Pull Zone name."
+  value       = bunnynet_pullzone.application.name
 }
 
-output "bootstrap_public_pullzone_id" {
-  description = "Auto-generated public Pull Zone ID exposed by the application endpoint; use it for the first import."
+output "bootstrap_management_pullzone_id" {
+  description = "Auto-generated management Pull Zone ID exposed by the application; use it for the first import."
   value       = bunnynet_compute_container_app.host.container[0].endpoint[1].cdn[0].pullzone_id
 }
 
-output "bootstrap_connector_pullzone_id" {
-  description = "Auto-generated connector Pull Zone ID exposed by the application endpoint; use it for the first import."
+output "bootstrap_application_pullzone_id" {
+  description = "Auto-generated application Pull Zone ID exposed by the application; use it for the first import."
   value       = bunnynet_compute_container_app.host.container[0].endpoint[0].cdn[0].pullzone_id
 }
 
-output "public_cdn_domain" {
-  description = "Bunny CDN domain for the adopted public Pull Zone."
-  value       = bunnynet_pullzone.public.cdn_domain
+output "management_cdn_domain" {
+  description = "Bunny CDN domain for the adopted management Pull Zone."
+  value       = bunnynet_pullzone.management.cdn_domain
 }
 
-output "connector_cdn_domain" {
-  description = "Bunny CDN domain for the adopted connector Pull Zone."
-  value       = bunnynet_pullzone.connector.cdn_domain
+output "application_cdn_domain" {
+  description = "Bunny CDN domain for the adopted application Pull Zone."
+  value       = bunnynet_pullzone.application.cdn_domain
 }
 
 output "management_url" {
@@ -64,13 +64,13 @@ output "management_url" {
 }
 
 output "connector_url" {
-  description = "Configured WSS connector URL."
-  value       = "wss://${var.connector_hostname}"
+  description = "Configured WSS connector URL through the management endpoint."
+  value       = "wss://${var.management_hostname}/bunny-hole/v1/connect"
 }
 
-output "public_hostnames" {
-  description = "Exact hostnames attached to the 8080 Pull Zone."
-  value       = sort(tolist(local.public_hostnames))
+output "application_hostnames" {
+  description = "Exact hostnames attached to the 8081 application Pull Zone."
+  value       = sort(tolist(var.application_hostnames))
 }
 
 output "image_reference" {
@@ -89,24 +89,24 @@ output "bootstrap_handoff" {
       region        = var.region
       endpointIds = {
         management = bunnynet_compute_container_app.host.container[0].endpoint[1].id
-        connector  = bunnynet_compute_container_app.host.container[0].endpoint[0].id
+        public     = bunnynet_compute_container_app.host.container[0].endpoint[0].id
       }
       pullZoneIds = {
-        management = bunnynet_pullzone.public.id
-        connector  = bunnynet_pullzone.connector.id
+        management = bunnynet_pullzone.management.id
+        public     = bunnynet_pullzone.application.id
       }
       pullZoneNames = {
-        management = bunnynet_pullzone.public.name
-        connector  = bunnynet_pullzone.connector.name
+        management = bunnynet_pullzone.management.name
+        public     = bunnynet_pullzone.application.name
       }
       cdnDomains = {
-        management = bunnynet_pullzone.public.cdn_domain
-        connector  = bunnynet_pullzone.connector.cdn_domain
+        management = bunnynet_pullzone.management.cdn_domain
+        public     = bunnynet_pullzone.application.cdn_domain
       }
     }
     edge = {
       managementHostname = var.management_hostname
-      connectorHostname  = var.connector_hostname
+      managementWss      = "configured-not-verified"
       routeHostnames     = sort(tolist(var.application_hostnames))
       dns                = var.dns_zone_domain == null ? "external-not-configured" : "bunny-records-pending"
       tls                = "not-requested"
@@ -135,24 +135,24 @@ output "deployment_handoff" {
       region        = var.region
       endpointIds = {
         management = bunnynet_compute_container_app.host.container[0].endpoint[1].id
-        connector  = bunnynet_compute_container_app.host.container[0].endpoint[0].id
+        public     = bunnynet_compute_container_app.host.container[0].endpoint[0].id
       }
       pullZoneIds = {
-        management = bunnynet_pullzone.public.id
-        connector  = bunnynet_pullzone.connector.id
+        management = bunnynet_pullzone.management.id
+        public     = bunnynet_pullzone.application.id
       }
       pullZoneNames = {
-        management = bunnynet_pullzone.public.name
-        connector  = bunnynet_pullzone.connector.name
+        management = bunnynet_pullzone.management.name
+        public     = bunnynet_pullzone.application.name
       }
       cdnDomains = {
-        management = bunnynet_pullzone.public.cdn_domain
-        connector  = bunnynet_pullzone.connector.cdn_domain
+        management = bunnynet_pullzone.management.cdn_domain
+        public     = bunnynet_pullzone.application.cdn_domain
       }
     }
     edge = {
       managementHostname = var.management_hostname
-      connectorHostname  = var.connector_hostname
+      managementWss      = "configured-not-verified"
       routeHostnames     = sort(tolist(var.application_hostnames))
       tls                = var.enable_hostname_tls ? "requested-not-verified" : "not-requested"
       dns                = var.dns_zone_domain == null ? "external-not-verified" : "bunny-records-not-verified"
@@ -175,7 +175,7 @@ output "ownership_inventory" {
       application      = var.application_name
       region           = var.region
       replicaCount     = var.replica_count
-      persistentVolume = { name = "state", mountPath = "/var/lib/bunny-hole", sizeGb = var.volume_size_gb }
+      persistentVolume = { name = "state", mountPath = "/data", sizeGb = var.volume_size_gb }
       hostnames        = sort(tolist(local.all_hostnames))
       dnsRecordKeys    = sort(keys(local.dns_records))
     }
