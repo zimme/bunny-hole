@@ -72,7 +72,7 @@ and temporary databases in tests. No real identities or deployments.
    name and port. Retain the plain HTTP default for the C01 grammar. Require explicit
    trust roots for private TLS and reject target changes on replay. Extend the
    [local model](../../src/lib.rs) with stable enrollment IDs, revisions and durable
-   grant limits. Device approval changes pending to active with zero grants. Permit
+   grant limits. Device approval activates the enrollment with the exact signed initial grants or no grants. Permit
    exact web names or protocol-specific mapped port ranges, bounded lifetimes and
    quotas. Reserve management names and ports. Reject ambiguous overlapping policies.
    Random allocation draws only from an explicitly authorized namespace or pool.

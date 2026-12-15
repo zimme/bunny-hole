@@ -28,9 +28,11 @@ chmod 700 "$BUNNY_HOLE_STATE_DIR"
 bunny-hole login example.com
 ```
 
-Verify the host fingerprint independently. Have the owner approve the device and give
-it an automatic temporary HTTP grant for `api.example.com` and a loopback origin.
-Enrollment identifies the device. Its grant limits what it can publish.
+Verify the host fingerprint independently. In the dashboard, compare the pairing
+phrase, select `api.example.com` and approve the device with automatic access.
+You can include TCP and UDP ports in that same passkey prompt. Destinations
+stay on loopback. The owner can require confirmation or approve without access.
+Run `bunny-hole instructions` for offline setup and operating guidance.
 
 ```sh
 bunny-hole status

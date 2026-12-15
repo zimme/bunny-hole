@@ -95,7 +95,12 @@ impl Query {
     }
 }
 impl Pages {
-    fn page(&mut self, query: Query, load: impl FnOnce() -> Option<Vec<Value>>) -> Output {
+    fn page(
+        &mut self,
+        query: Query,
+        suggestions: &Value,
+        load: impl FnOnce() -> Option<Vec<Value>>,
+    ) -> Output {
         self.0.retain(|entry| entry.born.elapsed() < TTL);
         let Some(next) = opaque() else {
             return internal();
@@ -133,7 +138,7 @@ impl Pages {
         };
         let end = (snapshot.offset + query.limit.unwrap_or(50)).min(snapshot.items.len());
         let more = end < snapshot.items.len();
-        let body = json!({"items":snapshot.items[snapshot.offset..end],"snapshot":snapshot.tag,"nextPageToken":more.then_some(&next)});
+        let body = json!({"suggestions":suggestions,"items":snapshot.items[snapshot.offset..end],"snapshot":snapshot.tag,"nextPageToken":more.then_some(&next)});
         if more {
             if self.0.len() >= SNAPSHOTS {
                 return error(503, "busy");
@@ -260,6 +265,8 @@ struct Command {
     expected_revision: u64,
     ceremony: Option<String>,
     assertion: Option<owner::AssertionInput>,
+    #[serde(default)]
+    initial_grants: Vec<CreateGrantInput>,
 }
 
 #[derive(Deserialize)]
@@ -272,7 +279,7 @@ struct CreateGrantInput {
     max_lifetime_seconds: u64,
     quota: u32,
     expires_at: u64,
-    authorization: GrantProofInput,
+    authorization: Option<GrantProofInput>,
 }
 
 #[derive(Deserialize)]
@@ -413,7 +420,9 @@ fn create_grant(
     let Some(spec) = grant_spec(&input) else {
         return invalid();
     };
-    let proof = input.authorization;
+    let Some(proof) = input.authorization else {
+        return invalid();
+    };
     if proof.verifier != "passkey" || proof.action != "grant.change" {
         return invalid();
     }
@@ -473,12 +482,28 @@ fn grant_result(result: Result<crate::policy::GrantView, PolicyError>, code: u16
     }
 }
 
+fn initial_grants(inputs: &[CreateGrantInput]) -> Option<Vec<GrantSpec>> {
+    if inputs.len() > crate::policy::MAX_INITIAL_GRANTS {
+        return None;
+    }
+    inputs
+        .iter()
+        .map(|input| {
+            if input.authorization.is_some() {
+                return None;
+            }
+            grant_spec(input)
+        })
+        .collect()
+}
+
 fn command(
     authority: &OwnerAuthority,
     store: &mut Store,
     session: &WriteSession,
     path: &str,
     input: Command,
+    reserved: &Reserved,
     now: u64,
 ) -> Output {
     let Some(
@@ -497,6 +522,14 @@ fn command(
     if input.verifier != "passkey" {
         return invalid();
     }
+    if !input.initial_grants.is_empty()
+        && (path == START || action != OwnerAction::ApproveEnrollment)
+    {
+        return invalid();
+    }
+    let Some(grants) = initial_grants(&input.initial_grants) else {
+        return invalid();
+    };
     if path == START {
         if input.ceremony.is_some() || input.assertion.is_some() {
             return invalid();
@@ -602,7 +635,7 @@ fn command(
         Target::Enrollment(id) => id,
     };
     let result = if action == OwnerAction::ApproveEnrollment {
-        store.approve_device(proof, &id, now)
+        store.approve_device_with_grants(proof, &id, &grants, reserved, now, &mut OsEntropy)
     } else {
         store
             .revoke_device(proof, &id, now)
@@ -615,9 +648,22 @@ fn command(
         Err(PolicyError::SignerRevoked | PolicyError::WrongSubject | PolicyError::WrongAction) => {
             error(403, "unauthorized")
         }
-        Err(PolicyError::StaleRevision | PolicyError::AlreadyActive | PolicyError::Revoked) => {
-            error(409, "conflict")
-        }
+        Err(
+            PolicyError::InvalidName
+            | PolicyError::InvalidPorts
+            | PolicyError::InvalidLifetime
+            | PolicyError::InvalidQuota
+            | PolicyError::Reserved
+            | PolicyError::OutsideZone
+            | PolicyError::PrivateNetworkNotGranted
+            | PolicyError::GrantLimit,
+        ) => error(422, "policy-denied"),
+        Err(
+            PolicyError::Overlap
+            | PolicyError::StaleRevision
+            | PolicyError::AlreadyActive
+            | PolicyError::Revoked,
+        ) => error(409, "conflict"),
         Err(_) => internal(),
     }
 }
@@ -705,6 +751,23 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
     let authority = site.owner.clone();
     let activity = site.activity.clone();
     let reserved = site.reserved.clone();
+    let suggestions = if path == LIST {
+        let ports = |policy: &crate::config::PortExposure| match policy {
+            crate::config::PortExposure::Public(set) => set
+                .iter()
+                .copied()
+                .take(crate::policy::MAX_INITIAL_GRANTS)
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        json!({
+            "http":site.websocket_hosts.iter().take(crate::policy::MAX_INITIAL_GRANTS).collect::<Vec<_>>(),
+            "tcp":ports(&site.tcp_exposure),
+            "udp":ports(&site.udp_exposure),
+        })
+    } else {
+        Value::Null
+    };
     let pages: Arc<Mutex<Pages>> = site.pages.clone();
     let route_pages: Arc<Mutex<RoutePages>> = site.route_pages.clone();
     site.database
@@ -727,9 +790,15 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
                     Err(e) => return owner::owner_status(e),
                 };
                 let output = match input {
-                    WriteInput::Command(input) => {
-                        command(&authority, store, &checked.session, &path, input, now)
-                    }
+                    WriteInput::Command(input) => command(
+                        &authority,
+                        store,
+                        &checked.session,
+                        &path,
+                        input,
+                        &reserved,
+                        now,
+                    ),
                     WriteInput::CreateGrant(input) => {
                         let Some(id) = path
                             .strip_prefix("/api/v1/owner/enrollments/")
@@ -763,12 +832,14 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
                 overview(store, &authority, &checked.session, &activity, now)
             } else if path == LIST {
                 match pages.lock() {
-                    Ok(mut pages) => pages.page(query.expect("enrollment list query"), || {
-                        store
-                            .dashboard_enrollments(&checked.session, now, ITEMS + 1)
-                            .ok()
-                            .map(|items| items.iter().map(render).collect())
-                    }),
+                    Ok(mut pages) => {
+                        pages.page(query.expect("enrollment list query"), &suggestions, || {
+                            store
+                                .dashboard_enrollments(&checked.session, now, ITEMS + 1)
+                                .ok()
+                                .map(|items| items.iter().map(render).collect())
+                        })
+                    }
                     Err(_) => internal(),
                 }
             } else if route_list {
@@ -940,6 +1011,30 @@ mod tests {
     use super::*;
     use http_body_util::BodyExt;
 
+    #[test]
+    fn enrollment_permission_input_is_bounded_and_strict() {
+        let grant = json!({"scope":{"protocol":"tcp","ports":{"first":31001,"last":31001}},
+            "consent":"automatic","privateNetwork":false,"persistent":true,
+            "maxLifetimeSeconds":3600,"quota":1,"expiresAt":1800000000});
+        let parse = |values: Vec<Value>| {
+            let input: Command = serde_json::from_value(json!({"verifier":"passkey",
+                "action":"enrollment.approve","subject":"00","expectedRevision":0,
+                "initialGrants":values}))
+            .ok()?;
+            initial_grants(&input.initial_grants)
+        };
+        let parsed = parse(vec![grant.clone()]).unwrap();
+        assert_eq!(
+            parsed[0].scope,
+            GrantScope::Tcp(PortRange::new(31001, 31001).unwrap())
+        );
+        assert!(parsed[0].persistent);
+        assert!(parse(vec![grant.clone(); 17]).is_none());
+        let mut bad = grant;
+        bad["permission"] = json!("all");
+        assert!(parse(vec![bad]).is_none());
+    }
+
     #[tokio::test]
     async fn snapshots_are_immutable_query_bound_and_single_use() {
         let mut pages = Pages::default();
@@ -954,7 +1049,7 @@ mod tests {
             assert!(Query::parse(Some(bad)).is_none());
         }
         let query = Query::parse(Some("limit=1&status=active")).unwrap();
-        let reply = pages.page(query, || {
+        let reply = pages.page(query, &Value::Null, || {
             Some(vec![
                 json!({"id":1,"status":"active"}),
                 json!({"id":2,"status":"active"}),
@@ -966,13 +1061,23 @@ mod tests {
         let query = |filter: &str| {
             Query::parse(Some(&format!("pageToken={token}&status={filter}"))).unwrap()
         };
-        assert_eq!(pages.page(query("pending"), || panic!()).status(), 400);
-        let reply = pages.page(query("active"), || panic!());
+        assert_eq!(
+            pages
+                .page(query("pending"), &Value::Null, || panic!())
+                .status(),
+            400
+        );
+        let reply = pages.page(query("active"), &Value::Null, || panic!());
         let next: Value =
             serde_json::from_slice(&reply.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(first["snapshot"], next["snapshot"]);
         assert_eq!(next["items"][0]["id"], 2);
         assert!(next["nextPageToken"].is_null());
-        assert_eq!(pages.page(query("active"), || panic!()).status(), 400);
+        assert_eq!(
+            pages
+                .page(query("active"), &Value::Null, || panic!())
+                .status(),
+            400
+        );
     }
 }

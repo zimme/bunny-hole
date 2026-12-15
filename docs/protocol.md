@@ -1,8 +1,16 @@
 # Protocol
 
 Pair with the HTTPS management origin via `/.well-known/bunny-hole`. Verify the
-fingerprint independently and retain the host key. Enrollment approval and authorization
-to expose a service are separate decisions. See [control operations](rfcs/control.openapi.yaml)
+fingerprint independently and retain the host key. An owner can sign the device and up to 16 initial
+permissions together. An empty selection uses the enrollment digest and
+authorizes no routes. For a nonempty selection, use ObjectDigest::of with kind
+`enrollment-grants` and the concatenation of the raw 32-byte enrollment digest
+and each 32-byte grant creation digest in display order. Only the final
+approval carries `initialGrants`. The store rechecks the owner, pending identity,
+deadline and revision and creates every permission in one transaction. Conflicts
+leave the device pending. Each scope names one HTTP hostname or one protocol
+and port. Initial grants allow only loopback destinations. Approval alone never
+opens a listener. See [control operations](rfcs/control.openapi.yaml)
 for the proposed API and [process tests](../tests/control.rs) for implemented behavior.
 
 The connector obtains the host-signed certificate binding from

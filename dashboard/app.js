@@ -1,13 +1,15 @@
-import { digest } from "./digest.js";
 import {
+  approveEnrollment,
   createGrant,
   createGrantListLoader,
   decideRoute,
+  revokeEnrollment,
   revokeGrant,
 } from "./grants.js";
 const API = "/api/v1";
 let csrf = null;
 let loadedEnrollments = [];
+let approval = null;
 const $ = (id) => document.getElementById(id);
 const dec = (s) =>
   Uint8Array.from(
@@ -49,6 +51,7 @@ async function req(path, opt = {}) {
   return r.status === 204 ? null : r.json();
 }
 function showLogin() {
+  closeApproval();
   $("workspace").hidden = true;
   $("sign-in").hidden = false;
   $("sign-out").hidden = true;
@@ -80,11 +83,12 @@ function assertion(c) {
     userHandle: r.userHandle ? b64(r.userHandle) : null,
   };
 }
-async function getAssertion(o) {
+async function getAssertion(o, signal) {
   if (!navigator.credentials || !globalThis.PublicKeyCredential) {
     throw Error("Passkeys are unavailable in this browser.");
   }
   const c = await navigator.credentials.get({
+    signal,
     publicKey: {
       challenge: dec(o.challenge),
       rpId: o.rpId,
@@ -228,7 +232,9 @@ const text = (tag, cls, value) => {
 function grantScopeLabel(grant) {
   return grant.scope.protocol === "http"
     ? `HTTP · ${grant.scope.hostname}`
-    : `${grant.scope.protocol.toUpperCase()} · ${grant.scope.ports.first}–${grant.scope.ports.last}`;
+    : `${grant.scope.protocol.toUpperCase()} · ${grant.scope.ports.first}${
+      grant.scope.ports.first === grant.scope.ports.last ? "" : `–${grant.scope.ports.last}`
+    }`;
 }
 function renderGrantList(state) {
   const host = $("grant-list");
@@ -440,55 +446,181 @@ async function loadSelectedGrantList() {
   await grantListLoader.load(id);
   if (selection === routeGeneration && id) await loadRoutes(id);
 }
-async function mutate(e, action) {
-  if (
-    !confirm(
-      `${
-        action === "approve" ? "Approve" : "Permanently revoke"
-      } “${e.label}” (${e.verificationPhrase})? ${
-        action === "approve" ? "Approval grants no routes." : "This cannot be undone."
-      }`,
-    )
-  ) return;
+async function revokeDevice(enrollment) {
+  if (!confirm(`Permanently revoke “${enrollment.label}”? This cannot be undone.`)) return;
   try {
-    const subject = await digest(e),
-      actionName = `enrollment.${action}`,
-      c = await req("/owner/commands/challenges", {
-        method: "POST",
-        body: JSON.stringify({
-          verifier: "passkey",
-          action: actionName,
-          subject,
-          expectedRevision: e.revision,
-        }),
-      });
-    if (
-      c.scope.purpose !== "command" || c.scope.action !== actionName ||
-      c.scope.subject !== subject || c.scope.expectedRevision !== e.revision ||
-      c.options.verifier !== "passkey"
-    ) throw Error("Mismatched approval challenge. No action was taken.");
-    const assertionProof = await getAssertion(c.options);
-    await req(`/owner/enrollments/${encodeURIComponent(e.id)}/${action}`, {
-      method: "POST",
-      body: JSON.stringify({
-        ceremony: c.options.ceremony,
-        verifier: "passkey",
-        action: actionName,
-        subject,
-        expectedRevision: e.revision,
-        assertion: assertionProof,
-      }),
-    });
-    note(
-      action === "approve"
-        ? "Device approved. It has no route grants."
-        : "Device revoked.",
-    );
+    await revokeEnrollment(enrollment, { request: req, getAssertion });
+    note("Device revoked.");
     await load();
-  } catch (x) {
-    note(x.message, true);
+  } catch (error) {
+    note(error.message, true);
   }
 }
+
+const MAX_APPROVAL_SCOPES = 16;
+const exactHostname = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+function openApproval(enrollment, suggestions) {
+  const dialog = $("approval-dialog");
+  if (dialog.open) return;
+  $("approval-title").textContent = `Approve ${enrollment.label}`;
+  $("approval-phrase").textContent = enrollment.verificationPhrase;
+  $("approval-form").reset();
+  $("approval-advanced").open = false;
+  $("approval-fields").disabled = false;
+  $("approval-cancel").disabled = false;
+  $("approval-message").textContent = "";
+  const list = $("approval-scopes");
+  list.replaceChildren();
+  const choices = [];
+  for (const protocol of ["http", "tcp", "udp"]) {
+    if (!Array.isArray(suggestions?.[protocol])) continue;
+    for (const value of new Set(suggestions[protocol])) {
+      if (protocol === "http"
+        ? typeof value !== "string" || !exactHostname.test(value)
+        : !Number.isInteger(value) || value < 1 || value > 65535) continue;
+      const scope = protocol === "http"
+        ? { protocol, hostname: value }
+        : { protocol, ports: { first: value, last: value } };
+      choices.push(appendApprovalScope(scope));
+    }
+  }
+  $("approval-scope-message").textContent = "";
+  approval = { enrollment, choices, controller: null, committing: false };
+  refreshApproval();
+  dialog.showModal();
+}
+
+function appendApprovalScope(scope) {
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  const label = text("label", "check", "");
+  label.append(input, text("span", "", grantScopeLabel({ scope })));
+  $("approval-scopes").append(label);
+  return { input, scope };
+}
+
+function addApprovalHost() {
+  if (!approval || approval.controller) return;
+  const field = $("approval-host");
+  const hostname = field.value.trim().toLowerCase();
+  const message = $("approval-scope-message");
+  if (!exactHostname.test(hostname) || /^\d+$/.test(hostname.split(".").at(-1))) {
+    message.textContent = "Enter one exact HTTP hostname without a scheme, port or wildcard.";
+    field.focus();
+    return;
+  }
+  const existing = approval.choices.find(({ scope }) => scope.hostname === hostname);
+  if (!existing?.input.checked && approval.choices.filter(({ input }) => input.checked).length >= MAX_APPROVAL_SCOPES) {
+    message.textContent = `Clear a selected scope before adding another. You can select up to ${MAX_APPROVAL_SCOPES}.`;
+    return;
+  }
+  const choice = existing || appendApprovalScope({ protocol: "http", hostname });
+  if (!existing) approval.choices.push(choice);
+  choice.input.checked = true;
+  field.value = "";
+  message.textContent = `HTTP hostname ${hostname} selected.`;
+  refreshApproval();
+  field.focus();
+}
+
+function closeApproval() {
+  if (!approval) return;
+  approval.controller?.abort();
+  approval = null;
+  $("approval-dialog").close();
+}
+
+function refreshApproval() {
+  if (!approval) return;
+  const count = approval.choices.filter(({ input }) => input.checked).length;
+  $("approval-options").hidden = !count;
+  $("approval-identity-only-choice").hidden = Boolean(count);
+  $("approval-identity-only").disabled = Boolean(count);
+  if (count) $("approval-identity-only").checked = false;
+  $("approval-quota").disabled = !count;
+  $("approval-submit").disabled = Boolean(approval.controller) || count > MAX_APPROVAL_SCOPES;
+  $("approval-submit").textContent = count
+    ? "Approve with passkey"
+    : "Approve without route access";
+  if (!count) {
+    $("approval-review").textContent = "This device will have no route permissions.";
+    return;
+  }
+  if (count > MAX_APPROVAL_SCOPES) {
+    $("approval-review").textContent = `You selected ${count} scopes. Choose up to ${MAX_APPROVAL_SCOPES}.`;
+    return;
+  }
+  const selectedLabel = (id) => $(id).selectedOptions[0].textContent.toLowerCase();
+  const consent = $("approval-confirm").checked
+    ? "Each route request needs confirmation."
+    : "Matching route requests are allowed automatically.";
+  const persistence = $("approval-persistent").checked
+    ? "Persistent routes allowed."
+    : "Temporary routes only.";
+  $("approval-review").textContent = `${count} ${count === 1 ? "scope" : "scopes"}. ${consent} ${persistence} Each grant expires after ${selectedLabel("approval-expiry")}, allows ${$("approval-quota").value} open route request(s), and limits each route to ${selectedLabel("approval-lifetime")}.`;
+}
+
+async function submitApproval(event) {
+  event.preventDefault();
+  const review = approval;
+  if (!review || review.controller || !$("approval-verified").checked ||
+    !$("approval-form").reportValidity()) return;
+  const scopes = review.choices.filter(({ input }) => input.checked).map(({ scope }) => scope);
+  if (scopes.length > MAX_APPROVAL_SCOPES || (!scopes.length && !$("approval-identity-only").checked)) return;
+  if ($("approval-host").value.trim()) {
+    $("approval-scope-message").textContent = "Add the entered hostname or clear the field before approving.";
+    $("approval-host").focus();
+    return;
+  }
+  const quota = Number($("approval-quota").value);
+  const maxLifetimeSeconds = Number($("approval-lifetime").value);
+  const expiresAt = Math.floor(Date.now() / 1000) + Number($("approval-expiry").value);
+  const grants = scopes.map((scope) => ({
+    scope,
+    consent: $("approval-confirm").checked ? "confirm" : "automatic",
+    privateNetwork: false,
+    persistent: $("approval-persistent").checked,
+    maxLifetimeSeconds,
+    quota,
+    expiresAt,
+  }));
+  const controller = new AbortController();
+  review.controller = controller;
+  $("approval-fields").disabled = true;
+  refreshApproval();
+  $("approval-message").textContent = "Confirm with your passkey.";
+  try {
+    await approveEnrollment(review.enrollment, grants, {
+      request: req,
+      getAssertion,
+      signal: controller.signal,
+      beforeSubmit() {
+        review.committing = true;
+        $("approval-cancel").disabled = true;
+        $("approval-message").textContent = "Saving approval…";
+      },
+    });
+    if (approval !== review) return;
+    closeApproval();
+    note(grants.length ? "Device approved with the selected permissions." : "Device approved without route access.");
+    await load();
+    $("refresh").focus();
+  } catch (error) {
+    if (approval !== review) return;
+    $("approval-message").textContent = error.name === "NotAllowedError"
+      ? "Passkey confirmation cancelled or timed out. You can try again."
+      : error.message || "Could not approve this device.";
+  } finally {
+    if (approval === review) {
+      review.controller = null;
+      review.committing = false;
+      $("approval-fields").disabled = false;
+      $("approval-cancel").disabled = false;
+      refreshApproval();
+    }
+  }
+}
+
 function selectedGrant() {
   const protocol = $("grant-protocol").value;
   const scope = protocol === "http"
@@ -573,8 +705,7 @@ async function submitGrant(event) {
   }
   if (
     grant.scope.protocol === "http" &&
-    !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-      .test(grant.scope.hostname)
+    !exactHostname.test(grant.scope.hostname)
   ) {
     note(
       "Enter one exact public hostname, without a scheme, port, or wildcard.",
@@ -643,12 +774,13 @@ async function load() {
   try {
     await loadOverview();
     const items = [];
-    let next = null;
+    let next = null, suggestions;
     do {
       const page = await req(
         "/owner/enrollments?limit=100" +
           (next ? "&pageToken=" + encodeURIComponent(next) : ""),
       );
+      if (!next) suggestions = page.suggestions;
       items.push(...page.items);
       next = page.nextPageToken;
     } while (next);
@@ -687,7 +819,9 @@ async function load() {
       row.append(
         text("span", "icon", "⌘"),
         info,
-        text("span", `tag ${e.status}`, e.status),
+        text("span", `tag ${e.status}`, e.status === "pending"
+          ? "Pending approval"
+          : e.status === "active" ? "Approved" : e.status),
       );
       const actions = text("div", "actions", "");
       for (
@@ -703,8 +837,9 @@ async function load() {
           action === "approve" ? "Approve" : "Revoke",
         );
         b.type = "button";
-        b.addEventListener("click", () =>
-          mutate(e, action));
+        b.addEventListener("click", () => action === "approve"
+          ? openApproval(e, suggestions)
+          : revokeDevice(e));
         actions.append(b);
       }
       if (actions.childNodes.length) row.append(actions);
@@ -750,6 +885,23 @@ for (
   $(id).addEventListener("change", refreshGrantForm);
 }
 $("grant-form").addEventListener("submit", submitGrant);
+$("approval-form").addEventListener("submit", submitApproval);
+$("approval-form").addEventListener("input", refreshApproval);
+$("approval-add-host").addEventListener("click", addApprovalHost);
+$("approval-host").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    addApprovalHost();
+  }
+});
+$("approval-quota").addEventListener("invalid", () => { $("approval-advanced").open = true; });
+$("approval-dialog").addEventListener("cancel", (event) => {
+  event.preventDefault();
+  if (!approval?.committing) closeApproval();
+});
+$("approval-cancel").addEventListener("click", () => {
+  if (!approval?.committing) closeApproval();
+});
 $("challenge-button").addEventListener("click", registerFirstPasskey);
 $("refresh").addEventListener("click", load);
 $("sign-out").addEventListener("click", async () => {

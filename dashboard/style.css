@@ -480,3 +480,65 @@ small {
     overflow-wrap: anywhere;
   }
 }
+
+.grant-advanced {
+  border-top: 1px solid #e7ece8;
+  padding-top: 14px;
+  margin-top: 14px;
+}
+.grant-advanced > .grant-form {
+  margin-top: 12px;
+}
+#approval-dialog {
+  width: min(590px, calc(100% - 24px));
+  max-block-size: calc(100% - 24px);
+  padding: clamp(16px, 4vw, 28px);
+  color: inherit;
+  border: 1px solid #d6e0d8;
+  border-radius: 16px;
+}
+#approval-dialog::backdrop {
+  background: #17281f80;
+}
+#approval-dialog h2,
+#approval-dialog p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#approval-dialog h2,
+#approval-instructions {
+  margin-bottom: 8px;
+}
+#approval-phrase {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #eef3ef;
+  font: 650 16px/1.5 ui-monospace, monospace;
+}
+#approval-scopes,
+.approval-limits {
+  display: grid;
+  gap: 8px;
+}
+#approval-options > label + label,
+.approval-limits {
+  margin-top: 10px;
+}
+#approval-message:empty,
+#approval-scope-message:empty {
+  display: none;
+}
+.approval-actions {
+  justify-content: flex-end;
+}
+
+.approval-add-scope {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+@media (max-width: 420px) {
+  .approval-add-scope {
+    grid-template-columns: 1fr;
+  }
+}

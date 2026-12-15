@@ -17,13 +17,61 @@ Usage
   bunny-hole status [request-id]
   bunny-hole start <request-id>
   bunny-hole stop <request-id>
+  bunny-hole instructions
 
-The local port selects the service on this device. A public port must be
-granted by the host. Omit --public-port to request an available granted port.
+After pairing, run one connector, then request tunnels in another terminal.
+Run bunny-hole instructions for setup, approval and security guidance.";
 
-Login requires BUNNY_HOLE_STATE_DIR and interactive host fingerprint confirmation.
-Status shows enrollment or one route decision. It does not indicate live tunnels.
-A running connector can request and release routes. Approval does not mean forwarding is live.";
+const INSTRUCTIONS: &str = "Safe setup
+  Set BUNNY_HOLE_STATE_DIR to a private absolute directory owned by this user.
+  Keep it on persistent storage. It contains the device identity and pinned host.
+  Run bunny-hole login example.com against your configured domain.
+  Verify the displayed host fingerprint independently before typing yes.
+  Ask the owner to compare the enrollment phrase and assign exact
+  grant scopes in one dashboard step. Enrollment alone grants no routes.
+  Agents must leave fingerprint confirmation, passkeys and signing to a human.
+  Only the operator setting up a new host needs owner-init and owner-passkey.
+
+Typical session
+  bunny-hole status
+  bunny-hole connector
+  In a second terminal using the same state directory, choose a granted route.
+  bunny-hole http 3000 --name api
+  bunny-hole tcp 21001 --public-port 31001
+  bunny-hole udp 21002 --public-port 31002
+  bunny-hole stop <request-id>
+
+Run the connector
+  Start exactly one foreground connector for this enrollment and state directory.
+  Keep it running while using route commands. The local control socket accepts commands
+  only from this OS user. A second connector cannot take over the same state directory.
+  Choose --wss for the HTTPS WebSocket transport, or --trust-cert with the host's
+  independently verified public DER certificate for direct QUIC.
+
+Requesting routes
+  The port after http/tcp/udp is the destination port on this device (loopback by
+  default). It grants no public access. HTTP names and TCP/UDP protocol plus public
+  ports require exact host grants. TCP/UDP --public-port asks for that exact port; omit
+  it only when the host policy explicitly allows allocation from granted ports.
+  --persistent requests a persistent reservation; it does not bypass approval or grants.
+  Host provisioning must map the protocol and public port and, for HTTP, provision the
+  exact hostname, DNS and TLS before a route can serve. Bunny Hole does not do this
+  provisioning from these CLI commands.
+
+Decisions and forwarding
+  A request may be pending owner approval, denied, provisioning, or ready. Use
+  status <request-id> to inspect that request; plain status reports enrollment only.
+  Approval is not proof of forwarding. Use start <request-id> after approval, then wait
+  for an explicit serving/listening result before connecting. stop <request-id> releases
+  the route. Temporary route state belongs to the foreground connector session; a
+  connector restart loses pending temporary start context, so check status before retrying.
+
+No command prints a private key. owner-init prints a public key; owner-passkey prints a
+one-time authorization signature. Treat that signature as secret and use it only in the
+matching dashboard ceremony. Treat enrollment phrases and host fingerprints as pairing
+information; do not put them in logs or tickets.
+See docs/development.md for official
+runtime, transport and host provisioning procedures.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -39,6 +87,7 @@ async fn main() -> ExitCode {
     match args.as_slice() {
         ["--version"] => println!("bunny-hole {}", env!("CARGO_PKG_VERSION")),
         ["--help" | "-h"] => println!("{HELP}"),
+        ["instructions"] => println!("{INSTRUCTIONS}"),
         ["connector"] | ["connector", "--wss"] | ["connector", "--trust-cert", _] => {
             let Ok(config) =
                 bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())

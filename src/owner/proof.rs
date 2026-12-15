@@ -249,6 +249,24 @@ fn dashboard_enrollment_subject_matches_browser() {
     ])
     .unwrap();
     let digest = ObjectDigest::enrollment_parts(&id, &device, "laptop", "41c9-1be2-2393-71a8");
+    use crate::policy::{GrantScope, GrantSpec, Hostname, PortRange, approval_digest};
+    let scopes = [
+        GrantScope::Http(Hostname::parse("app.example.com").unwrap()),
+        GrantScope::Tcp(PortRange::new(8000, 8000).unwrap()),
+    ];
+    let grants = scopes.map(|scope| GrantSpec {
+        scope,
+        consent: crate::Consent::Confirm,
+        private_network: false,
+        persistent: false,
+        max_lifetime: 3600,
+        quota: 1,
+        expires_at: 1800000000,
+    });
+    assert_eq!(
+        hex(approval_digest(digest, &id, &grants).as_bytes()),
+        "ca339e3a529ef925b9620c877ca61f52672644676295daec79d9aecb04e6142e"
+    );
     assert_eq!(
         hex(digest.as_bytes()),
         "2116e527361e3986031ea8fa7747cf1da9d0834eaac0c8523db67451c59dfde4"

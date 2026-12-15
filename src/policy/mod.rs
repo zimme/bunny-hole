@@ -296,6 +296,26 @@ pub struct GrantSpec {
     pub expires_at: u64,
 }
 
+/// Enrollment approval has a bounded, independently reviewable set of scopes.
+pub const MAX_INITIAL_GRANTS: usize = 16;
+
+/// Fixed-width enrollment and creation digests bind every displayed permission.
+/// Identity-only approval deliberately retains the original enrollment digest.
+pub fn approval_digest(
+    identity: ObjectDigest,
+    id: &EnrollmentId,
+    grants: &[GrantSpec],
+) -> ObjectDigest {
+    if grants.is_empty() {
+        return identity;
+    }
+    let mut canonical = identity.as_bytes().to_vec();
+    for spec in grants {
+        canonical.extend_from_slice(spec.creation_digest(id).as_bytes());
+    }
+    ObjectDigest::of("enrollment-grants", &canonical)
+}
+
 impl GrantSpec {
     fn validate(&self, reserved: &Reserved, now: u64) -> Result<(), PolicyError> {
         if !(1..=MAX_ROUTE_LIFETIME).contains(&self.max_lifetime) {

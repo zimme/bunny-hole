@@ -124,6 +124,73 @@ impl Enrollment {
     }
 }
 
+// Called only after checking the signed command and validating the scope
+// in the surrounding approval or standalone grant operation.
+fn insert_grant(
+    conn: &Connection,
+    command: &VerifiedOwnerCommand,
+    enrollment: &EnrollmentId,
+    spec: &GrantSpec,
+    now: u64,
+    ids: &mut dyn Entropy,
+) -> Result<GrantView, PolicyError> {
+    let active = active_grants(conn, None)?;
+    if active.iter().any(|g| g.spec.scope.overlaps(&spec.scope)) {
+        return Err(PolicyError::Overlap);
+    }
+    let held = active
+        .iter()
+        .filter(|g| g.enrollment == *enrollment)
+        .count();
+    if held >= MAX_GRANTS as usize {
+        return Err(PolicyError::GrantLimit);
+    }
+    let id = GrantId::random(ids).map_err(|_| PolicyError::EntropyUnavailable)?;
+    let revision = load_enrollment(conn, enrollment)?.revision + 1;
+    advance(conn, enrollment)?;
+    let (protocol, hostname, low, high) = scope_columns(&spec.scope);
+    let inserted = conn.execute(
+        "INSERT INTO grants (id, enrollment, revision, status, protocol, hostname,
+                     port_low, port_high, consent, private_network, persistent, max_lifetime,
+                     quota, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            id.as_bytes().as_slice(),
+            enrollment.as_bytes().as_slice(),
+            sql_count(revision)?,
+            protocol,
+            hostname,
+            low,
+            high,
+            super::consent_str(spec.consent),
+            spec.private_network,
+            spec.persistent,
+            sql_time(spec.max_lifetime)?,
+            spec.quota,
+            sql_time(now)?,
+            sql_time(spec.expires_at)?,
+        ],
+    );
+    match inserted.map_err(StoreError::from) {
+        Ok(_) => {}
+        Err(StoreError::Constraint) => {
+            return Err(grant_refusal(conn, enrollment, &spec.scope)?);
+        }
+        Err(other) => return Err(other.into()),
+    }
+    let view = load_grant(conn, &id)?;
+    owner_audit(
+        conn,
+        now,
+        "grant-created",
+        command,
+        enrollment,
+        Some(&view.digest),
+        revision,
+    )?;
+    Ok(view)
+}
+
 impl Store {
     // ---- Owner commands ----
 
@@ -135,6 +202,45 @@ impl Store {
         id: &EnrollmentId,
         now: u64,
     ) -> Result<u64, PolicyError> {
+        self.apply_approval(command, id, &[], now, &mut crate::identity::OsEntropy)
+    }
+
+    /// One proof covers the complete ordered list. No permission is published
+    /// if any scope conflicts or fails to persist.
+    pub fn approve_device_with_grants(
+        &mut self,
+        command: VerifiedOwnerCommand,
+        id: &EnrollmentId,
+        grants: &[GrantSpec],
+        reserved: &Reserved,
+        now: u64,
+        ids: &mut dyn Entropy,
+    ) -> Result<u64, PolicyError> {
+        if grants.len() > super::MAX_INITIAL_GRANTS {
+            return Err(PolicyError::GrantLimit);
+        }
+        for spec in grants {
+            spec.validate(reserved, now)?;
+            if spec.private_network {
+                return Err(PolicyError::PrivateNetworkNotGranted);
+            }
+            if let GrantScope::Tcp(range) | GrantScope::Udp(range) = &spec.scope
+                && range.low() != range.high()
+            {
+                return Err(PolicyError::InvalidPorts);
+            }
+        }
+        self.apply_approval(command, id, grants, now, ids)
+    }
+
+    fn apply_approval(
+        &mut self,
+        command: VerifiedOwnerCommand,
+        id: &EnrollmentId,
+        grants: &[GrantSpec],
+        now: u64,
+        ids: &mut dyn Entropy,
+    ) -> Result<u64, PolicyError> {
         let now_sql = sql_time(now)?;
         let host = *self.host_key();
         self.transaction(|tx| {
@@ -145,7 +251,7 @@ impl Store {
                 tx,
                 &command,
                 OwnerAction::ApproveEnrollment,
-                &e.digest(&host),
+                &super::approval_digest(e.digest(&host), id, grants),
                 e.revision,
             )?;
             match (e.status.as_str(), e.expires_at) {
@@ -169,7 +275,11 @@ impl Store {
                 None,
                 revision,
             )?;
-            Ok(revision)
+            let mut current = revision;
+            for spec in grants {
+                current = insert_grant(conn, &command, id, spec, now, ids)?.revision;
+            }
+            Ok(current)
         })
     }
 
@@ -246,61 +356,7 @@ impl Store {
                 "revoked" => return Err(PolicyError::Revoked),
                 _ => return Err(PolicyError::NotActive),
             }
-            let active = active_grants(conn, None)?;
-            if active.iter().any(|g| g.spec.scope.overlaps(&spec.scope)) {
-                return Err(PolicyError::Overlap);
-            }
-            let held = active
-                .iter()
-                .filter(|g| g.enrollment == *enrollment)
-                .count();
-            if held >= MAX_GRANTS as usize {
-                return Err(PolicyError::GrantLimit);
-            }
-            let id = GrantId::random(ids).map_err(|_| PolicyError::EntropyUnavailable)?;
-            let revision = e.revision + 1;
-            advance(conn, enrollment)?;
-            let (protocol, hostname, low, high) = scope_columns(&spec.scope);
-            let inserted = conn.execute(
-                "INSERT INTO grants (id, enrollment, revision, status, protocol, hostname,
-                     port_low, port_high, consent, private_network, persistent, max_lifetime,
-                     quota, created_at, expires_at)
-                 VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                params![
-                    id.as_bytes().as_slice(),
-                    enrollment.as_bytes().as_slice(),
-                    sql_count(revision)?,
-                    protocol,
-                    hostname,
-                    low,
-                    high,
-                    super::consent_str(spec.consent),
-                    spec.private_network,
-                    spec.persistent,
-                    sql_time(spec.max_lifetime)?,
-                    spec.quota,
-                    now_sql,
-                    sql_time(spec.expires_at)?,
-                ],
-            );
-            match inserted.map_err(StoreError::from) {
-                Ok(_) => {}
-                Err(StoreError::Constraint) => {
-                    return Err(grant_refusal(conn, enrollment, &spec.scope)?);
-                }
-                Err(other) => return Err(other.into()),
-            }
-            let view = load_grant(conn, &id)?;
-            owner_audit(
-                conn,
-                now,
-                "grant-created",
-                &command,
-                enrollment,
-                Some(&view.digest),
-                revision,
-            )?;
-            Ok(view)
+            insert_grant(conn, &command, enrollment, spec, now, ids)
         })
     }
 

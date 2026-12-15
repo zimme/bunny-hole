@@ -1,4 +1,4 @@
-import { grantCreationDigest, grantDigest, routeDigest } from "./digest.js";
+import { digest, enrollmentApprovalDigest, grantCreationDigest, grantDigest, routeDigest } from "./digest.js";
 
 export async function createGrant(
   enrollment,
@@ -104,6 +104,37 @@ export async function decideRoute(
   );
 }
 
+export async function approveEnrollment(
+  enrollment,
+  initialGrants,
+  { request, getAssertion, signal, beforeSubmit },
+) {
+  if (enrollment.status !== "pending" || initialGrants.length > 16) {
+    throw Error("Review a pending device and select up to 16 scopes.");
+  }
+  const subject = await enrollmentApprovalDigest(enrollment, initialGrants);
+  return await signedDecision(
+    enrollment,
+    "enrollment.approve",
+    subject,
+    `/owner/enrollments/${encodeURIComponent(enrollment.id)}/approve`,
+    request,
+    getAssertion,
+    { signal, beforeSubmit, fields: initialGrants.length ? { initialGrants } : {} },
+  );
+}
+
+export async function revokeEnrollment(enrollment, { request, getAssertion }) {
+  return await signedDecision(
+    enrollment,
+    "enrollment.revoke",
+    await digest(enrollment),
+    `/owner/enrollments/${encodeURIComponent(enrollment.id)}/revoke`,
+    request,
+    getAssertion,
+  );
+}
+
 async function signedDecision(
   enrollment,
   action,
@@ -111,9 +142,12 @@ async function signedDecision(
   path,
   request,
   getAssertion,
+  { signal, beforeSubmit, fields = {} } = {},
 ) {
+  signal?.throwIfAborted();
   const challenge = await request("/owner/commands/challenges", {
     method: "POST",
+    signal,
     body: JSON.stringify({
       verifier: "passkey",
       action,
@@ -130,7 +164,10 @@ async function signedDecision(
   ) {
     throw Error("Mismatched command challenge. No action was taken.");
   }
-  const assertion = await getAssertion(challenge.options);
+  signal?.throwIfAborted();
+  const assertion = await getAssertion(challenge.options, signal);
+  signal?.throwIfAborted();
+  beforeSubmit?.();
   return await request(path, {
     method: "POST",
     body: JSON.stringify({
@@ -140,6 +177,7 @@ async function signedDecision(
       subject,
       expectedRevision: enrollment.revision,
       assertion,
+      ...fields,
     }),
   });
 }

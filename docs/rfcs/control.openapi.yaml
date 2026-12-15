@@ -367,8 +367,8 @@ paths:
     post:
       tags: [Owner policy]
       operationId: approveEnrollment
-      summary: Approve a pending device with zero grants
-      description: OwnerAction enrollment.approve; atomically requires the matching current digest and revision, and an unexpired pending enrollment. Approval grants no route authority.
+      summary: Approve a pending device and selected permissions
+      description: The owner signs the current pending identity and ordered initial permissions in one ceremony. A conflict rolls back the complete approval. Omitting initialGrants retains identity-only approval.
       security: [{ OwnerCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/EnrollmentId"
@@ -378,7 +378,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/OwnerCommandProof" }
+            schema: { $ref: "#/components/schemas/EnrollmentApproval" }
       responses:
         "200":
           description: Enrollment activated; response contains the advanced revision.
@@ -391,6 +391,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "410": { $ref: "#/components/responses/Gone" }
+        "422": { $ref: "#/components/responses/PolicyDenied" }
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/v1/owner/enrollments/{enrollmentId}/revoke:
@@ -824,6 +825,15 @@ components:
       additionalProperties: false
       required: [items, snapshot, nextPageToken]
       properties:
+        suggestions:
+          type: object
+          description: Configured WebSocket hosts and public ports for owner review. A suggestion does not guarantee availability or DNS provisioning.
+          additionalProperties: false
+          required: [http, tcp, udp]
+          properties:
+            http: { type: array, maxItems: 16, items: { type: string } }
+            tcp: { type: array, maxItems: 16, items: { type: integer, minimum: 1024, maximum: 65535 } }
+            udp: { type: array, maxItems: 16, items: { type: integer, minimum: 1024, maximum: 65535 } }
         items: {
           type: array,
           maxItems: 100,
@@ -904,6 +914,45 @@ components:
         subject: { $ref: "#/components/schemas/Digest" }
         expectedRevision: { type: integer, minimum: 0 }
         assertion: { $ref: "#/components/schemas/Assertion" }
+    EnrollmentApproval:
+      type: object
+      additionalProperties: false
+      required: [ceremony, verifier, action, subject, expectedRevision, assertion]
+      properties:
+        ceremony: { $ref: "#/components/schemas/CeremonyId" }
+        verifier: { type: string, const: passkey }
+        action: { type: string, const: enrollment.approve }
+        subject: { $ref: "#/components/schemas/Digest" }
+        expectedRevision: { type: integer, minimum: 0 }
+        assertion: { $ref: "#/components/schemas/Assertion" }
+        initialGrants:
+          type: array
+          maxItems: 16
+          description: Ordered exact scopes. Port ranges must have equal first and last values.
+          items: { $ref: "#/components/schemas/InitialGrant" }
+    InitialGrant:
+      type: object
+      additionalProperties: false
+      required: [
+        scope,
+        consent,
+        privateNetwork,
+        persistent,
+        maxLifetimeSeconds,
+        quota,
+        expiresAt,
+      ]
+      properties:
+        scope: { $ref: "#/components/schemas/GrantScope" }
+        consent: { type: string, enum: [automatic, confirm] }
+        privateNetwork: { type: boolean, const: false }
+        persistent: { type: boolean }
+        maxLifetimeSeconds: { type: integer, minimum: 1, maximum: 2592000 }
+        quota: { type: integer, minimum: 1, maximum: 64 }
+        expiresAt: {
+          $ref: "#/components/schemas/UnixSeconds",
+          description: Must be after now and no more than 366 days ahead.,
+        }
     Assertion:
       type: object
       additionalProperties: false

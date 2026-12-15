@@ -268,3 +268,21 @@ Hosted acceptance requires matching signed binaries, new Anycast mappings
 alongside QUIC, and owner grants. Test TCP 31001 and UDP 31002 against
 distinct disposable loopback services. Check delivery and cleanup before
 claiming public support. The npm wrapper still pins RC 11.
+
+## RC 12 hosted result and RC 13 approval flow
+
+RC 12 release inputs and image attestations verified. The test host became
+ready with UDP 7443, TCP 31001 and UDP 31002 mapped on one Anycast endpoint.
+The connector authenticated. Both application requests were refused without
+a request ID. No end-to-end TCP or UDP result was obtained. Disposable echo
+services and connector were removed.
+
+RC 13 combines pending device approval and up to 16 selected single scopes
+in one passkey operation. It preserves prior device permissions and independent
+grant revocation. [Tests](../../tests/grants.rs) exercise tampering, replay,
+conflicting scope rollback, exact protocol matching and private-origin rejection.
+The [dashboard tests](../../tests/dashboard/app.test.js) exercise the approval
+review and cancellation. The [CLI](../../src/bin/bunny-hole.rs) embeds an offline
+instructions command. The new [release procedure](../versioning.md) retrieves
+the tested main artifact before approval and rechecks it before publication.
+The first hosted run of that procedure and a live owner approval remain to verify.

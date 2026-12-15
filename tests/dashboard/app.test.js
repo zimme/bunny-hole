@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { digest, enrollmentApprovalDigest } from '../../dashboard/digest.js';
 
 const sampleRoute = {
   id: `req_${'01'.repeat(16)}`,
@@ -11,18 +12,32 @@ const sampleRoute = {
   expiresAt: 1700000060, policyRevision: 2, status: 'awaiting', confirmBy: 1700000020,
 };
 
-test('dashboard runs distinct passkey registration, sign-in, grant and sign-out flows', async () => {
+const pending = {
+  id: 'enr_112233445566778899aabbccddeeff00', status: 'pending',
+  label: 'Server', revision: 3, createdAt: 100, verificationPhrase: '41c9-1be2-2393-71a8',
+  devicePublicKey: 'ffe215ec22161521602b0ce8c332b9ae2430c7a7f3da665fef78516706682adc',
+};
+
+test('dashboard runs distinct passkey registration, sign-in, approval, grant and sign-out flows', async () => {
   const elements = new Map();
   const submit = { disabled: true };
   function element() {
     const listeners = new Map();
     return {
       value: '', disabled: false, textContent: '', hidden: false, checked: false,
-      open: true, childNodes: [], onsubmit: async () => {},
+      open: false, childNodes: [], onsubmit: async () => {},
       append(...nodes) { this.childNodes.push(...nodes); },
       replaceChildren(...nodes) { this.childNodes = nodes; },
       addEventListener(name, callback) { listeners.set(name, callback); },
       async click() { await listeners.get('click')?.({ preventDefault() {} }); },
+      input() { listeners.get('input')?.(); },
+      focus() {},
+      showModal() { this.open = true; }, close() { this.open = false; },
+      reset() {
+        getElementById('approval-verified').checked = false;
+        getElementById('approval-identity-only').checked = false;
+        getElementById('approval-host').value = '';
+      },
       querySelector() { return submit; }, reportValidity() { return true; },
       async submit() { const event = { preventDefault() {} }; await this.onsubmit(event); await listeners.get('submit')?.(event); },
     };
@@ -34,6 +49,8 @@ test('dashboard runs distinct passkey registration, sign-in, grant and sign-out 
   const hostname = 'bunny-hole.example.com';
   const calls = [];
   const bodies = [];
+  let assertions = 0;
+  let holdAssertion;
   const replies = [
     { ceremony: 'offline' },
     { ceremony: 'webauthn', rpId: hostname, userId: 'AQ', challenge: 'Ag', excludeCredentials: [] },
@@ -43,7 +60,9 @@ test('dashboard runs distinct passkey registration, sign-in, grant and sign-out 
     Option: class { constructor(label, value) { this.label = label; this.value = value; } },
     location: { hostname }, PublicKeyCredential: class {},
     navigator: { credentials: {
-      get() {
+      async get({ signal }) {
+        assertions++;
+        await holdAssertion?.(signal);
         const data = new Uint8Array([6]);
         return { rawId: data, response: { clientDataJSON: data, authenticatorData: data, signature: data, userHandle: null } };
       },
@@ -64,7 +83,7 @@ test('dashboard runs distinct passkey registration, sign-in, grant and sign-out 
       if (path.endsWith('/sign-in/challenges')) return Response.json(authOptions);
       if (path.endsWith('/sign-in/finish')) return new Response(null, { status: 204, headers: { 'X-Bunny-Hole-CSRF': 'test-csrf' } });
       if (path.endsWith('/overview')) return Response.json({ reservations: [{ hostname: 'app.example.com', persistent: true, state: 'offline', serving: false }, {hostname: 'api.example.com', persistent: false, state: 'ready', serving: true}, {hostname: 'stale.example.com', persistent: false, state: 'ready', serving: false }], events: [{ event: 'approved', at: 100 }] });
-      if (path.includes('/enrollments?')) return Response.json({ items: [{ id: 'enr_00112233445566778899aabbccddeeff', status: 'active', label: 'Laptop', revision: 1, createdAt: 100, verificationPhrase: 'code' }] });
+      if (path.includes('/enrollments?')) return Response.json({ items: [{ id: 'enr_00112233445566778899aabbccddeeff', status: 'active', label: 'Laptop', revision: 1, createdAt: 100, verificationPhrase: 'code' }, pending], suggestions: { http: ['app.example.com', '*.example.com', 'app.example.com'], tcp: [2222, 0, '2223'], udp: [5353, 65536] } });
       if (path.endsWith('/commands/challenges')) return Response.json({ options: authOptions, scope: { purpose: 'command', ...JSON.parse(String(options.body)) } });
       if (path.includes('/route-requests?')) return Response.json({ snapshot: 'page', items: [sampleRoute], nextPageToken: null });
       if (path.endsWith('/grants')) return Response.json(options.method === 'POST' ? { id: 'synthetic' } : []);
@@ -96,7 +115,7 @@ test('dashboard runs distinct passkey registration, sign-in, grant and sign-out 
     for (const [name, value] of Object.entries({ protocol: 'http', host: 'app.example.com', consent: 'confirm', expiry: '86400', 'route-lifetime': '3600', quota: '1' })) field(`grant-${name}`).value = value;
     await field('sign-in-button').click();
     assert.equal(field('workspace').hidden, false);
-    assert.equal(field('devices').childNodes.length, 1);
+    assert.equal(field('devices').childNodes.length, 2);
     assert.equal(field('persistent-count').textContent, '1');
     assert.equal(field('serving-count').textContent, '1');
     assert.equal(field('activity').childNodes.length, 1);
@@ -108,6 +127,90 @@ test('dashboard runs distinct passkey registration, sign-in, grant and sign-out 
     const grantIndex = calls.findIndex((path) => path.endsWith('/grants'));
     const requestIndex = calls.findIndex((path) => path.includes('/route-requests?'));
     assert.ok(grantIndex >= 0 && requestIndex > grantIndex);
+    const openApproval = () => field('devices').childNodes[1].childNodes.at(-1).childNodes[0].click();
+    const dialog = field('approval-dialog');
+    const form = field('approval-form');
+    for (const [name, value, label] of [['expiry', '86400', '1 day'], ['lifetime', '3600', '1 hour']]) {
+      field(`approval-${name}`).value = value;
+      field(`approval-${name}`).selectedOptions = [{ textContent: label }];
+    }
+    field('approval-quota').value = '1';
+    await openApproval();
+    assert.equal(dialog.open, true);
+    assert.equal(field('approval-phrase').textContent, pending.verificationPhrase);
+    assert.equal(field('approval-submit').textContent, 'Approve without route access');
+    const initialRequestCount = calls.length;
+    await form.submit();
+    await field('approval-cancel').click();
+    assert.equal(dialog.open, false);
+    assert.equal(calls.length, initialRequestCount);
+
+    await openApproval();
+    field('approval-verified').checked = true;
+    const initialAssertionCount = assertions;
+    await form.submit();
+    assert.equal(assertions, initialAssertionCount);
+    field('approval-identity-only').checked = true;
+    await form.submit();
+    assert.equal(assertions, initialAssertionCount + 1);
+    assert.equal(dialog.open, false);
+    assert.equal(bodies.at(-1).subject, await digest(pending));
+    assert.equal(Object.hasOwn(bodies.at(-1), 'initialGrants'), false);
+
+    await openApproval();
+    field('approval-verified').checked = true;
+    const choices = field('approval-scopes').childNodes;
+    assert.deepEqual(choices.map((label) => label.childNodes[1].textContent), [
+      'HTTP · app.example.com', 'TCP · 2222', 'UDP · 5353',
+    ]);
+    for (const label of choices) label.childNodes[0].checked = true;
+    field('approval-host').value = '*.example.com';
+    await field('approval-add-host').click();
+    assert.match(field('approval-scope-message').textContent, /without a scheme, port or wildcard/);
+    field('approval-host').value = 'Manual.example.com';
+    await field('approval-add-host').click();
+    field('approval-persistent').checked = true;
+    form.input();
+    assert.match(field('approval-review').textContent, /allowed automatically.*Persistent routes allowed/);
+    await form.submit();
+    const [challenge, approval] = bodies.slice(-2);
+    assert.equal(assertions, initialAssertionCount + 2);
+    assert.equal(challenge.expectedRevision, pending.revision);
+    assert.equal(Object.hasOwn(challenge, 'initialGrants'), false);
+    assert.deepEqual(approval.initialGrants.map((grant) => grant.scope), [
+      { protocol: 'http', hostname: 'app.example.com' },
+      { protocol: 'tcp', ports: { first: 2222, last: 2222 } },
+      { protocol: 'udp', ports: { first: 5353, last: 5353 } },
+      { protocol: 'http', hostname: 'manual.example.com' },
+    ]);
+    for (const grant of approval.initialGrants) {
+      assert.equal(grant.privateNetwork, false);
+      assert.equal(grant.persistent, true);
+      assert.equal(grant.consent, 'automatic');
+      assert.equal(grant.quota, 1);
+      assert.equal(grant.maxLifetimeSeconds, 3600);
+    }
+    assert.equal(challenge.subject, await enrollmentApprovalDigest(pending, approval.initialGrants));
+    assert.equal(challenge.subject, approval.subject);
+
+    await openApproval();
+    field('approval-verified').checked = true;
+    field('approval-identity-only').checked = true;
+    const approvalWrites = () => calls.filter((path) => path.endsWith('/approve')).length;
+    const writesBeforeCancel = approvalWrites();
+    const { promise: passkeyStarted, resolve: startPasskey } = Promise.withResolvers();
+    const { promise: passkeyFinished, resolve: finishPasskey } = Promise.withResolvers();
+    holdAssertion = (signal) => { startPasskey(signal); return passkeyFinished; };
+    const cancelled = form.submit();
+    const signal = await passkeyStarted;
+    await form.submit();
+    await field('approval-cancel').click();
+    assert.equal(signal.aborted, true);
+    finishPasskey();
+    await cancelled;
+    assert.equal(dialog.open, false);
+    assert.equal(assertions, initialAssertionCount + 3);
+    assert.equal(approvalWrites(), writesBeforeCancel);
     await field('sign-out').click();
     assert.equal(field('request-list').childNodes.length, 0);
     assert.equal(field('workspace').hidden, true);

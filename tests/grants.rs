@@ -2929,3 +2929,109 @@ fn temporary_lease_expiry_fences_route_and_quarantines_binding_until_cleanup() {
         .is_ok()
     );
 }
+
+fn approve_batch(
+    host: &mut Host,
+    device: &Device,
+    signed: &[GrantSpec],
+    applied: &[GrantSpec],
+) -> Result<u64, PolicyError> {
+    let subject = bunny_hole::policy::approval_digest(
+        ObjectDigest::enrollment(&device.view),
+        &device.enrollment,
+        signed,
+    );
+    let command = host.command(OwnerAction::ApproveEnrollment, subject, 0, NOW);
+    host.state
+        .as_mut()
+        .unwrap()
+        .store
+        .approve_device_with_grants(
+            command,
+            &device.enrollment,
+            applied,
+            &reserved(),
+            NOW,
+            &mut host.ids,
+        )
+}
+
+#[test]
+fn one_approval_binds_all_permissions_and_rolls_back_conflicts() {
+    let mut host = Host::new("batch");
+    let device = host.enroll(1, NOW);
+    let grants = [
+        http_grant("app.example.com", Consent::Automatic),
+        tcp_grant(31001, 31001, Consent::Automatic),
+        udp_grant(31002, 31002, Consent::Automatic),
+    ];
+    let mut changed = grants.clone();
+    changed[1].persistent = true;
+    assert_eq!(
+        approve_batch(&mut host, &device, &grants, &changed),
+        Err(PolicyError::WrongSubject)
+    );
+    assert_eq!(
+        approve_batch(&mut host, &device, &[], &grants),
+        Err(PolicyError::WrongSubject)
+    );
+    let mut conflict = grants.clone();
+    conflict[2] = conflict[0].clone();
+    assert_eq!(
+        approve_batch(&mut host, &device, &conflict, &conflict),
+        Err(PolicyError::Overlap)
+    );
+    assert_eq!(host.revision(&device.enrollment), 0);
+    assert_eq!(approve_batch(&mut host, &device, &grants, &grants), Ok(4));
+    assert_eq!(host.revision(&device.enrollment), 4);
+    assert_eq!(
+        approve_batch(&mut host, &device, &grants, &grants),
+        Err(PolicyError::StaleRevision)
+    );
+    for (n, route) in [
+        http_route(Some("app.example.com"), 3000),
+        tcp_route(Some(31001), 21001),
+        udp_route(Some(31002), 21002),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = host.request(&device, n as u8 + 1, route, NOW).unwrap();
+        assert_eq!(request.status, RequestStatus::Approved);
+        host.authorization(&request.id, NOW).unwrap();
+    }
+    assert_eq!(
+        host.request(&device, 5, udp_route(Some(31001), 21001), NOW),
+        Err(PolicyError::NoGrant)
+    );
+}
+
+#[test]
+fn initial_permissions_reject_private_origins_ranges_and_reserved_names() {
+    let mut host = Host::new("batch-invalid");
+    let device = host.enroll(1, NOW);
+    let mut private = tcp_grant(31001, 31001, Consent::Automatic);
+    private.private_network = true;
+    for (spec, error) in [
+        (private, PolicyError::PrivateNetworkNotGranted),
+        (
+            tcp_grant(31001, 31003, Consent::Automatic),
+            PolicyError::InvalidPorts,
+        ),
+        (
+            http_grant("bunny-hole.example.com", Consent::Automatic),
+            PolicyError::Reserved,
+        ),
+        (
+            udp_grant(443, 443, Consent::Automatic),
+            PolicyError::Reserved,
+        ),
+    ] {
+        let grants = [spec];
+        assert_eq!(
+            approve_batch(&mut host, &device, &grants, &grants),
+            Err(error)
+        );
+        assert_eq!(host.revision(&device.enrollment), 0);
+    }
+}

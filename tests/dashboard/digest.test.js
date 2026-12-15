@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { digest, grantCreationDigest, grantDigest, routeDigest } from '../../dashboard/digest.js';
+import { digest, enrollmentApprovalDigest, grantCreationDigest, grantDigest, routeDigest } from '../../dashboard/digest.js';
 
 const enrollment = {
   id: 'enr_00112233445566778899aabbccddeeff',
@@ -27,6 +27,18 @@ test('enrollment command subject matches the Rust canonical digest', async () =>
   const expected = '2116e527361e3986031ea8fa7747cf1da9d0834eaac0c8523db67451c59dfde4';
   assert.equal(await digest(enrollment), expected);
   assert.notEqual(await digest({ ...enrollment, label: 'other' }), expected);
+});
+
+test('approval binds the enrollment and ordered exact grants in one subject', async () => {
+  const http = { ...grant, scope: { protocol: 'http', hostname: 'app.example.com' } };
+  const tcp = { ...grant, scope: { protocol: 'tcp', ports: { first: 8000, last: 8000 } } };
+  const expected = 'ca339e3a529ef925b9620c877ca61f52672644676295daec79d9aecb04e6142e';
+  assert.equal(await enrollmentApprovalDigest(enrollment, [http, tcp]), expected);
+  assert.equal(await enrollmentApprovalDigest(enrollment, []), await digest(enrollment));
+  for (const grants of [[tcp, http], [http], [http, { ...tcp, persistent: true }]]) {
+    assert.notEqual(await enrollmentApprovalDigest(enrollment, grants), expected);
+  }
+  assert.notEqual(await enrollmentApprovalDigest({ ...enrollment, label: 'other' }, [http, tcp]), expected);
 });
 
 test('grant creation digest matches Rust canonical grant encoding', async () => {

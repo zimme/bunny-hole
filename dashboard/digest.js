@@ -127,6 +127,20 @@ export async function grantCreationDigest(enrollmentId, grant) {
   ]);
 }
 
+// Each digest contributes exactly 32 raw bytes in the approved order.
+export async function enrollmentApprovalDigest(enrollment, grants) {
+  const enrollmentHash = await digest(enrollment);
+  if (!grants.length) return enrollmentHash;
+  const grantHashes = await Promise.all(grants.map((grant) =>
+    grantCreationDigest(enrollment.id, grant)
+  ));
+  const canonical = Uint8Array.from(
+    [enrollmentHash, ...grantHashes].join("").match(/../g),
+    (hex) => Number.parseInt(hex, 16),
+  );
+  return await objectDigest("enrollment-grants", canonical);
+}
+
 // Matches the stored grant_digest used to authorize revoke-grant commands.
 export async function grantDigest(enrollmentId, grant) {
   return await digestFields("grant", [
