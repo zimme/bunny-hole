@@ -946,10 +946,15 @@ sed 's/crate::wss::effective_stream_cap(limits).map_err(|_| HandshakeError::Prot
 require_failed_test client::tests::paired_device_uses_signed_ephemeral_bundle_for_wss_sessions --lib
 cp src/session/handshake.rs "$work/src/session/handshake.rs"
 
+# Recovery must move a released HTTP reservation into quarantine.
+sed 's/store.complete_route_cleanup(item.seq, now, true)?;/store.complete_policy_work(item.seq)?;/' src/api/server/application.rs > "$work/src/api/server/application.rs"
+require_failed_test client::tests::paired_device_uses_signed_ephemeral_bundle_for_wss_sessions --lib
+cp src/api/server/application.rs "$work/src/api/server/application.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 167 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 167), ran $rejected" >&2
+[ "$rejected" -ge 168 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 168), ran $rejected" >&2
   exit 1
 }
 

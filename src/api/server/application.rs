@@ -167,3 +167,71 @@ impl Registry {
         response
     }
 }
+
+// The application CDN is shared infrastructure. Temporary HTTP routes own
+// only an exact-host registration and streams on one authenticated session.
+// Fail closed until both are gone. Never acknowledge other resource types.
+pub(super) async fn retire_disconnected(site: &Arc<super::Management>) -> io::Result<()> {
+    let site = site.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut store = site
+            .database
+            .store
+            .lock()
+            .map_err(|_| io::Error::other("store unavailable"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| io::Error::other("clock unavailable"))?
+            .as_secs();
+        retire(&mut store, now, |enrollment, hostname| {
+            site.sessions.active_generation(enrollment).is_none()
+                && site
+                    .application
+                    .0
+                    .lock()
+                    .is_ok_and(|map| !map.contains_key(hostname))
+        })
+        .map_err(|_| io::Error::other("HTTP reservation cleanup failed"))
+    })
+    .await
+    .map_err(|_| io::Error::other("HTTP cleanup worker failed"))?
+}
+
+fn retire(
+    store: &mut crate::store::Store,
+    now: u64,
+    removed: impl Fn(&crate::identity::EnrollmentId, &str) -> bool,
+) -> Result<(), crate::policy::PolicyError> {
+    use crate::policy::WorkKind;
+    // Leave the owner recovery path available if the clock needs confirmation.
+    match store.sweep_policy(now) {
+        Err(crate::policy::PolicyError::ClockJump) => return Ok(()),
+        result => result?,
+    }
+    let pending = store.policy_work()?;
+    if !pending.iter().any(|item| item.kind == WorkKind::Cleanup) {
+        return Ok(());
+    }
+    let reservations: HashMap<_, _> = store
+        .route_reservations()?
+        .into_iter()
+        .map(|r| (r.request, r))
+        .collect();
+    for item in pending
+        .into_iter()
+        .filter(|item| item.kind == WorkKind::Cleanup)
+    {
+        let Some(id) = item.request else { continue };
+        let Some(reservation) = reservations.get(&id) else {
+            store.complete_policy_work(item.seq)?;
+            continue;
+        };
+        let PublicBinding::Http(host) = &reservation.public else {
+            continue;
+        };
+        if !reservation.persistent && removed(&item.enrollment, host.as_str()) {
+            store.complete_route_cleanup(item.seq, now, true)?;
+        }
+    }
+    Ok(())
+}

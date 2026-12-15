@@ -476,6 +476,59 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     })
     .await
     .unwrap();
+    if transport == crate::identity::descriptor::Transport::Wss {
+        // Recover a release that committed before the previous process exited.
+        let restarted = tokio::spawn(server::run(config.clone()));
+        timeout(Duration::from_secs(5), async {
+            while TcpStream::connect(target).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            status::query(&state, roots.clone(), address).await,
+            Ok((result.0, "active"))
+        );
+        restarted.abort();
+        let _ = restarted.await;
+        let mut stored = crate::store::open_host_state(
+            &config.state_dir,
+            &mut OsEntropy,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let rows = stored.store.route_reservations().unwrap();
+        let row = rows
+            .iter()
+            .find(|r| matches!(r.public, crate::policy::PublicBinding::Http(_)))
+            .unwrap();
+        assert_eq!(row.state, crate::routes::ReservationState::Retiring);
+        let until = row.quarantine_until.unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| matches!(r.public, crate::policy::PublicBinding::Tcp(_))
+                    && r.quarantine_until.is_none())
+        );
+        stored.store.sweep_policy(until - 1).unwrap();
+        assert!(
+            stored
+                .store
+                .route_reservations()
+                .unwrap()
+                .iter()
+                .any(|r| r.request == row.request)
+        );
+        stored.store.sweep_policy(until).unwrap();
+        assert!(
+            !stored
+                .store
+                .route_reservations()
+                .unwrap()
+                .iter()
+                .any(|r| r.request == row.request)
+        );
+    }
     let host = tokio::spawn(server::run(HostConfig {
         state_dir: dir.join("replacement"),
         ..config

@@ -579,6 +579,12 @@ listener. The same grant, route lifetime, and local destination checks apply to 
 transports. A WebSocket carrying the connector session does not enable viewer WebSocket
 upgrades.
 
+After stopping a temporary HTTP route, disconnect the connector to allow cleanup. The
+host checks for released reservations at startup and every two seconds. It waits for
+both the registration and the active device session to disappear, then holds the
+hostname for ten minutes before reuse. This does not remove shared CDN or DNS settings.
+Persistent bindings and TCP reservations need separate cleanup.
+
 ### Local TCP check
 
 This development check requires a direct QUIC host and a paired connector. Set

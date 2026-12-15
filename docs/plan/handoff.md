@@ -40,8 +40,11 @@ port 8081. The original paired device authenticated through the management CDN w
 `connector --wss` before and after a listener restart. Anycast was absent. The
 application CDN returned 502 with a loopback-only origin. After binding the application
 listener to the container network, HTTPS returned 404 for unbound requests, including
-management paths. Device approval alone did not authorize the HTTP request. Verify a
-granted HTTP route and SSE timing separately.
+management paths. Device approval alone did not authorize the HTTP request. On
+2026-12-15 a matching grant allowed the disposable HTTP service to return 200 through
+WSS. Two SSE events arrived at 0.12 and 3.13 seconds. HTTPS validated after release and
+returned 404. The released binding remained reserved on rc.8. Repeat the active route
+over HTTPS after cleanup and quarantine.
 
 Keep the original region pinned. A volume with the same name in another region presented
 a different host identity. Returning to the original DE volume restored the original

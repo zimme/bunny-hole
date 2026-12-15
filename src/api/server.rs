@@ -459,6 +459,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         quic_discovery,
         reserved,
     });
+    application::retire_disconnected(&site).await?;
     let host_authenticator = Arc::new(crate::session::HostAuthenticator::new(
         Arc::clone(&site.identity),
         Arc::clone(&sessions),
@@ -493,6 +494,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 sessions.process_disconnects().await.map_err(|_|io::Error::other("disconnect processing failed"))?;
+                application::retire_disconnected(&site).await?;
             }
         } => result,
     };
