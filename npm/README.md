@@ -1,0 +1,32 @@
+# Bunny Hole for Node.js
+
+This evaluation package targets Node 22 or later on Linux x64. It wraps the
+[RC 10 executable](https://github.com/zimme/bunny-hole/releases/tag/1.0.0-rc.10).
+Its SHA-256 was checked against the GitHub release attestation from commit
+`76fa8d302acfe53be7fe1fb28b6490540fd2692f`. It is not published to npm.
+
+To install from a checkout, run `npm pack` here, then install the tarball in the
+consumer project with `BUNNY_HOLE_ALLOW_RC=1 npm install /path/to/package.tgz`.
+For offline installation or private releases set `BUNNY_HOLE_BINARY_FILE` to the
+downloaded executable. The same pinned checksum applies. The installer passes no
+GitHub credentials. A stable version needs a separately verified stable manifest.
+
+Pair the CLI and run a matching connector separately. The application uses the
+same private state directory as the connector. Choose an exact automatically
+approved name. RC 10 limits forwarding to 60 seconds.
+
+```js
+const { tunnel } = require('@bunny-hole/cli');
+const route = await tunnel(3000, { name: 'api' });
+try {
+  console.log(route.url);
+  await serveUntilShutdown();
+} finally {
+  await route.close();
+}
+```
+
+Await either `close()` or `abort()` to release the request. Both use the same
+idempotent stop operation. A pending request is released on setup failure if
+the CLI returned an ID. If delivery was uncertain, inspect the dashboard before
+retrying. Process termination cannot guarantee delivery of a stop command.

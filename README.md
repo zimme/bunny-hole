@@ -41,6 +41,12 @@ Keep the connector running. In another terminal with the same state directory, r
 `https://api.example.com`. Run `bunny-hole stop <request-id>` to release it.
 See the [local test guide](docs/development.md#local-http-check) for current limits.
 
+## Node.js
+
+The [optional npm client](npm/README.md) includes a CLI and a `tunnel(port, { name })`
+helper. The evaluation package pins the Linux x64 RC 10 binary. It requires a paired
+connector and explicit RC opt-in. It has not been published to a registry.
+
 ## Further reading
 
 - [Configuration](docs/configuration.md) and [deployment](docs/deployment.md)

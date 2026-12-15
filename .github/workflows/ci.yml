@@ -78,6 +78,8 @@ jobs:
         with:
           node-version: 22
       - run: sh scripts/check-dashboard.sh
+      - name: Test optional npm client offline
+        run: node --test npm/test/*.test.js
 
   deployment-template:
     runs-on: ubuntu-latest
