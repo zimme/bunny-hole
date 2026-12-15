@@ -989,10 +989,14 @@ sed 's/"--namespace", ns/"--namespace", "foreign"/' src/controllers/kubernetes.r
 require_failed_test controllers::kubernetes::tests::discovery_reads_only_configured_namespaces_and_rejects_foreign_results --lib
 cp src/controllers/kubernetes.rs "$work/src/controllers/kubernetes.rs"
 
+sed 's/if matches!(cmd, Command::QueryV1 { .. }) {/if true {/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::only_explicitly_busy_status_reads_are_retried --lib
+cp src/client/commands.rs "$work/src/client/commands.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 180 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 180), ran $rejected" >&2
+[ "$rejected" -ge 181 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 181), ran $rejected" >&2
   exit 1
 }
 

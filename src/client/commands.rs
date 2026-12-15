@@ -266,6 +266,29 @@ pub(crate) async fn read<S: AsyncReadExt + Unpin, T: serde::de::DeserializeOwned
 }
 
 async fn exchange(session: &impl ReliableSession, cmd: &Command) -> io::Result<Reply> {
+    with_read_retry(cmd, || exchange_once(session, cmd)).await
+}
+
+// The caller bounds the entire exchange, including delays, by one deadline.
+// A lost response is never permission to replay an operation.
+async fn with_read_retry<F: Future<Output = io::Result<Reply>>>(
+    cmd: &Command,
+    mut send: impl FnMut() -> F,
+) -> io::Result<Reply> {
+    let mut reply = send().await?;
+    if matches!(cmd, Command::QueryV1 { .. }) {
+        for delay in [50, 150] {
+            if !matches!(reply, Reply::BusyV1) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            reply = send().await?;
+        }
+    }
+    Ok(reply)
+}
+
+async fn exchange_once(session: &impl ReliableSession, cmd: &Command) -> io::Result<Reply> {
     let mut stream = session
         .open()
         .await
@@ -825,6 +848,63 @@ mod tests {
     }
 
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn only_explicitly_busy_status_reads_are_retried() {
+        let request = RequestId::from_bytes([4; 16]).to_string();
+        let query = Command::QueryV1 {
+            request: request.clone(),
+        };
+        let mut count = 0;
+        let reply = with_read_retry(&query, || {
+            count += 1;
+            std::future::ready(Ok(if count == 1 {
+                Reply::BusyV1
+            } else {
+                Reply::RefusedV1
+            }))
+        })
+        .await
+        .unwrap();
+        assert_eq!(count, 2);
+        assert!(matches!(reply, Reply::RefusedV1));
+        for (command, expected) in [
+            (query.clone(), 3),
+            (
+                Command::ReleaseV1 {
+                    request: request.clone(),
+                },
+                1,
+            ),
+            (Command::StartV1 { request }, 1),
+            (
+                Command::from_intent(
+                    crate::cli::parse(&["http", "8080", "--name", "api"]).unwrap(),
+                )
+                .unwrap(),
+                1,
+            ),
+        ] {
+            let mut attempts = 0;
+            let response = with_read_retry(&command, || {
+                attempts += 1;
+                std::future::ready(Ok(Reply::BusyV1))
+            })
+            .await
+            .unwrap();
+            assert!(matches!(response, Reply::BusyV1));
+            assert_eq!(attempts, expected);
+        }
+        let mut attempts = 0;
+        assert!(
+            with_read_retry(&query, || {
+                attempts += 1;
+                std::future::ready(Err(io::ErrorKind::BrokenPipe.into()))
+            })
+            .await
+            .is_err()
+        );
+        assert_eq!(attempts, 1);
+    }
     #[test]
     fn controller_zone_must_match_the_actual_host() {
         let request = || Command::HttpV1 {

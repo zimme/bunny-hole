@@ -51,5 +51,4 @@ measure public throughput, idle capacity or production memory needs.
 
 Under concurrent load, a route command admitted to the single management job
 slot may wait up to 100 ms for the database mutex before starting. The host
-returns busy on sustained contention or an occupied job slot. No transaction
-is retried. After a lost response check status before creating another request.
+returns busy on sustained contention or an occupied job slot. An explicit busy response to a read-only status query permits up to two retries within the original timeout. Mutations and transport errors are never retried by this mechanism. After a lost response check status before creating another request.
