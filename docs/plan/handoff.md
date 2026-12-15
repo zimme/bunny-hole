@@ -157,3 +157,18 @@ O03 so that only new code is tested.
   guard hangs the whole check instead of failing it.
 - When stopping an agent, also stop any Docker container it started; the container keeps
   running otherwise.
+
+## Unified evaluation release on 2026-12-15
+
+[rc.10](https://github.com/zimme/bunny-hole/releases/tag/1.0.0-rc.10) from
+`76fa8d3` passed the protected release job. Both image provenance and SPDX SBOM
+attestations verified for the tag and commit, as did the checksums and deployment
+archive. The single DE test instance moved to `bunny-hole-host` digest
+`sha256:1124f3534b19f33bac46e31203d8cb35216e76d451bf4c14be36055136569fcc`.
+The matching published connector reused the existing approved pairing via WSS.
+With a private Linux tmpfs for the control socket and a read-only pairing mount,
+HTTPS returned 200, no-store, CDN MISS. The two SSE events arrived at 0.06 and
+3.07 seconds. A second hostname and the initial inactive route returned 404.
+The first request immediately after release returned 502, then three checks and
+the post-disconnect check returned 404. Both disposable containers were stopped.
+The release did not include the subsequent viewer upgrade work.

@@ -87,6 +87,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         state_dir: dir.join("host"),
         management_listen: target,
         application_listen: app_listen,
+        websocket_hosts: ["api.example.test".to_owned()].into_iter().collect(),
         public_http: transport == crate::identity::descriptor::Transport::Wss,
         owner_public_key: PublicKey::from_slice(
             ed25519_dalek::SigningKey::from_bytes(&[13; 32])
@@ -445,6 +446,23 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         let response = String::from_utf8_lossy(&data).to_ascii_lowercase();
         assert!(response.contains("cache-control: no-store"));
         assert!(!response.contains("max-age=3600"));
+        // A live SSE stream must not block an independent upgraded connection.
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::{accept_async, client_async, tungstenite::Message};
+        let upgrade = async {
+            let socket = TcpStream::connect(app).await.unwrap();
+            client_async("ws://api.example.test/socket", socket).await.unwrap().0
+        };
+        let accept = async {
+            let (socket, _) = origin.accept().await.unwrap();
+            accept_async(socket).await.unwrap()
+        };
+        let (mut viewer_ws, mut origin_ws) = tokio::join!(upgrade, accept);
+        let message = Message::text("independent stream");
+        viewer_ws.send(message.clone()).await.unwrap();
+        assert_eq!(origin_ws.next().await.unwrap().unwrap(), message);
+        origin_ws.send(message.clone()).await.unwrap();
+        assert_eq!(viewer_ws.next().await.unwrap().unwrap(), message);
         let request = web.split_whitespace().next().unwrap();
         assert!(
             submit(&local, crate::cli::parse(&["stop", request]).unwrap())
@@ -453,6 +471,8 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
                 .ends_with(" Released")
         );
         assert!(service.read_u8().await.is_err());
+        assert!(!matches!(viewer_ws.next().await, Some(Ok(Message::Text(_)))));
+        assert!(!matches!(origin_ws.next().await, Some(Ok(Message::Text(_)))));
     })
     .await
     .unwrap();

@@ -18,3 +18,12 @@ Never deploy that fixture.
 
 See the [transport options](development.md#connector-check) for direct QUIC.
 Keep each device's state directory private and separate from the host and owner.
+
+## Application WebSocket upgrades
+
+Set `BUNNY_HOLE_WEBSOCKET_HOSTS` to an exact comma-separated list such as
+`api.example.com,events.example.com` to allow WebSocket upgrades on those routes.
+Omit it to deny upgrades. Wildcards, duplicates, the management hostname, blank values
+and more than 128 names fail startup. Each name still requires an active HTTP lease.
+The application CDN must independently pass upgrades. The deployment template keeps
+that switch disabled pending hosted acceptance. Connector WSS works independently.

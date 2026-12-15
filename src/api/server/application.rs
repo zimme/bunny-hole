@@ -117,6 +117,7 @@ impl Registry {
     pub(super) async fn serve(
         &self,
         req: http::Request<hyper::body::Incoming>,
+        websocket_hosts: &std::collections::BTreeSet<String>,
     ) -> http::Response<http_bridge::ProxyBody> {
         let lookup = || {
             let raw = req.headers().get(http::header::HOST)?.to_str().ok()?;
@@ -125,7 +126,7 @@ impl Registry {
                 .to_ascii_lowercase();
             let lease = self.0.lock().ok()?.get(&name)?.upgrade()?;
             let route = HttpRoute::new(&name, OriginScheme::Http, &name, 80).ok()?;
-            Some((lease, route))
+            Some((lease, route.with_websocket(websocket_hosts.contains(&name))))
         };
         let Some((lease, route)) = lookup() else {
             return http_bridge::empty_response(http::StatusCode::NOT_FOUND);

@@ -39,6 +39,7 @@ struct Management {
     )>,
     application: application::Registry,
     application_enabled: bool,
+    websocket_hosts: std::collections::BTreeSet<String>,
     tcp_loopback: bool,
     route_jobs: Arc<tokio::sync::Semaphore>,
     owner: Arc<crate::owner::OwnerAuthority>,
@@ -265,7 +266,10 @@ async fn serve(
         };
         let site = site.clone();
         tasks.spawn(async move {
-            let service = service_fn(move |request| {
+            let upgrade = crate::http_bridge::UpgradeSlot::default();
+            let slot = upgrade.clone();
+            let service = service_fn(move |mut request: Request<Incoming>| {
+                request.extensions_mut().insert(slot.clone());
                 let site = site.clone();
                 async move {
                     use http_body_util::BodyExt;
@@ -274,7 +278,7 @@ async fn serve(
                             .await
                             .map(|body| body.map_err(|never| match never {}).boxed_unsync())
                     } else {
-                        site.application.serve(request).await
+                        site.application.serve(request, &site.websocket_hosts).await
                     };
                     Ok::<_, Infallible>(response)
                 }
@@ -285,12 +289,15 @@ async fn serve(
                 .keep_alive(false)
                 .max_headers(64)
                 .max_buf_size(16384);
-            let _ = timeout(
+            let served = timeout(
                 Duration::from_secs(if is_management { 5 } else { 60 }),
                 http.serve_connection(TokioIo::new(socket), service)
                     .with_upgrades(),
             )
             .await;
+            if let Ok(Ok(())) = served {
+                upgrade.finish().await;
+            }
         });
     }
     let drain = async {
@@ -442,6 +449,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         wss,
         application: Default::default(),
         application_enabled,
+        websocket_hosts: config.websocket_hosts,
         tcp_loopback: config.quic.as_ref().is_some_and(|c| c.tcp_loopback),
         route_jobs: Arc::new(tokio::sync::Semaphore::new(32)),
         zone: domain,

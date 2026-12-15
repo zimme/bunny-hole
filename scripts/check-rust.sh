@@ -830,7 +830,12 @@ sed 's/if !host.eq_ignore_ascii_case(\&route.public_host) {/if false {/' src/htt
 require_failed_test malformed_or_mismatched_host_authorities_fail_before_origin_connect --test http_bridge
 sed 's/name.starts_with("x-bunny-hole-")/false/' src/http_bridge.rs > "$work/src/http_bridge.rs"
 require_failed_test streams_sse_and_preserves_application_headers_while_stripping_spoofing --test http_bridge
+sed 's/ \&\& !route.websocket/ \&\& false/' src/http_bridge.rs > "$work/src/http_bridge.rs"
+require_failed_test websocket_requires_an_explicit_route_and_valid_nonce --test http_bridge
 cp src/http_bridge.rs "$work/src/http_bridge.rs"
+sed 's/!= Some(self.accept.as_str())/== Some("never")/' src/http_bridge/websocket.rs > "$work/src/http_bridge/websocket.rs"
+require_failed_test websocket_authenticates_the_upgrade_and_cancels_both_halves --test http_bridge
+cp src/http_bridge/websocket.rs "$work/src/http_bridge/websocket.rs"
 
 sed 's/if !datagrams_negotiated {/if false {/' src/udp.rs > "$work/src/udp.rs"
 require_failed_test udp_requires_negotiated_datagrams --test udp
@@ -953,8 +958,8 @@ cp src/api/server/application.rs "$work/src/api/server/application.rs"
 
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 168 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 168), ran $rejected" >&2
+[ "$rejected" -ge 170 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 170), ran $rejected" >&2
   exit 1
 }
 

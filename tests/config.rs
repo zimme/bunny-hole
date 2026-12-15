@@ -255,3 +255,23 @@ fn public_http_requires_explicit_opt_in() {
         );
     }
 }
+
+#[test]
+fn websocket_opt_in_is_exact_and_excludes_management() {
+    let mut env = host_env();
+    assert!(host(&env).unwrap().websocket_hosts.is_empty());
+    for name in [
+        "*.example.com",
+        "bunny-hole.example.com",
+        "bad",
+        "one.example.com,one.example.com",
+        "",
+    ] {
+        env.insert(WEBSOCKET_HOSTS, name);
+        assert!(host(&env).is_err(), "{name}");
+    }
+    env.insert(WEBSOCKET_HOSTS, "one.example.com,two.example.com");
+    let names = host(&env).unwrap().websocket_hosts;
+    assert!(names.contains("one.example.com"));
+    assert!(!names.contains("other.example.com"));
+}

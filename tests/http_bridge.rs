@@ -296,3 +296,116 @@ async fn oversized_declared_response_is_rejected_before_forwarding() {
     assert!(bridge.await.unwrap().is_ok());
     drop(trigger);
 }
+
+const WS_REQUEST: &str = "GET /socket HTTP/1.1\r\nHost: api.example.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: chat\r\nX-Bunny-Hole-Route: fake\r\n\r\n";
+const WS_ACCEPT: &str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Protocol: chat\r\n\r\n";
+
+async fn headers_only(io: &mut DuplexStream) -> String {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut bytes = vec![];
+        while !bytes.ends_with(b"\r\n\r\n") {
+            bytes.push(io.read_u8().await.unwrap());
+            assert!(bytes.len() < 16384);
+        }
+        String::from_utf8(bytes).unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn websocket_requires_an_explicit_route_and_valid_nonce() {
+    for (enabled, request, status) in [
+        (false, WS_REQUEST.to_string(), "405"),
+        (
+            true,
+            WS_REQUEST.replace("dGhlIHNhbXBsZSBub25jZQ==", "AAAA"),
+            "400",
+        ),
+        (
+            true,
+            WS_REQUEST.replace("Upgrade: websocket", "Upgrade: arbitrary"),
+            "400",
+        ),
+        (
+            true,
+            WS_REQUEST.replace("Connection: Upgrade", "Connection: Upgrade, Authorization"),
+            "400",
+        ),
+    ] {
+        let (mut viewer, tunnel) = tokio::io::duplex(8192);
+        let (_trigger, token) = cancel_pair();
+        let task = tokio::spawn(bridge_http1(
+            TestStream(tunnel),
+            route().with_websocket(enabled),
+            |_| async {
+                panic!("invalid upgrade reached origin");
+                #[allow(unreachable_code)]
+                Ok::<DuplexStream, io::Error>(unreachable!())
+            },
+            HttpLimits::default(),
+            token,
+        ));
+        viewer.write_all(request.as_bytes()).await.unwrap();
+        assert!(
+            headers_only(&mut viewer)
+                .await
+                .starts_with(&format!("HTTP/1.1 {status}"))
+        );
+        task.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn websocket_authenticates_the_upgrade_and_cancels_both_halves() {
+    for reply in [
+        WS_ACCEPT.replace("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "bogus"),
+        WS_ACCEPT.replace("chat", "unoffered"),
+        WS_ACCEPT.to_owned(),
+    ] {
+        let (mut viewer, tunnel) = tokio::io::duplex(8192);
+        let (origin, mut peer) = tokio::io::duplex(8192);
+        let slot = Arc::new(Mutex::new(Some(origin)));
+        let (trigger, token) = cancel_pair();
+        let task = tokio::spawn(bridge_http1(
+            TestStream(tunnel),
+            route().with_websocket(true),
+            move |_| {
+                let slot = slot.clone();
+                async move { Ok(slot.lock().await.take().unwrap()) }
+            },
+            HttpLimits::default(),
+            token,
+        ));
+        viewer.write_all(WS_REQUEST.as_bytes()).await.unwrap();
+        let forwarded = headers_only(&mut peer).await.to_ascii_lowercase();
+        assert!(forwarded.contains("upgrade: websocket"));
+        assert!(!forwarded.contains("x-bunny-hole-route"));
+        peer.write_all(reply.as_bytes()).await.unwrap();
+        let response = headers_only(&mut viewer).await;
+        if reply != WS_ACCEPT {
+            assert!(response.starts_with("HTTP/1.1 502"), "{response}");
+        } else {
+            assert!(response.starts_with("HTTP/1.1 101"), "{response}");
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let frame = [0x81, 0x81, 1, 2, 3, 4, b'x' ^ 1];
+                viewer.write_all(&frame).await.unwrap();
+                let mut got = [0; 7];
+                peer.read_exact(&mut got).await.unwrap();
+                assert_eq!(frame, got);
+                peer.write_all(&[0x81, 1, b'x']).await.unwrap();
+                let mut answer = [0; 3];
+                viewer.read_exact(&mut answer).await.unwrap();
+                assert_eq!(answer, [0x81, 1, b'x']);
+            })
+            .await
+            .unwrap();
+            trigger.cancel(CloseReason::Revoked);
+        }
+        tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+}

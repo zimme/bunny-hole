@@ -189,7 +189,7 @@ async fn dispatch<S: ReliableStream>(
             };
             let _ = bridge_http1(
                 stream,
-                route,
+                route.with_websocket(true),
                 move |_| {
                     tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, local.get()))
                 },

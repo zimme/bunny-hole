@@ -21,6 +21,7 @@ pub const CONTROL_SOCKET: &str = "BUNNY_HOLE_CONTROL_SOCKET";
 /// in a human-operated client (A03).
 pub const OWNER_PUBLIC_KEY: &str = "BUNNY_HOLE_OWNER_PUBLIC_KEY";
 pub const TCP_LOOPBACK: &str = "BUNNY_HOLE_TCP_LOOPBACK";
+pub const WEBSOCKET_HOSTS: &str = "BUNNY_HOLE_WEBSOCKET_HOSTS";
 pub const PUBLIC_HTTP: &str = "BUNNY_HOLE_PUBLIC_HTTP";
 pub const QUIC_LISTEN: &str = "BUNNY_HOLE_QUIC_LISTEN";
 pub const QUIC_CERT_DER: &str = "BUNNY_HOLE_QUIC_CERT_DER";
@@ -73,6 +74,7 @@ pub struct HostConfig {
     pub application_listen: SocketAddr,
     /// Explicit operator opt-in for approved routes on a non-loopback HTTP listener.
     pub public_http: bool,
+    pub websocket_hosts: BTreeSet<String>,
     /// Offline owner key that authorizes recovery and owner commands.
     pub owner_public_key: PublicKey,
     /// Direct QUIC endpoint. Disabled unless a complete credential mode is supplied.
@@ -104,7 +106,7 @@ impl HostConfig {
         APPLICATION_LISTEN,
         OWNER_PUBLIC_KEY,
     ];
-    pub const KEYS: [&'static str; 12] = [
+    pub const KEYS: [&'static str; 13] = [
         DOMAIN,
         STATE_DIR,
         MANAGEMENT_LISTEN,
@@ -117,6 +119,7 @@ impl HostConfig {
         TCP_LOOPBACK,
         QUIC_EPHEMERAL,
         PUBLIC_HTTP,
+        WEBSOCKET_HOSTS,
     ];
 
     pub fn application_enabled(&self) -> bool {
@@ -142,6 +145,18 @@ impl HostConfig {
             ));
         }
         let owner_public_key = public_key(OWNER_PUBLIC_KEY, &required(&get, OWNER_PUBLIC_KEY)?)?;
+        let mut websocket_hosts = BTreeSet::new();
+        if let Some(value) = optional(&get, WEBSOCKET_HOSTS)? {
+            for name in value.split(',') {
+                if !valid_domain(name)
+                    || name == format!("bunny-hole.{domain}")
+                    || websocket_hosts.len() >= 128
+                    || !websocket_hosts.insert(name.to_owned())
+                {
+                    return Err(ConfigError::Invalid(WEBSOCKET_HOSTS, Invalid::NotDomain));
+                }
+            }
+        }
         let public_http = match optional(&get, PUBLIC_HTTP)?.as_deref() {
             None | Some("false") => false,
             Some("true") => true,
@@ -211,6 +226,7 @@ impl HostConfig {
             management_listen,
             application_listen,
             public_http,
+            websocket_hosts,
             owner_public_key,
             quic,
         })

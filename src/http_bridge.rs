@@ -5,6 +5,7 @@
 //! data cannot select an origin. Origin TLS, when used, must be established by the
 //! connector with normal certificate and hostname verification.
 
+mod websocket;
 use crate::quic::CancelToken;
 use crate::stream::ReliableStream;
 use crate::transport::CloseReason;
@@ -28,6 +29,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, Sleep, sleep_until, timeout};
+pub(crate) use websocket::UpgradeSlot;
 
 const MAX_METHOD_BYTES: usize = 20;
 const MAX_PATH_BYTES: usize = 8 * 1024;
@@ -42,6 +44,7 @@ pub(crate) type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HttpRoute {
     public_host: String,
+    websocket: bool,
     origin: Origin,
 }
 
@@ -60,12 +63,18 @@ impl HttpRoute {
         }
         Ok(Self {
             public_host,
+            websocket: false,
             origin: Origin {
                 scheme,
                 host: origin_host,
                 port,
             },
         })
+    }
+
+    pub fn with_websocket(mut self, enabled: bool) -> Self {
+        self.websocket = enabled;
+        self
     }
 
     pub fn public_host(&self) -> &str {
@@ -171,7 +180,10 @@ where
     }
     let connect_for_request = connect.clone();
     let request_cancel = cancel.clone();
-    let service = service_fn(move |request| {
+    let upgrade = UpgradeSlot::default();
+    let slot = upgrade.clone();
+    let service = service_fn(move |mut request: Request<Incoming>| {
+        request.extensions_mut().insert(slot.clone());
         let connector = connect_for_request.clone();
         let route = route.clone();
         let mut cancel = request_cancel.clone();
@@ -184,11 +196,12 @@ where
     let io = IdleTimeout::new(stream, limits.idle_timeout);
     let connection = hyper::server::conn::http1::Builder::new()
         .keep_alive(false)
-        .serve_connection(TokioIo::new(io), service);
+        .serve_connection(TokioIo::new(io), service)
+        .with_upgrades();
     tokio::select! {
         biased;
         reason = cancel.cancelled() => Err(HttpError::Cancelled(reason)),
-        result = connection => result.map_err(|_| HttpError::Protocol),
+        result = connection => { result.map_err(|_| HttpError::Protocol)?; upgrade.finish().await; Ok(()) },
     }
 }
 
@@ -233,7 +246,11 @@ where
     O: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     validate_request(&request, &route, limits.body_bytes)?;
+    let upgrade = websocket::Handshake::parse(&mut request)?;
     sanitize_request_headers(request.headers_mut(), &route.public_host, &route.origin)?;
+    if upgrade.is_some() {
+        websocket::restore(request.headers_mut());
+    }
     validate_headers(request.headers())?;
     let is_head = request.method() == Method::HEAD;
     // Preserve the validated origin-form target. The low-level HTTP/1 sender
@@ -262,7 +279,7 @@ where
         tokio::select! {
             biased;
             _ = stop.cancelled() => {},
-            _ = connection => {},
+            _ = connection.with_upgrades() => {},
         }
     })));
     let response = tokio::select! {
@@ -270,6 +287,14 @@ where
         reason = cancel.cancelled() => return Err(HttpError::Cancelled(reason)),
         result = sender.send_request(outgoing) => result.map_err(|_| HttpError::OriginUnavailable)?,
     };
+    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        return upgrade.ok_or(HttpError::Protocol)?.accept(
+            response,
+            task,
+            cancel.clone(),
+            limits.idle_timeout,
+        );
+    }
     let (mut parts, body) = response.into_parts();
     if validate_headers(&parts.headers).is_err()
         || parts.headers.get_all(CONTENT_LENGTH).iter().count() > 1
@@ -381,7 +406,7 @@ fn validate_request<B>(
             return Err(HttpError::RequestTooLarge);
         }
     }
-    if request.headers().contains_key(UPGRADE) {
+    if request.headers().contains_key(UPGRADE) && !route.websocket {
         return Err(HttpError::ForbiddenMethod);
     }
     Ok(())

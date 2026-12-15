@@ -3014,6 +3014,7 @@ mod dashboard {
         drop(listener);
         let server = tokio::spawn(bunny_hole::api::server::run(
             bunny_hole::config::HostConfig {
+                websocket_hosts: Default::default(),
                 public_http: false,
                 quic: None,
                 domain: "example.com".into(),
@@ -3133,6 +3134,7 @@ mod dashboard {
         drop(listener);
         let server = tokio::spawn(bunny_hole::api::server::run(
             bunny_hole::config::HostConfig {
+                websocket_hosts: Default::default(),
                 public_http: false,
                 quic: None,
                 domain: "example.com".into(),
@@ -3587,6 +3589,7 @@ mod dashboard {
         drop(listener);
         let server = tokio::spawn(bunny_hole::api::server::run(
             bunny_hole::config::HostConfig {
+                websocket_hosts: Default::default(),
                 public_http: false,
                 quic: None,
                 domain: "example.com".into(),
