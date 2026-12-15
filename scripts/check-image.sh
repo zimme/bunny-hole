@@ -21,7 +21,17 @@ host=bunny-hole.example.test
 probe() {
   curl --noproxy '*' --silent --show-error --max-time 5 -H "Host: $host" "$@"
 }
-test "$(probe --fail --retry 5 --retry-connrefused "http://$management/healthz")" = ok
+# Docker can accept and reset a connection before the host binds its socket.
+# Retry only startup transport errors. HTTP failures and wrong bodies are fatal.
+attempt=0
+until health=$(probe --fail "http://$management/healthz"); do
+  status=$?
+  case "$status" in 7|52|56) ;; *) exit "$status" ;; esac
+  attempt=$((attempt + 1))
+  [ "$attempt" -lt 10 ] || exit "$status"
+  sleep 1
+done
+test "$health" = ok
 probe --fail "http://$management/" | grep -q 'Bunny Hole'
 for asset in app.js digest.js grants.js style.css; do
   probe --fail --output /dev/null "http://$management/dashboard/$asset"
