@@ -4,9 +4,10 @@ Bunny Hole exposes a local service through a host you control. The `bunny-hole` 
 runs the connector. `bunny-hole-host` serves the dashboard and forwards traffic.
 Both ship together from one [Cargo package](Cargo.toml). Use matching versions.
 
-**Evaluation status.** [Hosted tests](docs/plan/handoff.md#hosted-http-recovery-on-2026-12-15)
+**Evaluation status.** [Hosted tests](docs/plan/handoff.md#rc-11-hosted-evaluation)
 verified temporary HTTPS and SSE through a WebSocket connector on one Bunny Magic
-Container. Public TCP, UDP, viewer WebSocket upgrades, persistent forwarding, automatic
+Container. An opt-in viewer WebSocket echo succeeded on one exact hostname.
+Public TCP, UDP, general WebSocket support, persistent forwarding, automatic
 DNS provisioning, Compose label discovery and Kubernetes reconciliation remain
 outside the hosted support claim. See [local checks](docs/development.md),
 [controllers](docs/controllers.md), [operations](docs/operations.md) and
@@ -44,7 +45,7 @@ See the [local test guide](docs/development.md#local-http-check) for current lim
 ## Node.js
 
 The [optional npm client](npm/README.md) includes a CLI and a `tunnel(port, { name })`
-helper. The evaluation package pins the Linux x64 RC 10 binary. It requires a paired
+helper. The evaluation package pins the Linux x64 RC 11 binary. It requires a paired
 connector and explicit RC opt-in. It has not been published to a registry.
 
 ## Further reading

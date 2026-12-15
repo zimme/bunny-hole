@@ -30,7 +30,7 @@ async function tunnel(port, { name } = {}) {
     }).catch(error => { stopping = undefined; throw error; });
     return stopping;
   }
-  const match = /^req_[a-f0-9]{32} serving ([a-z0-9.-]+)(?: for up to 60 seconds)?$/.exec(result);
+  const match = /^req_[a-f0-9]{32} serving ([a-z0-9.-]+)$/.exec(result);
   if (!match || (name && match[1].split('.')[0] !== name)) {
     await close();
     throw new Error('Route unavailable or awaiting approval');

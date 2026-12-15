@@ -11,9 +11,26 @@ test('rejects checksum mismatch', () => { const data=Buffer.from('fixture pinned
 test('evaluation releases require explicit opt-in', () => {
   const {checkRelease} = require('../scripts/install');
   checkRelease('1.0.0');
-  checkRelease('1.0.0-rc.10','1');
-  assert.throws(() => checkRelease('1.0.0-rc.10'));
+  const candidate = '1.0.0-rc.11';
+  checkRelease(candidate, '1');
+  assert.throws(() => checkRelease(candidate));
   assert.throws(() => checkRelease('1.0.1'));
+});
+
+test('packed client matches the release manifest and contains only distribution files', () => {
+  const manifest = require('../manifest.json');
+  assert.equal(manifest.version, require('../package.json').version);
+  assert.equal(manifest.filename, selectPlatform('linux', 'x64'));
+  assert.match(manifest.sha256, /^[0-9a-f]{64}$/);
+  const pack = spawnSync('npm', ['pack', '--offline', '--ignore-scripts', '--dry-run', '--json'], {
+    cwd: path.join(__dirname, '..'), encoding: 'utf8',
+  });
+  assert.equal(pack.status, 0, pack.stderr);
+  const [artifact] = JSON.parse(pack.stdout);
+  assert.equal(artifact.version, manifest.version);
+  assert.deepEqual(artifact.files.map(file => file.path).sort(), [
+    'README.md', 'bin/bunny-hole.js', 'index.js', 'manifest.json', 'package.json', 'scripts/install.js',
+  ]);
 });
 
 test('isolated offline fixture verifies handoff, cleanup and tamper rejection', async t => {
@@ -25,7 +42,7 @@ test('isolated offline fixture verifies handoff, cleanup and tamper rejection', 
   const id = 'req_' + 'a'.repeat(32);
   const bytes = Buffer.from('#!/bin/sh\ncase "$1" in\n' +
     'stop) echo "$2" >> "' + dir + '/stops"; echo "$2 https://api.example.test Released";;\n' +
-    'http) if [ "$2" = 3000 ]; then echo "' + id + ' serving api.example.test for up to 60 seconds"; else echo "' + id + ' https://api.example.test Awaiting"; fi;;\n' +
+    'http) if [ "$2" = 3000 ]; then echo "' + id + ' serving api.example.test"; else echo "' + id + ' https://api.example.test Awaiting"; fi;;\n' +
     '*) printf "%s" "$*";;\nesac\n');
   const asset = path.join(dir,'fixture');
   fs.writeFileSync(asset,bytes);

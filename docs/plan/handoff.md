@@ -202,12 +202,35 @@ archive ran 399 Rust tests and [concurrent forwarding](../../scripts/check-load.
 [CodeQL](https://github.com/zimme/bunny-hole/actions/runs/49550326822) also passed.
 The release preparation changes only Cargo version metadata and this handoff.
 
-Use matching host and connector artifacts for evaluation. The [npm wrapper](../../npm/README.md)
-still pins the separately attested RC 10 binary until RC 11 release verification.
-Do not use it to evaluate an RC 11 host. The next hosted checks are explicit
-viewer WebSocket opt-in, HTTP and SSE alongside an upgraded connection, release
-during forwarding, reconnect and passkey session restoration. Keep public
-TCP and UDP disabled without separately verified Anycast mappings. The worker
-has no live provider adapter. Private Service publication, atomic route replacement,
-caller-owned temporary lease expiry and full packaged acceptance remain open.
-This candidate does not satisfy the stable release gate.
+## RC 11 hosted evaluation
+
+[Release 1.0.0-rc.11](https://github.com/zimme/bunny-hole/actions/runs/49557932693)
+followed [validation](https://github.com/zimme/bunny-hole/actions/runs/49553755183)
+of `8ee190c`. Checksums, executable and deployment bundle provenance, both OCI
+image attestations and their SPDX attestations verified. The single DE test
+instance upgraded in place with its existing volume, enrollment and grant.
+Readiness returned 503 during replacement and 200 once active.
+
+On 2026-12-15 the application CDN already allowed WebSocket upgrades. Only
+`lol.test.fridlund.dev` was opted in on the host. A browser-compatible Node
+client echoed text and completed an explicit 1000 close. A second connection
+echoed eight messages while HTTPS returned 200 with no-store and a cache miss,
+a different hostname returned 404 and SSE events arrived at 0.14 and 3.14 seconds.
+Stopping the request interrupted that socket (1006) and three subsequent probes
+returned 404. Immediate reuse was refused during the ten-minute quarantine.
+This is one hosted test, with no general guarantee for long-lived connections,
+binary traffic or subprotocols.
+
+The Linux x64 npm tarball installed offline with the verified RC 11 CLI and
+reported the matching version. A fresh connector using that package restored
+the existing enrollment. After quarantine, the [hosted Node test](../../scripts/check-hosted-npm.cjs)
+observed 404, opened the same hostname with the library, fetched the random
+origin response immediately and after 70 seconds, then confirmed 404 after
+explicit close. This exercises connector renewal while the caller remains alive.
+The package has not been published.
+
+Keep public TCP and UDP disabled without separately verified Anycast mappings.
+The worker has no live provider adapter. Private Service publication, atomic
+route replacement, caller-owned temporary lease expiry, passkey session
+restoration testing and full packaged acceptance remain open. This candidate
+does not satisfy the stable release gate.
