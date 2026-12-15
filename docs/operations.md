@@ -48,3 +48,8 @@ TCP tests and six UDP tests concurrently. All passed. The slowest group finished
 in 4.55 seconds. The cgroup memory peak was 38,473,728 bytes including Cargo and
 the test harness. This is a regression fixture with local sockets. It does not
 measure public throughput, idle capacity or production memory needs.
+
+Under concurrent load, a route command admitted to the single management job
+slot may wait up to 100 ms for the database mutex before starting. The host
+returns busy on sustained contention or an occupied job slot. No transaction
+is retried. After a lost response check status before creating another request.

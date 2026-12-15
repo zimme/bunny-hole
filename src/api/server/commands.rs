@@ -160,13 +160,39 @@ pub(super) async fn serve<S: ReliableSession + 'static>(
     }
 }
 
+// Only the single admitted blocking job may wait for a short policy read.
+// Never retry a transaction or hold a lock across an async suspension.
+fn acquire_store<T>(
+    store: &std::sync::Mutex<T>,
+    wait: Duration,
+) -> Option<std::sync::MutexGuard<'_, T>> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match store.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(std::sync::TryLockError::Poisoned(_)) => return None,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let left = deadline.checked_duration_since(std::time::Instant::now())?;
+                if left.is_zero() {
+                    return None;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(2)));
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
 async fn execute(site: Arc<Management>, handle: Arc<SessionHandle>, command: Command) -> Reply {
     let Ok(permit) = site.database.jobs.clone().try_acquire_owned() else {
         return Reply::BusyV1;
     };
     tokio::task::spawn_blocking(move || {
         let _job = permit;
-        let Ok(mut store) = site.database.store.try_lock() else {
+        let Some(mut store) = acquire_store(&site.database.store, Duration::from_millis(100))
+        else {
             return Reply::BusyV1;
         };
         let Ok(clock) = SystemTime::now().duration_since(UNIX_EPOCH) else {
@@ -211,4 +237,28 @@ async fn execute(site: Arc<Management>, handle: Arc<SessionHandle>, command: Com
     })
     .await
     .unwrap_or(Reply::BusyV1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn short_read_contention_recovers_but_blocked_store_refuses_work() {
+        let store = std::sync::Mutex::new(0);
+        let held = store.lock().unwrap();
+        assert!(acquire_store(&store, Duration::from_millis(5)).is_none());
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let shared = &store;
+            let pending = scope.spawn(move || {
+                tx.send(()).unwrap();
+                *acquire_store(shared, Duration::from_secs(1)).unwrap() += 1;
+            });
+            rx.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+            drop(held);
+            pending.join().unwrap();
+        });
+        assert_eq!(*store.lock().unwrap(), 1);
+    }
 }
