@@ -357,3 +357,14 @@ nonces. Each UDP peer completed three exchanges. After explicit release of all
 three routes the hostname returned 404 and both ports refused connections.
 The disposable origins and connector were removed. This single-host smoke
 test does not cover restart, failover, sustained load or production availability.
+
+## RC 16 hosted dashboard
+
+The [protected release](https://github.com/zimme/bunny-hole/actions/runs/49834026921)
+used the [tested main build](https://github.com/zimme/bunny-hole/actions/runs/49749932624).
+Release files, image provenance and SBOMs verified. The test host upgraded in
+place. Readiness returned 200, the owner enrollment list rejected an anonymous
+request with 401, and HTML, scripts and CSS matched the release. Slow refresh
+and draft preservation were tested with synthetic Chrome data at 320, 390
+and 1240 pixels. The authenticated live UI was not exercised during this
+upgrade. The offline Linux x64 npm tarball reported 1.0.0-rc.16.
