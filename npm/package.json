@@ -1,6 +1,6 @@
 {
   "name": "@bunny-hole/cli",
-  "version": "1.0.0-rc.14",
+  "version": "1.0.0-rc.15",
   "description": "Optional Bunny Hole CLI wrapper",
   "license": "MIT",
   "bin": { "bunny-hole": "bin/bunny-hole.js" },

@@ -329,3 +329,15 @@ stylesheet matched the release. The paired connector authenticated over QUIC.
 All three disposable loopback origins responded locally. Before the owner
 access review, all three routes were refused without request IDs and the
 public HTTP hostname returned 404. This does not identify the refusal cause.
+
+## RC 15 hosted evaluation
+
+The [release](https://github.com/zimme/bunny-hole/actions/runs/49740689668)
+used the [verified CI build](https://github.com/zimme/bunny-hole/actions/runs/49738060527).
+The host upgraded in place and readiness returned 200. Dashboard HTML, scripts
+and CSS matched the release. The enrollment list returned 401 without an owner
+session. The paired CLI device remained active but its HTTP, TCP and UDP
+requests were refused without IDs. The public test hostname returned 404.
+The disposable connector and test services were removed. Check the device's
+active grants in the owner dashboard before retrying. The offline npm tarball
+installed and reported 1.0.0-rc.15.
