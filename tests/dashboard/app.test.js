@@ -21,10 +21,11 @@ const pending = {
 test('dashboard runs distinct passkey registration, sign-in, approval, grant and sign-out flows', async () => {
   const elements = new Map();
   const submit = { disabled: true };
-  function element() {
+  function element(tagName) {
     const listeners = new Map();
     return {
       value: '', disabled: false, textContent: '', hidden: false, checked: false,
+      tagName, dataset: {}, get children() { return this.childNodes; },
       open: false, childNodes: [], onsubmit: async () => {},
       append(...nodes) { this.childNodes.push(...nodes); },
       replaceChildren(...nodes) { this.childNodes = nodes; },
@@ -84,7 +85,7 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
       if (path.endsWith('/sign-in/challenges')) return Response.json(authOptions);
       if (path.endsWith('/sign-in/finish')) return new Response(null, { status: 204, headers: { 'X-Bunny-Hole-CSRF': 'test-csrf' } });
       if (path.endsWith('/overview')) return Response.json({ reservations: [{ hostname: 'app.example.com', persistent: true, state: 'offline', serving: false }, {hostname: 'api.example.com', persistent: false, state: 'ready', serving: true}, {hostname: 'stale.example.com', persistent: false, state: 'ready', serving: false }], events: [{ event: 'approved', at: 100 }] });
-      if (path.includes('/enrollments?')) return Response.json({ items: [{ id: 'enr_00112233445566778899aabbccddeeff', status: 'active', label: 'Laptop', revision: 1, createdAt: 100, verificationPhrase: 'code' }, pending], suggestions: { http: ['app.example.com', '*.example.com', 'app.example.com'], tcp: [2222, 0, '2223'], udp: [5353, 65536] } });
+      if (path.includes('/enrollments?')) return Response.json({ items: [{ id: 'enr_00112233445566778899aabbccddeeff', status: 'active', devicePublicKey: pending.devicePublicKey, label: 'Laptop', revision: 1, createdAt: 100, verificationPhrase: 'code' }, pending], suggestions: { http: ['app.example.com', '*.example.com', 'app.example.com'], tcp: [2222, 0, '2223'], udp: [5353, 65536] } });
       if (path.endsWith('/commands/challenges')) return Response.json({ options: authOptions, scope: { purpose: 'command', ...JSON.parse(String(options.body)) } });
       if (path.includes('/route-requests?')) return Response.json({ snapshot: 'page', items: [sampleRoute], nextPageToken: null });
       if (path.endsWith('/grants')) return Response.json(options.method === 'POST' ? { id: 'synthetic' } : []);
@@ -120,7 +121,27 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     assert.equal(field('persistent-count').textContent, '1');
     assert.equal(field('serving-count').textContent, '1');
     assert.equal(field('activity').childNodes.length, 1);
-    field('grant-device').value = 'enr_00112233445566778899aabbccddeeff';
+    const [laptop, waiting] = field('devices').childNodes;
+    assert.equal(laptop.tagName, 'details');
+    assert.equal(laptop.childNodes[0].tagName, 'summary');
+    assert.equal(waiting.name, laptop.name);
+    await field('filter-pending').click();
+    assert.equal(laptop.hidden, true);
+    assert.equal(waiting.hidden, false);
+    await field('filter-active').click();
+    assert.equal(laptop.hidden, false);
+    assert.equal(waiting.hidden, true);
+    await field('clear-devices').click();
+    assert.equal(waiting.hidden, false);
+    await field('filter-serving').click();
+    assert.deepEqual(field('reservations').childNodes.map(row => row.hidden), [true, false, true]);
+    await field('filter-persistent').click();
+    assert.deepEqual(field('reservations').childNodes.map(row => row.hidden), [false, true, true]);
+    await field('filter-persistent').click();
+    assert.ok(field('reservations').childNodes.every(row => !row.hidden));
+    await laptop.childNodes.at(-1).childNodes.find(button => button.textContent === 'Manage access').click();
+    assert.equal(field('grant-device').value, 'enr_00112233445566778899aabbccddeeff');
+    assert.equal(field('request-list').childNodes.length, 1);
     await field('grant-form').submit();
     assert.match(field('notice').textContent, /Grant created/);
     assert.ok(calls.includes('/api/v1/owner/enrollments/enr_00112233445566778899aabbccddeeff/grants'));
@@ -212,6 +233,34 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     assert.equal(dialog.open, false);
     assert.equal(assertions, initialAssertionCount + 3);
     assert.equal(approvalWrites(), writesBeforeCancel);
+    holdAssertion = undefined;
+    const extend = field('extend-access');
+    assert.equal(extend.hidden, false);
+    extend.onclick();
+    assert.equal(field('approval-verified').disabled, true);
+    assert.equal(field('approval-submit').disabled, true);
+    await form.submit();
+    assert.equal(approvalWrites(), writesBeforeCancel);
+    await field('approval-trusted').click();
+    assert.ok(field('approval-scopes').childNodes.every(label => label.childNodes[0].checked));
+    await field('approval-restricted').click();
+    assert.ok(field('approval-scopes').childNodes.every(label => !label.childNodes[0].checked));
+    await field('approval-trusted').click();
+    await form.submit();
+    const extension = bodies.at(-1);
+    assert.equal(extension.extendAccess, true);
+    assert.equal(extension.initialGrants.length, 3);
+    const laptopIdentity = { id: sampleRoute.enrollmentId, devicePublicKey: pending.devicePublicKey, label: 'Laptop', verificationPhrase: 'code' };
+    assert.equal(extension.subject, await enrollmentApprovalDigest(laptopIdentity, extension.initialGrants, true));
+    assert.notEqual(extension.subject, await enrollmentApprovalDigest(laptopIdentity, extension.initialGrants));
+    for (const grant of extension.initialGrants) {
+      assert.equal(grant.consent, 'automatic');
+      assert.equal(grant.privateNetwork, false);
+      assert.equal(grant.persistent, false);
+      assert.equal(grant.maxLifetimeSeconds, 604800);
+      assert.ok(grant.expiresAt > Date.now() / 1000 + 364 * 86400);
+    }
+    assert.equal(approvalWrites(), writesBeforeCancel + 1);
     await field('sign-out').click();
     assert.equal(field('request-list').childNodes.length, 0);
     assert.equal(field('workspace').hidden, true);

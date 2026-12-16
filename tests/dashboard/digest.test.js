@@ -34,6 +34,8 @@ test('approval binds the enrollment and ordered exact grants in one subject', as
   const tcp = { ...grant, scope: { protocol: 'tcp', ports: { first: 8000, last: 8000 } } };
   const expected = 'ca339e3a529ef925b9620c877ca61f52672644676295daec79d9aecb04e6142e';
   assert.equal(await enrollmentApprovalDigest(enrollment, [http, tcp]), expected);
+  assert.equal(await enrollmentApprovalDigest(enrollment, [http, tcp], true),
+    '79a67414e3367be298e868deea3b15e27a5f4aee3b482d0c1472d274914cc9dc');
   assert.equal(await enrollmentApprovalDigest(enrollment, []), await digest(enrollment));
   for (const grants of [[tcp, http], [http], [http, { ...tcp, persistent: true }]]) {
     assert.notEqual(await enrollmentApprovalDigest(enrollment, grants), expected);

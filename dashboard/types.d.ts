@@ -33,7 +33,7 @@ export type Grant = GrantSpec & {
   status: "active" | "expired" | "revoked";
 };
 
-export type Suggestions = { http: string[]; tcp: number[]; udp: number[] };
+export type Suggestions = { truncated?: boolean; http: string[]; tcp: number[]; udp: number[] };
 export type GrantListState = {
   enrollmentId: string;
   grants: Grant[];
@@ -92,6 +92,9 @@ export type Approval = {
 };
 
 export type Controls = {
+  "approval-trusted": HTMLElementTagNameMap["button"];
+  "approval-restricted": HTMLElementTagNameMap["button"];
+  "extend-access": HTMLElementTagNameMap["button"];
   "sign-out": HTMLElementTagNameMap["button"];
   "sign-in-button": HTMLElementTagNameMap["button"];
   "registration": HTMLElementTagNameMap["details"];

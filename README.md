@@ -29,9 +29,19 @@ bunny-hole login example.com
 ```
 
 Verify the host fingerprint independently. In the dashboard, compare the pairing
-phrase, select `api.example.com` and approve the device with automatic access.
-You can include TCP and UDP ports in that same passkey prompt. Destinations
-stay on loopback. The owner can require confirmation or approve without access.
+phrase and choose an access preset before confirming with a passkey.
+
+- **Trusted** selects the displayed endpoints for one year of automatic access.
+  These include configured WebSocket hostnames and public TCP and UDP ports.
+  Add other provisioned HTTP names explicitly. Review the list before signing.
+- **Restricted** lets you select exact names and ports, require confirmation,
+  change limits or approve the identity alone.
+
+Both presets start with temporary routes to loopback destinations. Trusted allows
+each route to run for up to seven days. The owner can adjust the limits.
+New endpoints never join an existing approval automatically. To extend an
+approved device, expand its row and choose **Manage access → Add device access**.
+Existing grants keep their original limits. Revoke a device to end its access.
 Run `bunny-hole instructions` for offline setup and operating guidance.
 
 ```sh

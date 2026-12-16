@@ -296,7 +296,7 @@ pub struct GrantSpec {
     pub expires_at: u64,
 }
 
-/// Enrollment approval has a bounded, independently reviewable set of scopes.
+/// An enrollment approval or access extension has a bounded set of scopes.
 pub const MAX_INITIAL_GRANTS: usize = 16;
 
 /// Fixed-width enrollment and creation digests bind every displayed permission.
@@ -309,11 +309,29 @@ pub fn approval_digest(
     if grants.is_empty() {
         return identity;
     }
+    grant_batch_digest("enrollment-grants", identity, id, grants)
+}
+
+/// Subject for adding an ordered list of exact permissions to an active enrollment.
+pub fn access_extension_digest(
+    identity: ObjectDigest,
+    id: &EnrollmentId,
+    grants: &[GrantSpec],
+) -> ObjectDigest {
+    grant_batch_digest("enrollment-access-extension", identity, id, grants)
+}
+
+fn grant_batch_digest(
+    kind: &str,
+    identity: ObjectDigest,
+    id: &EnrollmentId,
+    grants: &[GrantSpec],
+) -> ObjectDigest {
     let mut canonical = identity.as_bytes().to_vec();
     for spec in grants {
         canonical.extend_from_slice(spec.creation_digest(id).as_bytes());
     }
-    ObjectDigest::of("enrollment-grants", &canonical)
+    ObjectDigest::of(kind, &canonical)
 }
 
 impl GrantSpec {

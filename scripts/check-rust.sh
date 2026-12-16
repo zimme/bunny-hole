@@ -41,6 +41,11 @@ sed 's/if grants.is_empty() {/if true {/' src/policy/mod.rs > "$work/src/policy/
 require_failed_test one_approval_binds_all_permissions_and_rolls_back_conflicts --test grants
 cp src/policy/mod.rs "$work/src/policy/mod.rs"
 
+# Approval and access extension must authorize different effects for the same terms.
+sed 's/"enrollment-access-extension"/"enrollment-grants"/' src/policy/mod.rs > "$work/src/policy/mod.rs"
+require_failed_test one_extension_binds_the_ordered_batch_and_rolls_back_conflicts --test grants
+cp src/policy/mod.rs "$work/src/policy/mod.rs"
+
 sed 's/if spec.private_network {/if false {/' src/policy/store.rs > "$work/src/policy/store.rs"
 require_failed_test initial_permissions_reject_private_origins_ranges_and_reserved_names --test grants
 cp src/policy/store.rs "$work/src/policy/store.rs"

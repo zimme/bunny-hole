@@ -3372,8 +3372,67 @@ mod dashboard {
         assert_eq!(revoked["status"], "revoked");
         assert_eq!(browser.send("GET", &list, None).await.2, json!([]));
         assert_ne!(browser.send("POST", &target, Some(&proof)).await.0, 200);
+        let second_grant = GrantSpec {
+            scope: GrantScope::Http(Hostname::parse("second.example.com").unwrap()),
+            ..grant.clone()
+        };
+        let extension = bunny_hole::policy::access_extension_digest(
+            ObjectDigest::enrollment(&view),
+            &view.id,
+            &[grant, second_grant],
+        );
+        let extension_subject = extension
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let start = json!({"verifier":"passkey","subject":extension_subject,
+            "action":"enrollment.approve","expectedRevision":3});
+        let mut invalid_start = start.clone();
+        invalid_start["extendAccess"] = json!(true);
+        assert_eq!(
+            browser
+                .send("POST", "commands/challenges", Some(&invalid_start))
+                .await
+                .0,
+            400
+        );
+        let mut first = grant_input;
+        first.as_object_mut().unwrap().remove("authorization");
+        let mut second = first.clone();
+        second["scope"]["hostname"] = json!("second.example.com");
+        let path = format!("enrollments/{id}/approve");
+        for (extend_access, expected) in [(false, 403), (true, 200)] {
+            let (code, _, challenge) = browser
+                .send("POST", "commands/challenges", Some(&start))
+                .await;
+            assert_eq!(code, 200);
+            let mut proof = sign(&mut auth, &challenge["options"]);
+            proof
+                .as_object_mut()
+                .unwrap()
+                .extend(start.as_object().unwrap().clone());
+            if extend_access {
+                let mut empty = proof.clone();
+                empty["extendAccess"] = json!(true);
+                assert_eq!(browser.send("POST", &path, Some(&empty)).await.0, 400);
+                proof["extendAccess"] = json!(true);
+            }
+            proof["initialGrants"] = json!([first, second]);
+            let (code, _, result) = browser.send("POST", &path, Some(&proof)).await;
+            assert_eq!(code, expected);
+            if extend_access {
+                assert_eq!(result["revision"], 5);
+                assert_ne!(browser.send("POST", &path, Some(&proof)).await.0, 200);
+            } else {
+                assert_eq!(browser.send("GET", &list, None).await.2, json!([]));
+            }
+        }
+        let (_, _, grants) = browser.send("GET", &list, None).await;
+        assert_eq!(grants.as_array().unwrap().len(), 2);
+
         command["action"] = json!("enrollment.revoke");
-        command["expectedRevision"] = json!(3);
+        command["expectedRevision"] = json!(5);
         let (code, _, challenge) = browser
             .send("POST", "commands/challenges", Some(&command))
             .await;
@@ -3387,7 +3446,7 @@ mod dashboard {
             .send("POST", &format!("enrollments/{id}/revoke"), Some(&proof))
             .await;
         assert_eq!(code, 200);
-        assert_eq!(result["revision"], 4);
+        assert_eq!(result["revision"], 6);
         assert_ne!(
             browser
                 .send("POST", &format!("enrollments/{id}/revoke"), Some(&proof))

@@ -367,8 +367,8 @@ paths:
     post:
       tags: [Owner policy]
       operationId: approveEnrollment
-      summary: Approve a pending device and selected permissions
-      description: The owner signs the current pending identity and ordered initial permissions in one ceremony. A conflict rolls back the complete approval. Omitting initialGrants retains identity-only approval.
+      summary: Approve a pending device or extend an active device’s access
+      description: The owner signs the current pending identity and ordered initial permissions in one ceremony. A conflict rolls back the complete approval. Omitting initialGrants retains identity-only approval. For an active device, extendAccess must be true and initialGrants nonempty. The separate enrollment-access-extension subject binds the current enrollment digest and ordered grant digests. Existing permissions remain unchanged.
       security: [{ OwnerCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/EnrollmentId"
@@ -831,6 +831,7 @@ components:
           additionalProperties: false
           required: [http, tcp, udp]
           properties:
+            truncated: { type: boolean, description: One or more endpoint lists were shortened. }
             http: { type: array, maxItems: 16, items: { type: string } }
             tcp: { type: array, maxItems: 16, items: { type: integer, minimum: 1024, maximum: 65535 } }
             udp: { type: array, maxItems: 16, items: { type: integer, minimum: 1024, maximum: 65535 } }
@@ -925,6 +926,7 @@ components:
         subject: { $ref: "#/components/schemas/Digest" }
         expectedRevision: { type: integer, minimum: 0 }
         assertion: { $ref: "#/components/schemas/Assertion" }
+        extendAccess: { type: boolean, default: false }
         initialGrants:
           type: array
           maxItems: 16

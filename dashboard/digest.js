@@ -172,14 +172,14 @@ export async function grantCreationDigest(enrollmentId, grant) {
  * @param {import('./types').Enrollment} enrollment
  * @param {import('./types').GrantSpec[]} grants
  */
-export async function enrollmentApprovalDigest(enrollment, grants) {
+export async function enrollmentApprovalDigest(enrollment, grants, extendAccess = false) {
   const enrollmentHash = await digest(enrollment);
   if (!grants.length) return enrollmentHash;
   const grantHashes = await Promise.all(grants.map((grant) =>
     grantCreationDigest(enrollment.id, grant)
   ));
   const canonical = hexBytes([enrollmentHash, ...grantHashes].join(""));
-  return await objectDigest("enrollment-grants", canonical);
+  return await objectDigest(extendAccess ? "enrollment-access-extension" : "enrollment-grants", canonical);
 }
 
 // Matches the stored grant_digest used to authorize revoke-grant commands.

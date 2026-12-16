@@ -125,7 +125,7 @@ impl Enrollment {
 }
 
 // Called only after checking the signed command and validating the scope
-// in the surrounding approval or standalone grant operation.
+// in the surrounding enrollment or standalone grant operation.
 fn insert_grant(
     conn: &Connection,
     command: &VerifiedOwnerCommand,
@@ -202,7 +202,14 @@ impl Store {
         id: &EnrollmentId,
         now: u64,
     ) -> Result<u64, PolicyError> {
-        self.apply_approval(command, id, &[], now, &mut crate::identity::OsEntropy)
+        self.apply_enrollment_grants(
+            command,
+            id,
+            &[],
+            false,
+            now,
+            &mut crate::identity::OsEntropy,
+        )
     }
 
     /// One proof covers the complete ordered list. No permission is published
@@ -216,6 +223,32 @@ impl Store {
         now: u64,
         ids: &mut dyn Entropy,
     ) -> Result<u64, PolicyError> {
+        Self::validate_enrollment_grants(grants, reserved, now)?;
+        self.apply_enrollment_grants(command, id, grants, false, now, ids)
+    }
+
+    /// One proof adds exact grants to an active enrollment in a single transaction.
+    pub fn extend_device_access(
+        &mut self,
+        command: VerifiedOwnerCommand,
+        id: &EnrollmentId,
+        grants: &[GrantSpec],
+        reserved: &Reserved,
+        now: u64,
+        ids: &mut dyn Entropy,
+    ) -> Result<u64, PolicyError> {
+        if grants.is_empty() {
+            return Err(PolicyError::GrantLimit);
+        }
+        Self::validate_enrollment_grants(grants, reserved, now)?;
+        self.apply_enrollment_grants(command, id, grants, true, now, ids)
+    }
+
+    fn validate_enrollment_grants(
+        grants: &[GrantSpec],
+        reserved: &Reserved,
+        now: u64,
+    ) -> Result<(), PolicyError> {
         if grants.len() > super::MAX_INITIAL_GRANTS {
             return Err(PolicyError::GrantLimit);
         }
@@ -230,14 +263,15 @@ impl Store {
                 return Err(PolicyError::InvalidPorts);
             }
         }
-        self.apply_approval(command, id, grants, now, ids)
+        Ok(())
     }
 
-    fn apply_approval(
+    fn apply_enrollment_grants(
         &mut self,
         command: VerifiedOwnerCommand,
         id: &EnrollmentId,
         grants: &[GrantSpec],
+        extend_access: bool,
         now: u64,
         ids: &mut dyn Entropy,
     ) -> Result<u64, PolicyError> {
@@ -247,35 +281,49 @@ impl Store {
             let conn = tx.connection();
             begin(conn, now_sql)?;
             let e = load_enrollment(conn, id)?;
+            let identity = e.digest(&host);
+            let subject = if extend_access {
+                super::access_extension_digest(identity, id, grants)
+            } else {
+                super::approval_digest(identity, id, grants)
+            };
             authorize(
                 tx,
                 &command,
                 OwnerAction::ApproveEnrollment,
-                &super::approval_digest(e.digest(&host), id, grants),
+                &subject,
                 e.revision,
             )?;
-            match (e.status.as_str(), e.expires_at) {
-                ("pending", Some(at)) if now < at => {}
-                ("pending", _) => return Err(PolicyError::Expired),
-                ("active", _) => return Err(PolicyError::AlreadyActive),
-                _ => return Err(PolicyError::Revoked),
+            let mut current = e.revision;
+            if extend_access {
+                match e.status.as_str() {
+                    "active" => {}
+                    "revoked" => return Err(PolicyError::Revoked),
+                    _ => return Err(PolicyError::NotActive),
+                }
+            } else {
+                match (e.status.as_str(), e.expires_at) {
+                    ("pending", Some(at)) if now < at => {}
+                    ("pending", _) => return Err(PolicyError::Expired),
+                    ("active", _) => return Err(PolicyError::AlreadyActive),
+                    _ => return Err(PolicyError::Revoked),
+                }
+                conn.execute(
+                    "UPDATE enrollments SET status = 'active', expires_at = NULL,
+                     revision = revision + 1 WHERE id = ?1 AND status = 'pending'",
+                    [id.as_bytes().as_slice()],
+                )?;
+                current += 1;
+                owner_audit(
+                    conn,
+                    now,
+                    "enrollment-approved",
+                    &command,
+                    id,
+                    None,
+                    current,
+                )?;
             }
-            conn.execute(
-                "UPDATE enrollments SET status = 'active', expires_at = NULL,
-                 revision = revision + 1 WHERE id = ?1 AND status = 'pending'",
-                [id.as_bytes().as_slice()],
-            )?;
-            let revision = e.revision + 1;
-            owner_audit(
-                conn,
-                now,
-                "enrollment-approved",
-                &command,
-                id,
-                None,
-                revision,
-            )?;
-            let mut current = revision;
             for spec in grants {
                 current = insert_grant(conn, &command, id, spec, now, ids)?.revision;
             }

@@ -3035,3 +3035,161 @@ fn initial_permissions_reject_private_origins_ranges_and_reserved_names() {
         assert_eq!(host.revision(&device.enrollment), 0);
     }
 }
+
+fn extend_batch(
+    host: &mut Host,
+    device: &Device,
+    subject: ObjectDigest,
+    revision: u64,
+    grants: &[GrantSpec],
+) -> Result<u64, PolicyError> {
+    let command = host.command(OwnerAction::ApproveEnrollment, subject, revision, NOW);
+    host.state.as_mut().unwrap().store.extend_device_access(
+        command,
+        &device.enrollment,
+        grants,
+        &reserved(),
+        NOW,
+        &mut host.ids,
+    )
+}
+
+#[test]
+fn one_extension_binds_the_ordered_batch_and_rolls_back_conflicts() {
+    use bunny_hole::policy::{access_extension_digest, approval_digest};
+
+    let mut host = Host::new("extend");
+    let device = host.enroll(1, NOW);
+    let identity = ObjectDigest::enrollment(&device.view);
+    let requested = [
+        tcp_grant(31001, 31001, Consent::Automatic),
+        udp_grant(31002, 31002, Consent::Automatic),
+    ];
+    let subject = access_extension_digest(identity, &device.enrollment, &requested);
+    let pending = approval_digest(identity, &device.enrollment, &requested);
+    assert_eq!(
+        extend_batch(&mut host, &device, subject, 0, &requested),
+        Err(PolicyError::NotActive)
+    );
+    let command = host.command(OwnerAction::ApproveEnrollment, subject, 0, NOW);
+    let store = &mut host.state.as_mut().unwrap().store;
+    assert_eq!(
+        store.approve_device_with_grants(
+            command,
+            &device.enrollment,
+            &requested,
+            &reserved(),
+            NOW,
+            &mut host.ids,
+        ),
+        Err(PolicyError::WrongSubject)
+    );
+    host.approve(&device);
+    let existing_spec = http_grant("app.example.com", Consent::Automatic);
+    let existing = host.grant(&device, &existing_spec).unwrap();
+    let route = host
+        .request(&device, 1, http_route(Some("app.example.com"), 3000), NOW)
+        .unwrap();
+    let mut reordered = requested.clone();
+    reordered.reverse();
+    let mut broadened = requested.clone();
+    broadened[1].persistent = !broadened[1].persistent;
+    for (proof, batch) in [
+        (pending, &requested),
+        (subject, &reordered),
+        (subject, &broadened),
+    ] {
+        assert_eq!(
+            extend_batch(&mut host, &device, proof, 2, batch),
+            Err(PolicyError::WrongSubject)
+        );
+    }
+
+    let conflict = [requested[0].clone(), existing_spec];
+    let conflict_subject = access_extension_digest(identity, &device.enrollment, &conflict);
+    assert_eq!(
+        extend_batch(&mut host, &device, conflict_subject, 2, &conflict),
+        Err(PolicyError::Overlap)
+    );
+    let reader = host.reader();
+    let after_conflict = host
+        .store()
+        .grants(reader.owner(), &device.enrollment, NOW)
+        .unwrap();
+    assert_eq!(after_conflict.len(), 1);
+    assert_eq!(after_conflict[0].id, existing.id);
+    assert_eq!(host.revision(&device.enrollment), 2);
+
+    assert_eq!(
+        extend_batch(&mut host, &device, subject, 2, &requested),
+        Ok(4)
+    );
+    assert_eq!(
+        extend_batch(&mut host, &device, subject, 2, &requested),
+        Err(PolicyError::StaleRevision)
+    );
+    host.restart();
+    assert_eq!(host.revision(&device.enrollment), 4);
+    let reader = host.reader();
+    let grants = host
+        .store()
+        .grants(reader.owner(), &device.enrollment, NOW)
+        .unwrap();
+    assert_eq!(grants.len(), 3);
+    assert!(grants.iter().any(|grant| grant.id == existing.id));
+    host.authorization(&route.id, NOW).unwrap();
+    assert_eq!(
+        host.request(&device, 2, udp_route(Some(31001), 21001), NOW),
+        Err(PolicyError::NoGrant)
+    );
+    for (n, route) in [tcp_route(Some(31001), 21001), udp_route(Some(31002), 21002)]
+        .into_iter()
+        .enumerate()
+    {
+        let request = host.request(&device, n as u8 + 3, route, NOW).unwrap();
+        assert_eq!(request.status, RequestStatus::Approved);
+    }
+    let revoke = host.command(OwnerAction::RevokeEnrollment, identity, 4, NOW);
+    assert_eq!(
+        host.store().revoke_device(revoke, &device.enrollment, NOW),
+        Ok(5)
+    );
+    assert_eq!(
+        extend_batch(&mut host, &device, subject, 5, &requested),
+        Err(PolicyError::Revoked)
+    );
+}
+
+#[test]
+fn access_extension_rejects_empty_private_ranged_and_expired_permissions() {
+    use bunny_hole::policy::access_extension_digest;
+
+    let mut host = Host::new("extend-invalid");
+    let device = host.active_device(1);
+    let identity = ObjectDigest::enrollment(&device.view);
+    let mut private = tcp_grant(31001, 31001, Consent::Automatic);
+    private.private_network = true;
+    let mut expired = http_grant("app.example.com", Consent::Automatic);
+    expired.expires_at = NOW;
+    for (grants, error) in [
+        (vec![], PolicyError::GrantLimit),
+        (vec![private], PolicyError::PrivateNetworkNotGranted),
+        (
+            vec![tcp_grant(31001, 31003, Consent::Automatic)],
+            PolicyError::InvalidPorts,
+        ),
+        (vec![expired], PolicyError::InvalidLifetime),
+    ] {
+        assert_eq!(
+            extend_batch(
+                &mut host,
+                &device,
+                access_extension_digest(identity, &device.enrollment, &grants),
+                1,
+                &grants,
+            ),
+            Err(error)
+        );
+    }
+    assert_eq!(host.revision(&device.enrollment), 1);
+}

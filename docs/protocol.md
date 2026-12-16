@@ -13,6 +13,14 @@ and port. Initial grants allow only loopback destinations. Approval alone never
 opens a listener. See [control operations](rfcs/control.openapi.yaml)
 for the proposed API and [process tests](../tests/control.rs) for implemented behavior.
 
+An owner can extend an active enrollment with the same endpoint and action.
+The final request includes `extendAccess: true` and 1–16 new exact grants.
+The digest kind is `enrollment-access-extension` with the same ordered bytes
+as initial approval. Pending and active proofs cannot be interchanged. The
+transaction checks the active identity and current revision and retains prior
+permissions. A conflict rejects the whole batch. Trusted is a dashboard preset
+for explicit automatic grants, never a wildcard or a bypass of route checks.
+
 The connector obtains the host-signed certificate binding from
 `/.well-known/bunny-hole/quic`. It uses direct QUIC or opens
 `/bunny-hole/v1/connect` with subprotocol `bunny-hole.v1` and

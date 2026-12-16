@@ -124,17 +124,17 @@ export async function decideRoute(
 /**
  * @param {import('./types').Enrollment} enrollment
  * @param {import('./types').GrantSpec[]} initialGrants
- * @param {import('./types').OwnerActions & { signal?: AbortSignal, beforeSubmit?: () => void }} actions
+ * @param {import('./types').OwnerActions & { signal?: AbortSignal, beforeSubmit?: () => void, extendAccess?: boolean }} actions
  */
 export async function approveEnrollment(
   enrollment,
   initialGrants,
-  { request, getAssertion, signal, beforeSubmit },
+  { request, getAssertion, signal, beforeSubmit, extendAccess = false },
 ) {
-  if (enrollment.status !== "pending" || initialGrants.length > 16) {
-    throw Error("Review a pending device and select up to 16 scopes.");
+  if (enrollment.status !== (extendAccess ? "active" : "pending") || (extendAccess && !initialGrants.length) || initialGrants.length > 16) {
+    throw Error("Check device status and select up to 16 scopes.");
   }
-  const subject = await enrollmentApprovalDigest(enrollment, initialGrants);
+  const subject = await enrollmentApprovalDigest(enrollment, initialGrants, extendAccess);
   return await signedDecision(
     enrollment,
     "enrollment.approve",
@@ -142,7 +142,7 @@ export async function approveEnrollment(
     `/owner/enrollments/${encodeURIComponent(enrollment.id)}/approve`,
     request,
     getAssertion,
-    { signal, beforeSubmit, fields: initialGrants.length ? { initialGrants } : {} },
+    { signal, beforeSubmit, fields: extendAccess ? { extendAccess, initialGrants } : initialGrants.length ? { initialGrants } : {} },
   );
 }
 
@@ -168,7 +168,7 @@ export async function revokeEnrollment(enrollment, { request, getAssertion }) {
  * @param {string} path
  * @param {import('./types').RequestFn} request
  * @param {import('./types').OwnerActions["getAssertion"]} getAssertion
- * @param {{ signal?: AbortSignal, beforeSubmit?: () => void, fields?: { initialGrants?: import('./types').GrantSpec[] } }} [options]
+ * @param {{ signal?: AbortSignal, beforeSubmit?: () => void, fields?: { extendAccess?: boolean, initialGrants?: import('./types').GrantSpec[] } }} [options]
  */
 async function signedDecision(
   enrollment,

@@ -299,3 +299,21 @@ device. HTTP for `lol.test.fridlund.dev`, TCP 31001 and UDP 31002 were refused
 without request IDs. The hostname returned 404 and neither port echoed data.
 The refusal does not establish why. Have the owner check current grants before
 retesting. Live combined approval of a pending device also remains unverified.
+
+## Device access after RC 13
+
+The [dashboard](../../dashboard/app.js) filters devices and reservations by
+overview card. Expand a device and choose **Manage access** to inspect grants
+and requests. Choose **Add device access → Trusted** to review suggested
+endpoints that have no matching grant on that device. The owner signs one
+ordered batch. Restricted permits selecting a subset. See the [access
+contract](../protocol.md), [dashboard coverage](../../tests/dashboard/app.test.js),
+[passkey integration](../../tests/owner.rs) and [rollback cases](../../tests/grants.rs).
+
+Trusted grants last one year by default and remain revocable. Approval binds
+the displayed names and ports, including manually added exact HTTP names.
+A later configuration change cannot increase access. The suggestion source
+covers WebSocket names and explicitly public TCP/UDP ports. DNS configuration
+and actual availability remain separate. Existing grants are skipped and
+keep their original terms. A live upgrade and owner confirmation are required
+before retrying hosted tests on the existing device.

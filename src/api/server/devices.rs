@@ -267,6 +267,8 @@ struct Command {
     assertion: Option<owner::AssertionInput>,
     #[serde(default)]
     initial_grants: Vec<CreateGrantInput>,
+    #[serde(default)]
+    extend_access: bool,
 }
 
 #[derive(Deserialize)]
@@ -497,6 +499,29 @@ fn initial_grants(inputs: &[CreateGrantInput]) -> Option<Vec<GrantSpec>> {
         .collect()
 }
 
+fn render_suggestions(
+    websocket_hosts: &std::collections::BTreeSet<String>,
+    tcp: &crate::config::PortExposure,
+    udp: &crate::config::PortExposure,
+) -> Value {
+    let limit = crate::policy::MAX_INITIAL_GRANTS;
+    let ports = |policy: &crate::config::PortExposure| match policy {
+        crate::config::PortExposure::Public(set) => (
+            set.iter().copied().take(limit).collect::<Vec<_>>(),
+            set.len() > limit,
+        ),
+        _ => (Vec::new(), false),
+    };
+    let (tcp, tcp_truncated) = ports(tcp);
+    let (udp, udp_truncated) = ports(udp);
+    json!({
+        "http":websocket_hosts.iter().take(limit).collect::<Vec<_>>(),
+        "tcp":tcp,
+        "udp":udp,
+        "truncated":websocket_hosts.len() > limit || tcp_truncated || udp_truncated,
+    })
+}
+
 fn command(
     authority: &OwnerAuthority,
     store: &mut Store,
@@ -522,9 +547,12 @@ fn command(
     if input.verifier != "passkey" {
         return invalid();
     }
-    if !input.initial_grants.is_empty()
+    if (input.extend_access || !input.initial_grants.is_empty())
         && (path == START || action != OwnerAction::ApproveEnrollment)
     {
+        return invalid();
+    }
+    if input.extend_access && input.initial_grants.is_empty() {
         return invalid();
     }
     let Some(grants) = initial_grants(&input.initial_grants) else {
@@ -634,7 +662,9 @@ fn command(
         }
         Target::Enrollment(id) => id,
     };
-    let result = if action == OwnerAction::ApproveEnrollment {
+    let result = if input.extend_access {
+        store.extend_device_access(proof, &id, &grants, reserved, now, &mut OsEntropy)
+    } else if action == OwnerAction::ApproveEnrollment {
         store.approve_device_with_grants(proof, &id, &grants, reserved, now, &mut OsEntropy)
     } else {
         store
@@ -662,6 +692,7 @@ fn command(
             PolicyError::Overlap
             | PolicyError::StaleRevision
             | PolicyError::AlreadyActive
+            | PolicyError::NotActive
             | PolicyError::Revoked,
         ) => error(409, "conflict"),
         Err(_) => internal(),
@@ -752,19 +783,11 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
     let activity = site.activity.clone();
     let reserved = site.reserved.clone();
     let suggestions = if path == LIST {
-        let ports = |policy: &crate::config::PortExposure| match policy {
-            crate::config::PortExposure::Public(set) => set
-                .iter()
-                .copied()
-                .take(crate::policy::MAX_INITIAL_GRANTS)
-                .collect::<Vec<_>>(),
-            _ => Vec::new(),
-        };
-        json!({
-            "http":site.websocket_hosts.iter().take(crate::policy::MAX_INITIAL_GRANTS).collect::<Vec<_>>(),
-            "tcp":ports(&site.tcp_exposure),
-            "udp":ports(&site.udp_exposure),
-        })
+        render_suggestions(
+            &site.websocket_hosts,
+            &site.tcp_exposure,
+            &site.udp_exposure,
+        )
     } else {
         Value::Null
     };
@@ -1010,6 +1033,29 @@ fn overview(
 mod tests {
     use super::*;
     use http_body_util::BodyExt;
+
+    #[test]
+    fn enrollment_suggestions_report_each_truncated_list() {
+        use crate::config::PortExposure;
+
+        let limit = crate::policy::MAX_INITIAL_GRANTS;
+        let hosts = |count| (0..count).map(|n| format!("app{n}.example.com")).collect();
+        let ports = |count| PortExposure::Public((31000..).take(count).collect());
+
+        assert_eq!(
+            render_suggestions(&hosts(limit), &ports(limit), &ports(limit))["truncated"],
+            false
+        );
+        for (http, tcp, udp, kind) in [
+            (limit + 1, limit, limit, "http"),
+            (limit, limit + 1, limit, "tcp"),
+            (limit, limit, limit + 1, "udp"),
+        ] {
+            let suggestions = render_suggestions(&hosts(http), &ports(tcp), &ports(udp));
+            assert_eq!(suggestions["truncated"], true);
+            assert_eq!(suggestions[kind].as_array().unwrap().len(), limit);
+        }
+    }
 
     #[test]
     fn enrollment_permission_input_is_bounded_and_strict() {

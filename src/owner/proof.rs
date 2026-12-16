@@ -264,6 +264,10 @@ fn dashboard_enrollment_subject_matches_browser() {
         expires_at: 1800000000,
     });
     assert_eq!(
+        hex(crate::policy::access_extension_digest(digest, &id, &grants).as_bytes()),
+        "79a67414e3367be298e868deea3b15e27a5f4aee3b482d0c1472d274914cc9dc"
+    );
+    assert_eq!(
         hex(approval_digest(digest, &id, &grants).as_bytes()),
         "ca339e3a529ef925b9620c877ca61f52672644676295daec79d9aecb04e6142e"
     );
