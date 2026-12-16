@@ -676,3 +676,26 @@ small {
   .pending-device .device-main { flex-basis: 100%; }
   .stats button { padding: 12px; }
 }
+
+/* Keep refresh feedback inside existing controls to avoid layout shifts. */
+#refresh { min-width: 100px; }
+#refresh:disabled, #sign-in-button:disabled { cursor: progress; }
+#sign-in-button:disabled { opacity: .7; }
+#refresh:disabled::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border: 2px solid #9dbbac;
+  border-top-color: #16724e;
+  border-radius: 50%;
+  animation: loading-spin .8s linear infinite;
+}
+@keyframes loading-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  #refresh:disabled::before { animation: none; }
+}
+#device-access[aria-busy="true"] { cursor: progress; }
+#grant-list-message:not(:empty) { min-height: 2.5em; }

@@ -341,3 +341,19 @@ requests were refused without IDs. The public test hostname returned 404.
 The disposable connector and test services were removed. Check the device's
 active grants in the owner dashboard before retrying. The offline npm tarball
 installed and reported 1.0.0-rc.15.
+
+## RC 15 Trusted device tests
+
+After the owner selected Trusted for the existing CLI device, the paired RC 15
+connector authenticated over QUIC. The host accepted three simultaneous routes
+without separate confirmation. HTTPS on `lol.test.fridlund.dev` returned the
+expected marker, 200, no-store and a cache miss. An unrelated host returned 404.
+The two SSE events arrived at 0.11 and 3.11 seconds. The WebSocket echo matched
+and closed with code 1000.
+
+Anycast TCP 31001 and UDP 31002 forwarded to loopback 21001 and 21002.
+Two concurrent TCP connections and two UDP peers echoed distinct 32-byte
+nonces. Each UDP peer completed three exchanges. After explicit release of all
+three routes the hostname returned 404 and both ports refused connections.
+The disposable origins and connector were removed. This single-host smoke
+test does not cover restart, failover, sustained load or production availability.

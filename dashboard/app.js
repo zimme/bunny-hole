@@ -84,6 +84,14 @@ function showLogin() {
   csrf = null;
   loadedEnrollments = [];
   overviewGeneration++;
+  $("refresh").disabled = false;
+  $("workspace").ariaBusy = "false";
+  for (const id of ["active-count", "pending-count", "serving-count", "persistent-count"]) {
+    $(id).textContent = "—";
+  }
+  $("filter-pending").dataset.attention = "false";
+  resetDevices(true);
+  resetRoutes(true);
   detachAccess();
   for (const id of ["devices", "activity", "reservations", "notice"]) {
     $(id).replaceChildren();
@@ -91,6 +99,7 @@ function showLogin() {
 }
 /** @param {string} t */
 function note(t, e = false) {
+  $("notice").dataset.refreshError = "false";
   $("notice").textContent = t;
   $("notice").className = e ? "notice error" : "notice";
   $("notice").hidden = false;
@@ -240,6 +249,10 @@ async function restoreSession() {
 }
 
 async function signIn() {
+  const button = $("sign-in-button");
+  if (button.disabled) return;
+  button.disabled = true;
+  button.ariaBusy = "true";
   try {
     const o = await req("/owner/sign-in/challenges", { method: "POST" });
     const a = await getAssertion(o);
@@ -250,6 +263,9 @@ async function signIn() {
     await enterWorkspace();
   } catch (e) {
     note(failureMessage(e), true);
+  } finally {
+    button.disabled = false;
+    button.ariaBusy = "false";
   }
 }
 /** @template {keyof HTMLElementTagNameMap} T
@@ -277,6 +293,10 @@ function renderGrantList(state) {
   extend.onclick = null;
   const host = $("grant-list");
   const message = $("grant-list-message");
+  const expanded = new Set(Array.from(host.children, row => {
+    const details = /** @type {HTMLDetailsElement | null} */ (row.firstElementChild);
+    return details?.open ? details.dataset.grant : undefined;
+  }));
   host.replaceChildren();
   if (!state.enrollmentId) {
     message.textContent = "Choose an active device to load its grants.";
@@ -307,6 +327,8 @@ function renderGrantList(state) {
   for (const grant of state.grants) {
     const row = text("article", "grant-item", "");
     const details = text("details", "grant-item-details", "");
+    details.dataset.grant = grant.id;
+    details.open = expanded.has(grant.id);
     details.append(
       text("summary", "", grantScopeLabel(grant) + (grant.consent === "confirm" ? " · Ask first" : " · Automatic")),
       text("span", "meta", `Expires ${new Date(grant.expiresAt * 1000).toLocaleString()}`),
@@ -360,17 +382,16 @@ function renderGrantList(state) {
   }
 }
 let routeGeneration = 0;
-/** @param {string} id */
-async function loadRoutes(id) {
-  const generation = ++routeGeneration,
-    host = $("request-list"),
+/** @param {string} id @param {number} generation */
+async function loadRoutes(id, generation) {
+  const host = $("request-list"),
     message = $("request-message");
-  host.replaceChildren();
-  $("device-requests").hidden = !id;
-  message.textContent = id
-    ? "Loading requests…"
-    : "Choose an active device to review requests.";
-  if (!id) return;
+  if (!id) {
+    host.replaceChildren();
+    $("device-requests").hidden = true;
+    message.textContent = "";
+    return;
+  }
   try {
     let token = null, snapshot = null;
     const pending = [];
@@ -392,6 +413,7 @@ async function loadRoutes(id) {
       if (!token) break;
     }
     if (token) throw Error("Request history is too large to review.");
+    host.replaceChildren();
     $("device-requests").hidden = pending.length === 0;
     message.textContent = pending.length
       ? "Check the destination and terms before approving."
@@ -475,17 +497,25 @@ async function loadRoutes(id) {
     message.textContent = failureMessage(error) || "Unable to load route requests.";
   }
 }
-const grantListLoader = createGrantListLoader(req, renderGrantList);
+// Publish grants and pending requests in one paint, even on a slow connection.
+/** @type {import("./types").GrantListState | undefined} */
+let nextGrants;
+const grantListLoader = createGrantListLoader(req, state => {
+  nextGrants = state;
+  if (!state.enrollmentId) renderGrantList(state);
+});
 // Only one device owns the panel. Park it outside the list before replacing rows.
 function detachAccess() {
   selectedDevice = "";
   const panel = $("device-access");
   panel.hidden = true;
+  panel.inert = false;
+  panel.ariaBusy = "false";
   $("workspace").append(panel);
   $("advanced-grant").open = false;
   $("grant-form").reset();
   grantListLoader.clear();
-  void loadRoutes("");
+  void loadRoutes("", ++routeGeneration);
   refreshGrantForm();
 }
 
@@ -498,15 +528,28 @@ async function showAccess(row, id) {
   if (selectedDevice === id || !loadedEnrollments.some(item => item.id === id)) return;
   detachAccess();
   selectedDevice = id;
-  row.insertBefore($("device-access"), row.lastElementChild);
-  $("device-access").hidden = false;
+  $("grant-list-message").textContent = "Loading access…";
+  await updateAccess(row, id);
+}
+
+/** @param {HTMLDetailsElement} row @param {string} id */
+async function updateAccess(row, id) {
+  const panel = $("device-access");
+  row.insertBefore(panel, row.lastElementChild);
+  panel.hidden = false;
+  panel.inert = true;
+  panel.ariaBusy = "true";
   refreshGrantForm();
-  // The host accepts one management database job at a time. Invalidate the
-  // old selection before waiting so a late reply cannot restore its buttons.
-  void loadRoutes("");
-  const selection = routeGeneration;
+  // Serialize management reads and invalidate any older device's response.
+  const selection = ++routeGeneration;
   await grantListLoader.load(id);
-  if (selection === routeGeneration && id) await loadRoutes(id);
+  if (selection !== routeGeneration || selectedDevice !== id) return;
+  const grants = nextGrants;
+  await loadRoutes(id, selection);
+  if (routeGeneration !== selection || selectedDevice !== id) return;
+  if (grants?.enrollmentId === id) renderGrantList(grants);
+  panel.inert = false;
+  panel.ariaBusy = "false";
 }
 /** @param {import("./types").Enrollment} enrollment */
 async function revokeDevice(enrollment) {
@@ -836,6 +879,10 @@ async function submitGrant(event) {
   submit.disabled = true;
   try {
     await createGrant(enrollment, grant, { request: req, getAssertion });
+    if (selectedDevice === enrollment.id) {
+      $("grant-form").reset();
+      $("advanced-grant").open = false;
+    }
     note(`Grant created for ${enrollment.label}.`);
     await load();
   } catch (e) {
@@ -875,21 +922,19 @@ function overviewFilter(group, labels) {
     apply("");
     if (selected) $("filter-" + selected).focus();
   });
-  return () => apply("");
+  return (clearSelection = false) => {
+    const current = Object.keys(labels).find(key => $("filter-" + key).ariaPressed === "true");
+    apply(clearSelection ? "" : current || "");
+  };
 }
 const resetDevices = overviewFilter("devices", { pending: "Devices needing review", active: "Approved devices" });
 const resetRoutes = overviewFilter("reservations", { serving: "Serving tunnels", persistent: "Persistent routes" });
 
-/** @param {number} generation */
-async function loadOverview(generation) {
+/** @param {{reservations: {protocol:string, hostname:string|null, port:number|null, persistent:boolean, state:string, serving:boolean}[], events: {event:string, action?:string, at:number}[], truncated:boolean}} data */
+function renderOverview(data) {
   const routes = $("reservations"), activity = $("activity");
   routes.replaceChildren();
   activity.replaceChildren();
-  $("persistent-count").textContent = "—";
-  $("serving-count").textContent = "—";
-  /** @type {{reservations: {protocol:string, hostname:string|null, port:number|null, persistent:boolean, state:string, serving:boolean}[], events: {event:string, action?:string, at:number}[], truncated:boolean}} */
-  const data = await req("/owner/overview");
-  if (generation !== overviewGeneration) return;
   $("serving-count").textContent = String(data.reservations.filter((item) => item.serving === true).length) + (data.truncated ? "+" : "");
   const count = data.reservations.filter((item) => item.persistent).length;
   $("persistent-count").textContent = String(count) +
@@ -931,14 +976,10 @@ async function loadOverview(generation) {
 async function load() {
   const host = $("devices");
   const generation = ++overviewGeneration;
-  const previous = selectedDevice;
-  detachAccess();
-  loadedEnrollments = [];
-  resetDevices();
-  resetRoutes();
-  host.replaceChildren(text("div", "empty", "Loading enrollments…"));
+  $("refresh").disabled = true;
+  $("workspace").ariaBusy = "true";
   try {
-    await loadOverview(generation);
+    const overview = await req("/owner/overview");
     if (generation !== overviewGeneration) return;
     /** @type {import("./types").Enrollment[]} */
     const items = [];
@@ -955,14 +996,26 @@ async function load() {
       items.push(...page.items);
       next = page.nextPageToken;
     } while (next);
+    const previous = selectedDevice;
+    const expandedIdentities = new Set(Array.from(host.children, row => {
+      const identity = /** @type {HTMLDetailsElement | null} */ (row.lastElementChild);
+      return identity?.open ? identity.dataset.enrollment : undefined;
+    }));
+    if ($("notice").dataset.refreshError === "true") $("notice").hidden = true;
+    renderOverview(overview);
     const reviewCount = items.filter(x => x.status === "pending" || (x.pendingRequests ?? 0) > 0).length;
     $("pending-count").textContent = String(reviewCount);
     $("filter-pending").dataset.attention = String(reviewCount > 0);
     $("active-count").textContent = String(items.filter((x) => x.status === "active").length);
+    // Park the shared panel for this synchronous DOM swap. Preserve drafts
+    // only when the exact same active enrollment is still selected.
+    if (previous) $("workspace").append($("device-access"));
     host.replaceChildren();
     endpoints = suggestions;
     loadedEnrollments = items.filter(item => item.status === "active");
     if (!items.length) {
+      detachAccess();
+      resetDevices();
       host.append(text("div", "empty", "No devices yet. Run bunny-hole login to connect one."));
       return;
     }
@@ -1003,6 +1056,8 @@ async function load() {
 
       row.append(summary);
       const identity = text("details", "secondary identity", "");
+      identity.dataset.enrollment = e.id;
+      identity.open = expandedIdentities.has(e.id);
       identity.append(
         text("summary", "", "Device details"),
         text("div", "meta", `Added ${new Date(e.createdAt * 1000).toLocaleDateString()} · ${e.id}`),
@@ -1014,7 +1069,7 @@ async function load() {
         revoke.addEventListener("click", () => revokeDevice(e));
         identity.append(revoke);
         row.addEventListener("toggle", () => {
-          if (generation === overviewGeneration) return showAccess(row, e.id);
+          if (row.isConnected) return showAccess(row, e.id);
         });
         if (e.id === previous) restore = row;
       } else {
@@ -1026,12 +1081,23 @@ async function load() {
     resetDevices();
     if (restore) {
       restore.open = true;
-      await showAccess(restore, previous);
+      await updateAccess(restore, previous);
+    } else {
+      detachAccess();
     }
   } catch (e) {
     if (generation !== overviewGeneration) return;
-    detachAccess();
-    host.replaceChildren(text("div", "empty", failureMessage(e)));
+    if (loadedEnrollments.length || $("active-count").textContent !== "—") {
+      note("Refresh failed. Showing the previous snapshot. " + failureMessage(e), true);
+      $("notice").dataset.refreshError = "true";
+    } else {
+      host.replaceChildren(text("div", "empty", failureMessage(e)));
+    }
+  } finally {
+    if (generation === overviewGeneration) {
+      $("refresh").disabled = false;
+      $("workspace").ariaBusy = "false";
+    }
   }
 }
 $("sign-in-button").addEventListener("click", signIn);

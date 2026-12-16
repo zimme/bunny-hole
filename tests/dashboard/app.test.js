@@ -25,7 +25,7 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     const listeners = new Map();
     return {
       value: '', disabled: false, textContent: '', hidden: false, checked: false,
-      tagName, dataset: {}, get children() { return this.childNodes; },
+      tagName, isConnected: true, dataset: {}, get children() { return this.childNodes; },
       open: false, childNodes: [], onsubmit: async () => {},
       get lastElementChild() { return this.childNodes.at(-1); },
       insertBefore(node, anchor) { this.childNodes.splice(this.childNodes.indexOf(anchor), 0, node); },
@@ -55,7 +55,7 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
   const calls = [];
   const bodies = [];
   let assertions = 0;
-  let holdAssertion;
+  let holdAssertion, holdOverview, holdRequests;
   const replies = [
     { ceremony: 'offline' },
     { ceremony: 'webauthn', rpId: hostname, userId: 'AQ', challenge: 'Ag', excludeCredentials: [] },
@@ -78,6 +78,8 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     } },
     fetch(path, options) {
       calls.push(path);
+      if (path.endsWith('/overview') && holdOverview) return holdOverview;
+      if (path.includes('/route-requests?') && holdRequests) return holdRequests;
       if (path.endsWith('/sign-in/resume')) {
         assert.equal(options.method, 'POST');
         assert.equal(options.credentials, 'same-origin');
@@ -158,8 +160,42 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     assert.equal(field('device-access').hidden, true);
     assert.equal(field('request-list').childNodes.length, 0);
     assert.equal(field('advanced-grant').open, false);
-    await laptop.toggle(true);
+    const delayed = Promise.withResolvers();
+    holdRequests = delayed.promise;
+    const opening = laptop.toggle(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(field('device-access').inert, true);
+    assert.equal(field('extend-access').hidden, true);
+    assert.equal(field('device-requests').hidden, true);
+    delayed.resolve(Response.json({snapshot: 'page', items: []}));
+    await opening;
+    holdRequests = null;
+    assert.equal(field('device-access').inert, false);
+    assert.equal(field('device-requests').hidden, true);
     field('grant-host').value = 'app.example.com';
+    field('advanced-grant').open = true;
+    await field('filter-active').click();
+    const refresh = Promise.withResolvers();
+    holdOverview = refresh.promise;
+    const refreshing = field('refresh').click();
+    assert.equal(field('refresh').disabled, true);
+    assert.equal(field('devices').childNodes[1], laptop);
+    assert.equal(field('reservations').childNodes.length, 3);
+    assert.equal(field('serving-count').textContent, '1');
+    assert.equal(field('device-access').hidden, false);
+    refresh.resolve(new Response(null, {status: 503}));
+    await refreshing;
+    assert.equal(field('refresh').disabled, false);
+    assert.match(field('notice').textContent, /previous snapshot/);
+    assert.equal(field('devices').childNodes[1], laptop);
+    holdOverview = null;
+    await field('refresh').click();
+    assert.equal(field('notice').hidden, true);
+    assert.equal(field('filter-active').ariaPressed, 'true');
+    assert.equal(field('devices').childNodes[1].open, true);
+    assert.equal(field('advanced-grant').open, true);
+    assert.equal(field('grant-host').value, 'app.example.com');
+    await field('clear-devices').click();
     await field('grant-form').submit();
     assert.match(field('notice').textContent, /Grant created/);
     assert.ok(calls.includes('/api/v1/owner/enrollments/enr_00112233445566778899aabbccddeeff/grants'));
