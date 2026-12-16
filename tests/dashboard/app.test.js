@@ -46,6 +46,7 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id);
   };
+  getElementById('grant-protocol').value = 'http';
   const hostname = 'bunny-hole.example.com';
   const calls = [];
   const bodies = [];

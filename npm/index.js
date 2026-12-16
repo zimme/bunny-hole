@@ -4,6 +4,7 @@ const { promisify } = require('node:util');
 const { executable } = require('./scripts/install');
 const execute = promisify(execFile);
 
+/** @param {string[]} args */
 async function call(args) {
   try {
     const { stdout } = await execute(executable(), args, { timeout: 10000, maxBuffer: 4096 });
@@ -13,6 +14,12 @@ async function call(args) {
   }
 }
 
+/**
+ * Request an HTTP route from the local connector. Await close() during shutdown.
+ * @param {number} port Loopback service port.
+ * @param {{name?: string}} [options] Optional exact subdomain label.
+ * @returns {Promise<Readonly<{id:string, url:string, close:()=>Promise<void>, abort:()=>Promise<void>}>>}
+ */
 async function tunnel(port, { name } = {}) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new RangeError('Invalid port');
   const args = ['http', String(port)];

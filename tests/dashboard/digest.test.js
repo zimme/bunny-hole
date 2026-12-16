@@ -68,3 +68,10 @@ test('route decision digest binds destination, public route, policy and device',
   }
   await assert.rejects(() => routeDigest({ ...route, destination: { ...route.destination, port: 0 } }));
 });
+
+test('approval rejects malformed keys and enrollment IDs before requesting a proof', async () => {
+  await assert.rejects(digest({ ...enrollment, id: 'dev_' + '01'.repeat(16) }), /identifier/);
+  for (const devicePublicKey of ['gg'.repeat(32), '01'.repeat(31), enrollment.devicePublicKey + '0']) {
+    await assert.rejects(digest({ ...enrollment, devicePublicKey }), /public key/);
+  }
+});

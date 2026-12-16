@@ -6,11 +6,30 @@ import {
   revokeEnrollment,
   revokeGrant,
 } from "./grants.js";
+/** @param {unknown} error */
+function failureMessage(error) {
+  return error instanceof Error ? error.message : "The operation failed.";
+}
+
 const API = "/api/v1";
+/** @type {string | null} */
 let csrf = null;
+/** @type {import("./types").Enrollment[]} */
 let loadedEnrollments = [];
+/** @type {import("./types").Approval | null} */
 let approval = null;
-const $ = (id) => document.getElementById(id);
+/** @typedef {import("./types").Controls} Controls */
+/**
+ * @template {string} K
+ * @param {K} id
+ * @returns {K extends keyof Controls ? Controls[K] : HTMLElement}
+ */
+function $(id) {
+  const element = document.getElementById(id);
+  if (!element) throw Error("Missing dashboard element " + id);
+  return /** @type {K extends keyof Controls ? Controls[K] : HTMLElement} */ (element);
+}
+/** @param {string} s */
 const dec = (s) =>
   Uint8Array.from(
     atob(
@@ -21,11 +40,14 @@ const dec = (s) =>
     ),
     (c) => c.charCodeAt(0),
   );
+/** @param {ArrayBuffer} b */
 const enc = (b) => {
   let s = "";
   for (const x of new Uint8Array(b)) s += String.fromCharCode(x);
   return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 };
+/** @param {string} path
+ * @param {RequestInit} [opt] */
 async function req(path, opt = {}) {
   const h = new Headers(opt.headers || {});
   h.set("Accept", "application/json");
@@ -65,14 +87,17 @@ function showLogin() {
     $(id).replaceChildren();
   }
 }
+/** @param {string} t */
 function note(t, e = false) {
   $("notice").textContent = t;
   $("notice").className = e ? "notice error" : "notice";
   $("notice").hidden = false;
 }
+/** @param {ArrayBuffer} b */
 function b64(b) {
   return enc(b);
 }
+/** @param {PublicKeyCredential & {response: AuthenticatorAssertionResponse}} c */
 function assertion(c) {
   const r = c.response;
   return {
@@ -83,6 +108,8 @@ function assertion(c) {
     userHandle: r.userHandle ? b64(r.userHandle) : null,
   };
 }
+/** @param {import("./types").PasskeyOptions} o
+ * @param {AbortSignal} [signal] */
 async function getAssertion(o, signal) {
   if (!navigator.credentials || !globalThis.PublicKeyCredential) {
     throw Error("Passkeys are unavailable in this browser.");
@@ -101,12 +128,12 @@ async function getAssertion(o, signal) {
     },
   });
   if (!c) throw Error("Passkey action cancelled.");
-  return assertion(c);
+  return assertion(/** @type {PublicKeyCredential & {response: AuthenticatorAssertionResponse}} */ (c));
 }
 async function registerFirstPasskey() {
   const challengeOutput = $("registration-challenge");
   const signatureInput = $("owner-signature");
-  const submit = $("registration-form").querySelector("button[type=submit]");
+  const submit = /** @type {HTMLButtonElement} */ ($("registration-form").querySelector("button[type=submit]"));
   signatureInput.value = "";
   let challenge;
   submit.disabled = true;
@@ -120,7 +147,7 @@ async function registerFirstPasskey() {
       "Challenge created. Compare the host fingerprint independently, then sign it in your private terminal.",
     );
   } catch (e) {
-    note(e.message || "Could not create a registration challenge.", true);
+    note(failureMessage(e) || "Could not create a registration challenge.", true);
     return;
   } finally {
     $("challenge-button").disabled = false;
@@ -146,7 +173,7 @@ async function registerFirstPasskey() {
       if (!navigator.credentials || !globalThis.PublicKeyCredential) {
         throw Error("Passkey registration is unavailable in this browser.");
       }
-      const credential = await navigator.credentials.create({
+      const credential = /** @type {PublicKeyCredential & {response: AuthenticatorAttestationResponse}} */ (await navigator.credentials.create({
         publicKey: {
           challenge: dec(options.challenge),
           rp: { id: options.rpId, name: "Bunny Hole" },
@@ -162,12 +189,12 @@ async function registerFirstPasskey() {
           timeout: options.timeoutMs,
           attestation: "none",
           authenticatorSelection: { userVerification: "required" },
-          excludeCredentials: options.excludeCredentials.map((id) => ({
+          excludeCredentials: options.excludeCredentials.map((/** @type {string} */ id) => ({
             type: "public-key",
             id: dec(id),
           })),
         },
-      });
+      }));
       if (!credential) throw Error("Passkey registration was cancelled.");
       await req("/owner/passkeys/finish", {
         method: "POST",
@@ -182,7 +209,7 @@ async function registerFirstPasskey() {
       note("Passkey registered. Continue with passkey to sign in.");
       $("registration").open = false;
     } catch (e) {
-      note(e.message || "Passkey registration failed.", true);
+      note(failureMessage(e) || "Passkey registration failed.", true);
     } finally {
       signatureInput.value = "";
       challengeOutput.value = "";
@@ -206,7 +233,7 @@ async function restoreSession() {
   } catch (error) {
     if (!$("sign-in").hidden) return;
     showLogin();
-    note(error.message, true);
+    note(failureMessage(error), true);
   }
 }
 
@@ -220,15 +247,20 @@ async function signIn() {
     });
     await enterWorkspace();
   } catch (e) {
-    note(e.message, true);
+    note(failureMessage(e), true);
   }
 }
+/** @template {keyof HTMLElementTagNameMap} T
+ * @param {T} tag
+ * @param {string} cls
+ * @param {string} value */
 const text = (tag, cls, value) => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
   n.textContent = value;
   return n;
 };
+/** @param {{scope: import("./types").Scope}} grant */
 function grantScopeLabel(grant) {
   return grant.scope.protocol === "http"
     ? `HTTP · ${grant.scope.hostname}`
@@ -236,6 +268,7 @@ function grantScopeLabel(grant) {
       grant.scope.ports.first === grant.scope.ports.last ? "" : `–${grant.scope.ports.last}`
     }`;
 }
+/** @param {import("./types").GrantListState} state */
 function renderGrantList(state) {
   const host = $("grant-list");
   const message = $("grant-list-message");
@@ -321,7 +354,7 @@ function renderGrantList(state) {
         note(`${grantScopeLabel(grant)} grant revoked.`);
         await load();
       } catch (error) {
-        note(error.message || "Grant revocation failed.", true);
+        note(failureMessage(error) || "Grant revocation failed.", true);
         revoke.disabled = false;
       }
     });
@@ -330,6 +363,7 @@ function renderGrantList(state) {
   }
 }
 let routeGeneration = 0;
+/** @param {string} id */
 async function loadRoutes(id) {
   const generation = ++routeGeneration,
     host = $("request-list"),
@@ -343,6 +377,7 @@ async function loadRoutes(id) {
     let token = null, snapshot = null;
     const pending = [];
     for (let page = 0; page < 44; page++) {
+      /** @type {{snapshot: string, nextPageToken: string | null, items: import("./types").Route[]}} */
       const result = await req(
         `/owner/enrollments/${encodeURIComponent(id)}/route-requests?limit=100` +
           (token ? "&pageToken=" + encodeURIComponent(token) : ""),
@@ -363,6 +398,9 @@ async function loadRoutes(id) {
       ? "Check the destination and terms before approving."
       : "No requests awaiting approval.";
     for (const r of pending) {
+      if (r.confirmBy === null || !Number.isSafeInteger(r.confirmBy)) {
+        throw Error("Missing request deadline. Refresh to try again.");
+      }
       const d = r.destination, p = r.public;
       const row = text("article", "grant-item", ""),
         details = text("div", "grant-item-details", "");
@@ -397,8 +435,9 @@ async function loadRoutes(id) {
         );
       }
       row.append(details);
+      /** @type {HTMLButtonElement[]} */
       const buttons = [];
-      for (const choice of ["confirm", "deny"]) {
+      for (const choice of /** @type {const} */ (["confirm", "deny"])) {
         const button = text(
           "button",
           choice === "deny" ? "danger" : "",
@@ -422,7 +461,7 @@ async function loadRoutes(id) {
             await load();
           } catch (error) {
             if (generation === routeGeneration) {
-              note(error.message + " Refresh before trying again.", true);
+              note(failureMessage(error) + " Refresh before trying again.", true);
             }
           }
         });
@@ -433,7 +472,7 @@ async function loadRoutes(id) {
   } catch (error) {
     if (generation !== routeGeneration) return;
     host.replaceChildren();
-    message.textContent = error.message || "Unable to load route requests.";
+    message.textContent = failureMessage(error) || "Unable to load route requests.";
   }
 }
 const grantListLoader = createGrantListLoader(req, renderGrantList);
@@ -446,6 +485,7 @@ async function loadSelectedGrantList() {
   await grantListLoader.load(id);
   if (selection === routeGeneration && id) await loadRoutes(id);
 }
+/** @param {import("./types").Enrollment} enrollment */
 async function revokeDevice(enrollment) {
   if (!confirm(`Permanently revoke “${enrollment.label}”? This cannot be undone.`)) return;
   try {
@@ -453,12 +493,16 @@ async function revokeDevice(enrollment) {
     note("Device revoked.");
     await load();
   } catch (error) {
-    note(error.message, true);
+    note(failureMessage(error), true);
   }
 }
 
 const MAX_APPROVAL_SCOPES = 16;
 const exactHostname = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+/**
+ * @param {import("./types").Enrollment} enrollment
+ * @param {import("./types").Suggestions} [suggestions]
+ */
 function openApproval(enrollment, suggestions) {
   const dialog = $("approval-dialog");
   if (dialog.open) return;
@@ -472,16 +516,18 @@ function openApproval(enrollment, suggestions) {
   const list = $("approval-scopes");
   list.replaceChildren();
   const choices = [];
-  for (const protocol of ["http", "tcp", "udp"]) {
+  if (Array.isArray(suggestions?.http)) {
+    for (const hostname of new Set(suggestions.http)) {
+      if (typeof hostname === "string" && exactHostname.test(hostname)) {
+        choices.push(appendApprovalScope({ protocol: "http", hostname }));
+      }
+    }
+  }
+  for (const protocol of /** @type {const} */ (["tcp", "udp"])) {
     if (!Array.isArray(suggestions?.[protocol])) continue;
-    for (const value of new Set(suggestions[protocol])) {
-      if (protocol === "http"
-        ? typeof value !== "string" || !exactHostname.test(value)
-        : !Number.isInteger(value) || value < 1 || value > 65535) continue;
-      const scope = protocol === "http"
-        ? { protocol, hostname: value }
-        : { protocol, ports: { first: value, last: value } };
-      choices.push(appendApprovalScope(scope));
+    for (const port of new Set(suggestions[protocol])) {
+      if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+      choices.push(appendApprovalScope({ protocol, ports: { first: port, last: port } }));
     }
   }
   $("approval-scope-message").textContent = "";
@@ -490,6 +536,7 @@ function openApproval(enrollment, suggestions) {
   dialog.showModal();
 }
 
+/** @param {import("./types").Scope} scope */
 function appendApprovalScope(scope) {
   const input = document.createElement("input");
   input.type = "checkbox";
@@ -504,12 +551,12 @@ function addApprovalHost() {
   const field = $("approval-host");
   const hostname = field.value.trim().toLowerCase();
   const message = $("approval-scope-message");
-  if (!exactHostname.test(hostname) || /^\d+$/.test(hostname.split(".").at(-1))) {
+  if (!exactHostname.test(hostname) || /^\d+$/.test(hostname.split(".").at(-1) ?? "")) {
     message.textContent = "Enter one exact HTTP hostname without a scheme, port or wildcard.";
     field.focus();
     return;
   }
-  const existing = approval.choices.find(({ scope }) => scope.hostname === hostname);
+  const existing = approval.choices.find(({ scope }) => scope.protocol === "http" && scope.hostname === hostname);
   if (!existing?.input.checked && approval.choices.filter(({ input }) => input.checked).length >= MAX_APPROVAL_SCOPES) {
     message.textContent = `Clear a selected scope before adding another. You can select up to ${MAX_APPROVAL_SCOPES}.`;
     return;
@@ -550,6 +597,7 @@ function refreshApproval() {
     $("approval-review").textContent = `You selected ${count} scopes. Choose up to ${MAX_APPROVAL_SCOPES}.`;
     return;
   }
+  /** @param {"approval-expiry" | "approval-lifetime"} id */
   const selectedLabel = (id) => $(id).selectedOptions[0].textContent.toLowerCase();
   const consent = $("approval-confirm").checked
     ? "Each route request needs confirmation."
@@ -560,6 +608,7 @@ function refreshApproval() {
   $("approval-review").textContent = `${count} ${count === 1 ? "scope" : "scopes"}. ${consent} ${persistence} Each grant expires after ${selectedLabel("approval-expiry")}, allows ${$("approval-quota").value} open route request(s), and limits each route to ${selectedLabel("approval-lifetime")}.`;
 }
 
+/** @param {Event} event */
 async function submitApproval(event) {
   event.preventDefault();
   const review = approval;
@@ -575,6 +624,7 @@ async function submitApproval(event) {
   const quota = Number($("approval-quota").value);
   const maxLifetimeSeconds = Number($("approval-lifetime").value);
   const expiresAt = Math.floor(Date.now() / 1000) + Number($("approval-expiry").value);
+  /** @type {import("./types").GrantSpec[]} */
   const grants = scopes.map((scope) => ({
     scope,
     consent: $("approval-confirm").checked ? "confirm" : "automatic",
@@ -607,9 +657,9 @@ async function submitApproval(event) {
     $("refresh").focus();
   } catch (error) {
     if (approval !== review) return;
-    $("approval-message").textContent = error.name === "NotAllowedError"
+    $("approval-message").textContent = error instanceof Error && error.name === "NotAllowedError"
       ? "Passkey confirmation cancelled or timed out. You can try again."
-      : error.message || "Could not approve this device.";
+      : failureMessage(error) || "Could not approve this device.";
   } finally {
     if (approval === review) {
       review.controller = null;
@@ -621,8 +671,11 @@ async function submitApproval(event) {
   }
 }
 
+/** @returns {import("./types").GrantSpec} */
 function selectedGrant() {
   const protocol = $("grant-protocol").value;
+  if (protocol !== "http" && protocol !== "tcp" && protocol !== "udp") throw Error("Invalid protocol.");
+  /** @type {import("./types").Scope} */
   const scope = protocol === "http"
     ? { protocol, hostname: $("grant-host").value.trim().toLowerCase() }
     : {
@@ -635,7 +688,7 @@ function selectedGrant() {
   const lifetime = Number($("grant-expiry").value);
   return {
     scope,
-    consent: $("grant-consent").value,
+    consent: $("grant-consent").value === "automatic" ? "automatic" : "confirm",
     privateNetwork: $("grant-private").checked,
     persistent: $("grant-persistent").checked,
     maxLifetimeSeconds: Number($("grant-route-lifetime").value),
@@ -648,12 +701,12 @@ function refreshGrantForm() {
   $("grant-host-field").hidden = !http;
   $("grant-host").required = http;
   $("grant-ports-field").hidden = http;
-  for (const id of ["grant-port-first", "grant-port-last"]) {
+  for (const id of /** @type {const} */ (["grant-port-first", "grant-port-last"])) {
     $(id).required = !http;
   }
   const device = loadedEnrollments.find((item) => item.id === $("grant-device").value);
   const grant = selectedGrant();
-  const scope = http
+  const scope = grant.scope.protocol === "http"
     ? (grant.scope.hostname || "[exact hostname]")
     : `${grant.scope.ports.first}–${grant.scope.ports.last}`;
   const protocol = http ? "HTTP" : grant.scope.protocol.toUpperCase();
@@ -677,6 +730,7 @@ function refreshGrantForm() {
     : `Choose an active device. ${terms.join(" · ")}.`;
   $("grant-submit").disabled = !device;
 }
+/** @param {Event} event */
 async function submitGrant(event) {
   event.preventDefault();
   const form = $("grant-form");
@@ -720,7 +774,7 @@ async function submitGrant(event) {
     note(`Grant created for ${enrollment.label}.`);
     await load();
   } catch (e) {
-    note(e.message || "Grant creation failed.", true);
+    note(failureMessage(e) || "Grant creation failed.", true);
   } finally {
     refreshGrantForm();
   }
@@ -731,6 +785,7 @@ async function loadOverview() {
   activity.replaceChildren();
   $("persistent-count").textContent = "—";
   $("serving-count").textContent = "—";
+  /** @type {{reservations: {protocol:string, hostname:string|null, port:number|null, persistent:boolean, state:string, serving:boolean}[], events: {event:string, action?:string, at:number}[], truncated:boolean}} */
   const data = await req("/owner/overview");
   $("serving-count").textContent = String(data.reservations.filter((item) => item.serving === true).length) + (data.truncated ? "+" : "");
   const count = data.reservations.filter((item) => item.persistent).length;
@@ -774,7 +829,9 @@ async function load() {
   try {
     await loadOverview();
     const items = [];
-    let next = null, suggestions;
+    let next = null;
+    /** @type {import("./types").Suggestions | undefined} */
+    let suggestions;
     do {
       const page = await req(
         "/owner/enrollments?limit=100" +
@@ -784,8 +841,8 @@ async function load() {
       items.push(...page.items);
       next = page.nextPageToken;
     } while (next);
-    $("pending-count").textContent = items.filter((x) => x.status === "pending").length;
-    $("active-count").textContent = items.filter((x) => x.status === "active").length;
+    $("pending-count").textContent = String(items.filter((x) => x.status === "pending").length);
+    $("active-count").textContent = String(items.filter((x) => x.status === "active").length);
     host.replaceChildren();
     if (!items.length) {
       loadedEnrollments = [];
@@ -861,7 +918,7 @@ async function load() {
     refreshGrantForm();
     await loadSelectedGrantList();
   } catch (e) {
-    host.replaceChildren(text("div", "empty", e.message));
+    host.replaceChildren(text("div", "empty", failureMessage(e)));
   }
 }
 $("sign-in-button").addEventListener("click", signIn);

@@ -1,8 +1,22 @@
+/** @param {string} value */
+function hexBytes(value) {
+  if (!/^(?:[0-9a-f]{2})+$/.test(value)) throw Error("Invalid hexadecimal value.");
+  const result = new Uint8Array(value.length / 2);
+  for (let i = 0; i < result.length; i++) {
+    result[i] = Number.parseInt(value.slice(i * 2, i * 2 + 2), 16);
+  }
+  return result;
+}
+
+/**
+ * @param {import('./types').Enrollment} e
+ */
 export async function digest(e) {
+  if (!/^[0-9a-f]{64}$/.test(e.devicePublicKey)) throw Error("Invalid device public key.");
   const te = new TextEncoder(),
     fields = [
-      Uint8Array.from(e.id.slice(4).match(/../g), (x) => parseInt(x, 16)),
-      Uint8Array.from(e.devicePublicKey.match(/../g), (x) => parseInt(x, 16)),
+      idBytes(e.id, "enr_"),
+      hexBytes(e.devicePublicKey),
       te.encode(e.label),
       te.encode(e.verificationPhrase),
     ],
@@ -39,12 +53,21 @@ export async function digest(e) {
   return [...hash].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
+/** @param {string} value */
 const bytes = (value) => new TextEncoder().encode(value);
+/**
+ * @param {Uint8Array[]} out
+ * @param {Uint8Array} value
+ */
 function pushBytes(out, value) {
   const size = new Uint8Array(2);
   new DataView(size.buffer).setUint16(0, value.length);
   out.push(size, value);
 }
+/**
+ * @param {number} value
+ * @param {4 | 8} size
+ */
 function integer(value, size) {
   const bytes = new Uint8Array(size);
   const view = new DataView(bytes.buffer);
@@ -52,6 +75,10 @@ function integer(value, size) {
   else view.setBigUint64(0, BigInt(value));
   return bytes;
 }
+/**
+ * @param {string} kind
+ * @param {Uint8Array} canonical
+ */
 async function objectDigest(kind, canonical) {
   const tag = bytes("bunny-hole/owner-object/v1"), label = bytes(kind);
   const prefix = new Uint8Array(4 + tag.length + 4 + label.length + 8);
@@ -73,15 +100,19 @@ async function objectDigest(kind, canonical) {
   return [...hash].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
+/**
+ * @param {string} value
+ * @param {string} prefix
+ */
 function idBytes(value, prefix) {
   if (!new RegExp(`^${prefix}[0-9a-f]{32}$`).test(value)) {
     throw Error("Invalid grant identifier.");
   }
-  return Uint8Array.from(
-    value.slice(prefix.length).match(/../g),
-    (x) => Number.parseInt(x, 16),
-  );
+  return hexBytes(value.slice(prefix.length));
 }
+/**
+ * @param {import('./types').GrantSpec} grant
+ */
 function grantFields(grant) {
   const scope = grant.scope;
   const fields = [bytes(scope.protocol)];
@@ -106,7 +137,12 @@ function grantFields(grant) {
   fields.push(integer(grant.expiresAt, 8));
   return fields;
 }
+/**
+ * @param {string} kind
+ * @param {Uint8Array[]} fields
+ */
 async function digestFields(kind, fields) {
+  /** @type {Uint8Array[]} */
   const parts = [];
   for (const field of fields) pushBytes(parts, field);
   const length = parts.reduce((sum, part) => sum + part.length, 0);
@@ -120,6 +156,10 @@ async function digestFields(kind, fields) {
 }
 
 // Matches GrantSpec::creation_digest and ObjectDigest::of in src/policy/mod.rs.
+/**
+ * @param {string} enrollmentId
+ * @param {import('./types').GrantSpec} grant
+ */
 export async function grantCreationDigest(enrollmentId, grant) {
   return await digestFields("grant-create", [
     idBytes(enrollmentId, "enr_"),
@@ -128,20 +168,25 @@ export async function grantCreationDigest(enrollmentId, grant) {
 }
 
 // Each digest contributes exactly 32 raw bytes in the approved order.
+/**
+ * @param {import('./types').Enrollment} enrollment
+ * @param {import('./types').GrantSpec[]} grants
+ */
 export async function enrollmentApprovalDigest(enrollment, grants) {
   const enrollmentHash = await digest(enrollment);
   if (!grants.length) return enrollmentHash;
   const grantHashes = await Promise.all(grants.map((grant) =>
     grantCreationDigest(enrollment.id, grant)
   ));
-  const canonical = Uint8Array.from(
-    [enrollmentHash, ...grantHashes].join("").match(/../g),
-    (hex) => Number.parseInt(hex, 16),
-  );
+  const canonical = hexBytes([enrollmentHash, ...grantHashes].join(""));
   return await objectDigest("enrollment-grants", canonical);
 }
 
 // Matches the stored grant_digest used to authorize revoke-grant commands.
+/**
+ * @param {string} enrollmentId
+ * @param {import('./types').Grant} grant
+ */
 export async function grantDigest(enrollmentId, grant) {
   return await digestFields("grant", [
     idBytes(grant.id, "grt_"),
@@ -150,6 +195,9 @@ export async function grantDigest(enrollmentId, grant) {
   ]);
 }
 
+/**
+ * @param {string} ip
+ */
 function addressBytes(ip) {
   if (!ip.includes(":")) {
     const octets = ip.split(".");
@@ -173,7 +221,11 @@ function addressBytes(ip) {
   );
 }
 
+/**
+ * @param {import('./types').Route} r
+ */
 export async function routeDigest(r) {
+  /** @param {number} n */
   const port = (n) => {
     if (!Number.isInteger(n) || n < 1 || n > 65535) throw Error("Invalid route port.");
     return Uint8Array.of(n >> 8, n & 255);
@@ -190,7 +242,8 @@ export async function routeDigest(r) {
     )
   ) throw Error("Invalid route terms.");
   const tls = d.scheme === "https";
-  if (tls && (!/^[a-f0-9]{64}$/.test(d.trustRootSha256) || !d.serverName)) {
+  const { trustRootSha256 = "", serverName = "" } = d;
+  if (tls && (!/^[a-f0-9]{64}$/.test(trustRootSha256) || !serverName)) {
     throw Error("Invalid TLS destination.");
   }
   const fields = [
@@ -202,15 +255,16 @@ export async function routeDigest(r) {
     bytes(d.scheme),
     addressBytes(d.address),
     port(d.port),
-    bytes(tls ? d.serverName : ""),
+    bytes(tls ? serverName : ""),
     tls
-      ? Uint8Array.from(d.trustRootSha256.match(/../g), (v) => parseInt(v, 16))
+      ? hexBytes(trustRootSha256)
       : new Uint8Array(),
     Uint8Array.of(Number(r.privateNetwork), Number(r.persistent)),
     integer(r.lifetimeSeconds, 8),
     integer(r.expiresAt, 8),
     integer(r.policyRevision, 8),
   ];
+  /** @type {Uint8Array[]} */
   const parts = [];
   for (const field of fields) pushBytes(parts, field);
   return await objectDigest(

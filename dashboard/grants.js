@@ -1,5 +1,10 @@
 import { digest, enrollmentApprovalDigest, grantCreationDigest, grantDigest, routeDigest } from "./digest.js";
 
+/**
+ * @param {import('./types').Enrollment} enrollment
+ * @param {import('./types').GrantSpec} grant
+ * @param {import('./types').OwnerActions} actions
+ */
 export async function createGrant(
   enrollment,
   grant,
@@ -10,6 +15,7 @@ export async function createGrant(
   }
   const subject = await grantCreationDigest(enrollment.id, grant);
   const action = "grant.change";
+  /** @type {import('./types').CommandChallenge} */
   const challenge = await request("/owner/commands/challenges", {
     method: "POST",
     body: JSON.stringify({
@@ -54,6 +60,11 @@ export async function createGrant(
   );
 }
 
+/**
+ * @param {import('./types').Enrollment} enrollment
+ * @param {import('./types').Grant} grant
+ * @param {import('./types').OwnerActions} actions
+ */
 export async function revokeGrant(
   enrollment,
   grant,
@@ -80,6 +91,12 @@ export async function revokeGrant(
   );
 }
 
+/**
+ * @param {import('./types').Enrollment} enrollment
+ * @param {import('./types').Route} route
+ * @param {"confirm" | "deny"} choice
+ * @param {import('./types').OwnerActions} actions
+ */
 export async function decideRoute(
   enrollment,
   route,
@@ -104,6 +121,11 @@ export async function decideRoute(
   );
 }
 
+/**
+ * @param {import('./types').Enrollment} enrollment
+ * @param {import('./types').GrantSpec[]} initialGrants
+ * @param {import('./types').OwnerActions & { signal?: AbortSignal, beforeSubmit?: () => void }} actions
+ */
 export async function approveEnrollment(
   enrollment,
   initialGrants,
@@ -124,6 +146,10 @@ export async function approveEnrollment(
   );
 }
 
+/**
+ * @param {import('./types').Enrollment} enrollment
+ * @param {import('./types').OwnerActions} actions
+ */
 export async function revokeEnrollment(enrollment, { request, getAssertion }) {
   return await signedDecision(
     enrollment,
@@ -135,6 +161,15 @@ export async function revokeEnrollment(enrollment, { request, getAssertion }) {
   );
 }
 
+/**
+ * @param {import('./types').Enrollment} enrollment
+ * @param {string} action
+ * @param {string} subject
+ * @param {string} path
+ * @param {import('./types').RequestFn} request
+ * @param {import('./types').OwnerActions["getAssertion"]} getAssertion
+ * @param {{ signal?: AbortSignal, beforeSubmit?: () => void, fields?: { initialGrants?: import('./types').GrantSpec[] } }} [options]
+ */
 async function signedDecision(
   enrollment,
   action,
@@ -145,6 +180,7 @@ async function signedDecision(
   { signal, beforeSubmit, fields = {} } = {},
 ) {
   signal?.throwIfAborted();
+  /** @type {import('./types').CommandChallenge} */
   const challenge = await request("/owner/commands/challenges", {
     method: "POST",
     signal,
@@ -182,6 +218,10 @@ async function signedDecision(
   });
 }
 
+/**
+ * @param {import('./types').RequestFn} request
+ * @param {(state: import('./types').GrantListState) => void} publish
+ */
 export function createGrantListLoader(request, publish) {
   let generation = 0;
   const empty = (enrollmentId = "") => ({
@@ -195,6 +235,7 @@ export function createGrantListLoader(request, publish) {
       generation++;
       publish(empty());
     },
+    /** @param {string} enrollmentId */
     async load(enrollmentId) {
       const current = ++generation;
       if (!enrollmentId) {
@@ -220,7 +261,7 @@ export function createGrantListLoader(request, publish) {
         if (current !== generation) return;
         publish({
           ...empty(enrollmentId),
-          error: error.message || "Could not load active grants.",
+          error: (error instanceof Error && error.message) || "Could not load active grants.",
         });
       }
     },

@@ -1,1 +1,8 @@
-{"private":true,"type":"module","devDependencies":{"yaml":"2.9.0"}}
+{
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "yaml": "2.9.0"
+  }
+}

@@ -31,7 +31,7 @@ Treat open RFC questions as unverified. Link behavior evidence when completing w
 - src/ holds the library, host and CLI. dashboard/ is embedded in the host.
 - Read docs/architecture.md, docs/protocol.md and docs/threat-model.md for trust boundaries.
 - See docs/development.md for the pinned toolchain and checks. Run focused cargo test
-  --locked tests, then sh scripts/check-rust.sh, sh scripts/check-dashboard.sh,
+  --locked tests, then sh scripts/check-rust.sh, sh scripts/check-javascript.sh,
   sh scripts/check-product.sh and sh scripts/check-image.sh.
   Run sh scripts/check-supply-chain.sh for dependency changes.
 - Keep per-worktree Compose resources isolated and use random loopback ports for tests.

@@ -28,3 +28,12 @@ test('reservation copy reflects connected route state without claiming dispatch 
   assert.match(html, /Saved bindings and their status do not confirm a live tunnel/);
   assert.match(app, /item\.state/);
 });
+
+test('typed dashboard controls match the actual HTML elements', async () => {
+  const declarations = await readFile(new URL('../../dashboard/types.d.ts', import.meta.url), 'utf8');
+  const controls = [...declarations.matchAll(/"([^"]+)": HTMLElementTagNameMap\["(\w+)"\]/g)];
+  assert.ok(controls.length > 0);
+  for (const [, id, tag] of controls) {
+    assert.match(html, new RegExp('<' + tag + '\\b[^>]*\\bid="' + id + '"'), id);
+  }
+});
