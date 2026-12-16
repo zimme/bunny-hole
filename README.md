@@ -47,7 +47,7 @@ See the [local test guide](docs/development.md#local-http-check) for current lim
 ## Node.js
 
 The [optional npm client](npm/README.md) includes a CLI and a `tunnel(port, { name })`
-helper. The evaluation package pins the Linux x64 RC 11 binary. It requires a paired
+helper. The evaluation package pins the Linux x64 RC 13 binary. It requires a paired
 connector and explicit RC opt-in. It has not been published to a registry.
 
 ## Further reading

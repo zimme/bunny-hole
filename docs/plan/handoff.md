@@ -1,6 +1,6 @@
 # Coordinator handoff
 
-Updated 2026-12-15. Read this with the
+Updated 2026-12-16. Read this with the
 [queue](README.md). The queue rows carry the evidence links; this page carries what the
 rows do not: decisions, open risks, human steps and working practice.
 
@@ -285,4 +285,17 @@ The [dashboard tests](../../tests/dashboard/app.test.js) exercise the approval
 review and cancellation. The [CLI](../../src/bin/bunny-hole.rs) embeds an offline
 instructions command. The new [release procedure](../versioning.md) retrieves
 the tested main artifact before approval and rechecks it before publication.
-The first hosted run of that procedure and a live owner approval remain to verify.
+## RC 13 hosted result on 2026-12-16
+
+The [protected release](https://github.com/zimme/bunny-hole/actions/runs/49729719295)
+published the [tested main build](https://github.com/zimme/bunny-hole/actions/runs/49727072925).
+Binary, bundle and image attestations verified. The Linux x64 npm tarball
+installed offline with the verified CLI and reported 1.0.0-rc.13.
+
+The existing host upgraded in place with all three Anycast mappings intact.
+Readiness returned 200. The served dashboard scripts and stylesheet matched
+the checkout. The RC 13 connector authenticated over QUIC with the existing
+device. HTTP for `lol.test.fridlund.dev`, TCP 31001 and UDP 31002 were refused
+without request IDs. The hostname returned 404 and neither port echoed data.
+The refusal does not establish why. Have the owner check current grants before
+retesting. Live combined approval of a pending device also remains unverified.
