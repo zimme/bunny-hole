@@ -315,5 +315,17 @@ the displayed names and ports, including manually added exact HTTP names.
 A later configuration change cannot increase access. The suggestion source
 covers WebSocket names and explicitly public TCP/UDP ports. DNS configuration
 and actual availability remain separate. Existing grants are skipped and
-keep their original terms. A live upgrade and owner confirmation are required
-before retrying hosted tests on the existing device.
+keep their original terms. The existing device needs owner confirmation to expand access.
+
+## RC 14 hosted evaluation
+
+The [protected release](https://github.com/zimme/bunny-hole/actions/runs/49735841495)
+published the [tested commit](https://github.com/zimme/bunny-hole/actions/runs/49732717291).
+All 186 mutation witnesses passed in CI. The release files, image attestations
+and SBOMs verified. The Linux x64 npm tarball installed offline and reported
+1.0.0-rc.14. The existing DE host upgraded in place with the original endpoints
+and volume. Readiness returned 200 and the live dashboard HTML, scripts and
+stylesheet matched the release. The paired connector authenticated over QUIC.
+All three disposable loopback origins responded locally. Before the owner
+access review, all three routes were refused without request IDs and the
+public HTTP hostname returned 404. This does not identify the refusal cause.

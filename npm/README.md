@@ -1,9 +1,9 @@
 # Bunny Hole for Node.js
 
 This evaluation package targets Node 22 or later on Linux x64. It wraps the
-[RC 13 executable](https://github.com/zimme/bunny-hole/releases/tag/1.0.0-rc.13).
+[RC 14 executable](https://github.com/zimme/bunny-hole/releases/tag/1.0.0-rc.14).
 Its SHA-256 was checked against the GitHub release attestation from commit
-`f022579955cb9e66f41338b303fd95cb487d3da0`. It is not published to npm.
+`0c714ce2d37ef56503c7c827ab5eb0461b7e7272`. It is not published to npm.
 
 To install from a checkout, run `npm pack` here, then install the tarball in the
 consumer project with `BUNNY_HOLE_ALLOW_RC=1 npm install /path/to/package.tgz`.
