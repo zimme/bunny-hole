@@ -860,7 +860,7 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
                             store
                                 .dashboard_enrollments(&checked.session, now, ITEMS + 1)
                                 .ok()
-                                .map(|items| items.iter().map(render).collect())
+                                .and_then(|items| device_summaries(store, &items, now))
                         })
                     }
                     Err(_) => internal(),
@@ -981,6 +981,48 @@ impl Activity {
 }
 
 /// Reservations are durable state. A ready row alone never proves live dispatch.
+// Count only live permissions and actionable requests in the authenticated
+// enrollment snapshot. Never include a destination or grant terms in this list.
+fn device_summaries(
+    store: &Store,
+    items: &[crate::store::EnrollmentView],
+    now: u64,
+) -> Option<Vec<Value>> {
+    let now = i64::try_from(now).ok()?;
+    let mut statement = store
+        .reader()
+        .prepare(
+            "SELECT g.enrollment, COUNT(DISTINCT g.id), COUNT(r.id)
+         FROM grants g LEFT JOIN route_requests r
+           ON r.grant_id = g.id AND r.enrollment = g.enrollment
+           AND r.status = 'awaiting' AND r.confirm_by > ?1 AND r.expires_at > ?1
+         WHERE g.status = 'active' AND g.expires_at > ?1
+         GROUP BY g.enrollment",
+        )
+        .ok()?;
+    let mut counts = std::collections::HashMap::new();
+    let mut rows = statement.query([now]).ok()?;
+    while let Some(row) = rows.next().ok()? {
+        let id = row.get::<_, [u8; 16]>(0).ok()?;
+        counts.insert(id, (row.get::<_, u32>(1).ok()?, row.get::<_, u32>(2).ok()?));
+    }
+    Some(
+        items
+            .iter()
+            .map(|item| {
+                let mut view = render(item);
+                if item.status == crate::store::EnrollmentStatus::Active {
+                    let (grants, pending) =
+                        counts.get(item.id.as_bytes()).copied().unwrap_or_default();
+                    view["activeGrants"] = json!(grants);
+                    view["pendingRequests"] = json!(pending);
+                }
+                view
+            })
+            .collect(),
+    )
+}
+
 fn overview(
     store: &Store,
     authority: &OwnerAuthority,

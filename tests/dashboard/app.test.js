@@ -27,6 +27,9 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
       value: '', disabled: false, textContent: '', hidden: false, checked: false,
       tagName, dataset: {}, get children() { return this.childNodes; },
       open: false, childNodes: [], onsubmit: async () => {},
+      get lastElementChild() { return this.childNodes.at(-1); },
+      insertBefore(node, anchor) { this.childNodes.splice(this.childNodes.indexOf(anchor), 0, node); },
+      async toggle(open) { this.open = open; await listeners.get('toggle')?.(); },
       append(...nodes) { this.childNodes.push(...nodes); },
       replaceChildren(...nodes) { this.childNodes = nodes; },
       addEventListener(name, callback) { listeners.set(name, callback); },
@@ -85,7 +88,7 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
       if (path.endsWith('/sign-in/challenges')) return Response.json(authOptions);
       if (path.endsWith('/sign-in/finish')) return new Response(null, { status: 204, headers: { 'X-Bunny-Hole-CSRF': 'test-csrf' } });
       if (path.endsWith('/overview')) return Response.json({ reservations: [{ hostname: 'app.example.com', persistent: true, state: 'offline', serving: false }, {hostname: 'api.example.com', persistent: false, state: 'ready', serving: true}, {hostname: 'stale.example.com', persistent: false, state: 'ready', serving: false }], events: [{ event: 'approved', at: 100 }] });
-      if (path.includes('/enrollments?')) return Response.json({ items: [{ id: 'enr_00112233445566778899aabbccddeeff', status: 'active', devicePublicKey: pending.devicePublicKey, label: 'Laptop', revision: 1, createdAt: 100, verificationPhrase: 'code' }, pending], suggestions: { http: ['app.example.com', '*.example.com', 'app.example.com'], tcp: [2222, 0, '2223'], udp: [5353, 65536] } });
+      if (path.includes('/enrollments?')) return Response.json({ items: [{ id: 'enr_00112233445566778899aabbccddeeff', status: 'active', activeGrants: 1, pendingRequests: 2, devicePublicKey: pending.devicePublicKey, label: 'Laptop', revision: 1, createdAt: 100, verificationPhrase: 'code' }, pending], suggestions: { http: ['app.example.com', '*.example.com', 'app.example.com'], tcp: [2222, 0, '2223'], udp: [5353, 65536] } });
       if (path.endsWith('/commands/challenges')) return Response.json({ options: authOptions, scope: { purpose: 'command', ...JSON.parse(String(options.body)) } });
       if (path.includes('/route-requests?')) return Response.json({ snapshot: 'page', items: [sampleRoute], nextPageToken: null });
       if (path.endsWith('/grants')) return Response.json(options.method === 'POST' ? { id: 'synthetic' } : []);
@@ -121,12 +124,18 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     assert.equal(field('persistent-count').textContent, '1');
     assert.equal(field('serving-count').textContent, '1');
     assert.equal(field('activity').childNodes.length, 1);
-    const [laptop, waiting] = field('devices').childNodes;
+    const [waiting, laptop] = field('devices').childNodes;
     assert.equal(laptop.tagName, 'details');
     assert.equal(laptop.childNodes[0].tagName, 'summary');
-    assert.equal(waiting.name, laptop.name);
+    assert.equal(waiting.childNodes[1].textContent, 'Review');
+    assert.equal(waiting.childNodes[2].textContent, 'Deny');
+    assert.equal(field('device-access').hidden, true);
+    assert.ok(!calls.some(path => path.endsWith('/grants')));
     await field('filter-pending').click();
-    assert.equal(laptop.hidden, true);
+    assert.equal(field('pending-count').textContent, '2');
+    assert.equal(laptop.childNodes[0].childNodes[1].textContent, '2 to review');
+    assert.equal(laptop.childNodes[0].childNodes[0].childNodes[1].textContent, '1 active grant');
+    assert.equal(laptop.hidden, false);
     assert.equal(waiting.hidden, false);
     await field('filter-active').click();
     assert.equal(laptop.hidden, false);
@@ -139,9 +148,18 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     assert.deepEqual(field('reservations').childNodes.map(row => row.hidden), [false, true, true]);
     await field('filter-persistent').click();
     assert.ok(field('reservations').childNodes.every(row => !row.hidden));
-    await laptop.childNodes.at(-1).childNodes.find(button => button.textContent === 'Manage access').click();
-    assert.equal(field('grant-device').value, 'enr_00112233445566778899aabbccddeeff');
+    await laptop.toggle(true);
+    assert.equal(laptop.childNodes[1], field('device-access'));
+    assert.equal(field('device-access').hidden, false);
+    assert.equal(field('device-requests').hidden, false);
     assert.equal(field('request-list').childNodes.length, 1);
+    field('advanced-grant').open = true;
+    await laptop.toggle(false);
+    assert.equal(field('device-access').hidden, true);
+    assert.equal(field('request-list').childNodes.length, 0);
+    assert.equal(field('advanced-grant').open, false);
+    await laptop.toggle(true);
+    field('grant-host').value = 'app.example.com';
     await field('grant-form').submit();
     assert.match(field('notice').textContent, /Grant created/);
     assert.ok(calls.includes('/api/v1/owner/enrollments/enr_00112233445566778899aabbccddeeff/grants'));
@@ -149,7 +167,7 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     const grantIndex = calls.findIndex((path) => path.endsWith('/grants'));
     const requestIndex = calls.findIndex((path) => path.includes('/route-requests?'));
     assert.ok(grantIndex >= 0 && requestIndex > grantIndex);
-    const openApproval = () => field('devices').childNodes[1].childNodes.at(-1).childNodes[0].click();
+    const openApproval = () => field('devices').childNodes[0].childNodes[1].click();
     const dialog = field('approval-dialog');
     const form = field('approval-form');
     for (const [name, value, label] of [['expiry', '86400', '1 day'], ['lifetime', '3600', '1 hour']]) {

@@ -3687,6 +3687,15 @@ mod dashboard {
         browser.cookie = header("set-cookie: ").split(';').next().unwrap().to_owned();
         browser.csrf = header("x-bunny-hole-csrf: ");
 
+        let (status, _, page) = browser.send("GET", "enrollments?limit=100", None).await;
+        assert_eq!(status, 200);
+        let devices = page["items"].as_array().unwrap();
+        let device = devices.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(device["activeGrants"], 1);
+        assert_eq!(device["pendingRequests"], 2);
+        let other = devices.iter().find(|row| row["id"] == other_id).unwrap();
+        assert!(other.get("pendingRequests").is_none());
+        assert!(!page.to_string().contains("127.0.0.1"));
         let first_path = format!("enrollments/{id}/route-requests?limit=1");
         let (status, _, first_page) = browser.send("GET", &first_path, None).await;
         assert_eq!(status, 200);
@@ -3764,6 +3773,14 @@ mod dashboard {
             .await;
         assert_eq!(status, 200);
         assert_eq!(denied["status"], "denied");
+        let (_, _, page) = browser.send("GET", "enrollments?limit=100", None).await;
+        let device = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        assert_eq!(device["pendingRequests"], 1);
         assert_eq!(
             browser
                 .send(

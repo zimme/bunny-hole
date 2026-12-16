@@ -16,6 +16,8 @@ const API = "/api/v1";
 let csrf = null;
 /** @type {import("./types").Enrollment[]} */
 let loadedEnrollments = [];
+let selectedDevice = "";
+let overviewGeneration = 0;
 /** @type {import("./types").Suggestions | undefined} */
 let endpoints;
 /** @type {import("./types").Approval | null} */
@@ -81,10 +83,8 @@ function showLogin() {
   $("sign-out").hidden = true;
   csrf = null;
   loadedEnrollments = [];
-  $("grant-device").value = "";
-  grantListLoader.clear();
-  void loadRoutes("");
-  refreshGrantForm();
+  overviewGeneration++;
+  detachAccess();
   for (const id of ["devices", "activity", "reservations", "notice"]) {
     $(id).replaceChildren();
   }
@@ -300,27 +300,16 @@ function renderGrantList(state) {
   extend.hidden = false;
   extend.onclick = () => openApproval(enrollment, endpoints, state.grants);
   if (!state.grants.length) {
-    message.textContent = `No active grants for ${enrollment.label}.`;
+    message.textContent = "No access yet. Add a hostname or port to let this device open tunnels.";
     return;
   }
-  message.textContent = `Active grants for ${enrollment.label}.`;
+  message.textContent = "";
   for (const grant of state.grants) {
     const row = text("article", "grant-item", "");
-    const details = text("div", "grant-item-details", "");
+    const details = text("details", "grant-item-details", "");
     details.append(
-      text("strong", "", grantScopeLabel(grant)),
-      text(
-        "span",
-        "meta",
-        grant.consent === "confirm"
-          ? "Owner confirmation required for each route"
-          : "Matching route requests are automatically allowed",
-      ),
-      text(
-        "span",
-        "meta",
-        `Grant expires ${new Date(grant.expiresAt * 1000).toLocaleString()}`,
-      ),
+      text("summary", "", grantScopeLabel(grant) + (grant.consent === "confirm" ? " · Ask first" : " · Automatic")),
+      text("span", "meta", `Expires ${new Date(grant.expiresAt * 1000).toLocaleString()}`),
       text(
         "span",
         "meta",
@@ -365,7 +354,8 @@ function renderGrantList(state) {
         revoke.disabled = false;
       }
     });
-    row.append(details, revoke);
+    details.append(revoke);
+    row.append(details);
     host.append(row);
   }
 }
@@ -376,6 +366,7 @@ async function loadRoutes(id) {
     host = $("request-list"),
     message = $("request-message");
   host.replaceChildren();
+  $("device-requests").hidden = !id;
   message.textContent = id
     ? "Loading requests…"
     : "Choose an active device to review requests.";
@@ -401,6 +392,7 @@ async function loadRoutes(id) {
       if (!token) break;
     }
     if (token) throw Error("Request history is too large to review.");
+    $("device-requests").hidden = pending.length === 0;
     message.textContent = pending.length
       ? "Check the destination and terms before approving."
       : "No requests awaiting approval.";
@@ -453,7 +445,7 @@ async function loadRoutes(id) {
         buttons.push(button);
         button.type = "button";
         button.addEventListener("click", async () => {
-          if (generation !== routeGeneration || $("grant-device").value !== id) return;
+          if (generation !== routeGeneration || selectedDevice !== id) return;
           const enrollment = loadedEnrollments.find((e) => e.id === id);
           if (!enrollment) return;
           for (const b of buttons) b.disabled = true;
@@ -479,12 +471,36 @@ async function loadRoutes(id) {
   } catch (error) {
     if (generation !== routeGeneration) return;
     host.replaceChildren();
+    $("device-requests").hidden = false;
     message.textContent = failureMessage(error) || "Unable to load route requests.";
   }
 }
 const grantListLoader = createGrantListLoader(req, renderGrantList);
-async function loadSelectedGrantList() {
-  const id = $("grant-device").value;
+// Only one device owns the panel. Park it outside the list before replacing rows.
+function detachAccess() {
+  selectedDevice = "";
+  const panel = $("device-access");
+  panel.hidden = true;
+  $("workspace").append(panel);
+  $("advanced-grant").open = false;
+  $("grant-form").reset();
+  grantListLoader.clear();
+  void loadRoutes("");
+  refreshGrantForm();
+}
+
+/** @param {HTMLDetailsElement} row @param {string} id */
+async function showAccess(row, id) {
+  if (!row.open) {
+    if (selectedDevice === id) detachAccess();
+    return;
+  }
+  if (selectedDevice === id || !loadedEnrollments.some(item => item.id === id)) return;
+  detachAccess();
+  selectedDevice = id;
+  row.insertBefore($("device-access"), row.lastElementChild);
+  $("device-access").hidden = false;
+  refreshGrantForm();
   // The host accepts one management database job at a time. Invalidate the
   // old selection before waiting so a late reply cannot restore its buttons.
   void loadRoutes("");
@@ -494,10 +510,11 @@ async function loadSelectedGrantList() {
 }
 /** @param {import("./types").Enrollment} enrollment */
 async function revokeDevice(enrollment) {
-  if (!confirm(`Permanently revoke “${enrollment.label}”? This cannot be undone.`)) return;
+  const verb = enrollment.status === "pending" ? "Deny enrollment for" : "Permanently revoke";
+  if (!confirm(`${verb} “${enrollment.label}”? This cannot be undone.`)) return;
   try {
     await revokeEnrollment(enrollment, { request: req, getAssertion });
-    note("Device revoked.");
+    note(enrollment.status === "pending" ? "Enrollment denied." : "Device revoked.");
     await load();
   } catch (error) {
     note(failureMessage(error), true);
@@ -702,7 +719,7 @@ async function submitApproval(event) {
     closeApproval();
     note(review.enrollment.status === "active" ? "Device access updated." : grants.length ? "Device approved with the selected permissions." : "Device approved without route access.");
     await load();
-    $("refresh").focus();
+    $("refresh").focus({preventScroll: true});
   } catch (error) {
     if (approval !== review) return;
     $("approval-message").textContent = error instanceof Error && error.name === "NotAllowedError"
@@ -752,7 +769,7 @@ function refreshGrantForm() {
   for (const id of /** @type {const} */ (["grant-port-first", "grant-port-last"])) {
     $(id).required = !http;
   }
-  const device = loadedEnrollments.find((item) => item.id === $("grant-device").value);
+  const device = loadedEnrollments.find((item) => item.id === selectedDevice);
   const grant = selectedGrant();
   const scope = grant.scope.protocol === "http"
     ? (grant.scope.hostname || "[exact hostname]")
@@ -784,7 +801,7 @@ async function submitGrant(event) {
   const form = $("grant-form");
   if (!form.reportValidity()) return;
   const enrollment = loadedEnrollments.find((item) =>
-    item.id === $("grant-device").value
+    item.id === selectedDevice
   );
   if (!enrollment || enrollment.status !== "active") {
     note("Choose an active device before creating a grant.", true);
@@ -860,10 +877,11 @@ function overviewFilter(group, labels) {
   });
   return () => apply("");
 }
-const resetDevices = overviewFilter("devices", { pending: "Pending approval", active: "Approved devices" });
+const resetDevices = overviewFilter("devices", { pending: "Devices needing review", active: "Approved devices" });
 const resetRoutes = overviewFilter("reservations", { serving: "Serving tunnels", persistent: "Persistent routes" });
 
-async function loadOverview() {
+/** @param {number} generation */
+async function loadOverview(generation) {
   const routes = $("reservations"), activity = $("activity");
   routes.replaceChildren();
   activity.replaceChildren();
@@ -871,12 +889,13 @@ async function loadOverview() {
   $("serving-count").textContent = "—";
   /** @type {{reservations: {protocol:string, hostname:string|null, port:number|null, persistent:boolean, state:string, serving:boolean}[], events: {event:string, action?:string, at:number}[], truncated:boolean}} */
   const data = await req("/owner/overview");
+  if (generation !== overviewGeneration) return;
   $("serving-count").textContent = String(data.reservations.filter((item) => item.serving === true).length) + (data.truncated ? "+" : "");
   const count = data.reservations.filter((item) => item.persistent).length;
   $("persistent-count").textContent = String(count) +
     (data.truncated && count === 100 ? "+" : "");
   for (const item of data.reservations) {
-    const row = text("article", "device", "");
+    const row = text("article", "device tunnel", "");
     row.append(
       text(
         "strong",
@@ -884,7 +903,7 @@ async function loadOverview() {
         item.hostname || item.protocol.toUpperCase() + " · " + item.port,
       ),
       text("span", "meta", item.persistent ? "Persistent" : "Temporary"),
-      text("span", "tag", item.serving === true ? "Serving" : item.state === "ready" ? "Offline" : item.state),
+      text("span", item.serving ? "tag active" : "tag", item.serving === true ? "Serving" : item.state === "ready" ? "Offline" : item.state),
     );
     row.dataset.filters = [item.serving === true ? "serving" : "", item.persistent ? "persistent" : ""].join(" ");
     routes.append(row);
@@ -911,11 +930,17 @@ async function loadOverview() {
 }
 async function load() {
   const host = $("devices");
+  const generation = ++overviewGeneration;
+  const previous = selectedDevice;
+  detachAccess();
+  loadedEnrollments = [];
   resetDevices();
   resetRoutes();
   host.replaceChildren(text("div", "empty", "Loading enrollments…"));
   try {
-    await loadOverview();
+    await loadOverview(generation);
+    if (generation !== overviewGeneration) return;
+    /** @type {import("./types").Enrollment[]} */
     const items = [];
     let next = null;
     /** @type {import("./types").Suggestions | undefined} */
@@ -925,106 +950,94 @@ async function load() {
         "/owner/enrollments?limit=100" +
           (next ? "&pageToken=" + encodeURIComponent(next) : ""),
       );
+      if (generation !== overviewGeneration) return;
       if (!next) suggestions = page.suggestions;
       items.push(...page.items);
       next = page.nextPageToken;
     } while (next);
-    $("pending-count").textContent = String(items.filter((x) => x.status === "pending").length);
+    const reviewCount = items.filter(x => x.status === "pending" || (x.pendingRequests ?? 0) > 0).length;
+    $("pending-count").textContent = String(reviewCount);
+    $("filter-pending").dataset.attention = String(reviewCount > 0);
     $("active-count").textContent = String(items.filter((x) => x.status === "active").length);
     host.replaceChildren();
+    endpoints = suggestions;
+    loadedEnrollments = items.filter(item => item.status === "active");
     if (!items.length) {
-      loadedEnrollments = [];
-      const picker = $("grant-device");
-      picker.replaceChildren(new Option("No active devices", ""));
-      picker.disabled = true;
-      refreshGrantForm();
-      await Promise.all([grantListLoader.load(""), loadRoutes("")]);
-      host.append(
-        text(
-          "div",
-          "empty",
-          "No devices yet. Connect a device to start an enrollment.",
-        ),
-      );
+      host.append(text("div", "empty", "No devices yet. Run bunny-hole login to connect one."));
       return;
     }
-    for (const e of items) {
+    let restore;
+    // Keep requests visible above approved devices and retired identities.
+    /** @param {import("./types").Enrollment} item */
+    const rank = item => item.status === "pending" ? 0 : item.pendingRequests ? 1 : item.status === "active" ? 2 : 3;
+    for (const e of items.sort((a, b) => rank(a) - rank(b))) {
+      if (e.status === "pending") {
+        const request = text("article", "device pending-device", "");
+        request.dataset.filters = e.status;
+        const review = text("button", "primary", "Review");
+        review.type = "button";
+        review.addEventListener("click", () => openApproval(e, suggestions));
+        const deny = text("button", "danger", "Deny");
+        deny.type = "button";
+        deny.addEventListener("click", () => revokeDevice(e));
+        const info = text("div", "device-main", "");
+        info.append(text("strong", "", e.label), text("div", "meta", "Pending approval"));
+        request.append(info, review, deny);
+        host.append(request);
+        continue;
+      }
       const row = text("details", "device-info", "");
       row.name = "device-info";
-      row.dataset.filters = e.status;
+      row.dataset.filters = e.pendingRequests ? "active pending" : e.status;
       const summary = text("summary", "device", "");
-      summary.append(
-        text("strong", "device-main", e.label),
-        text("span", `tag ${e.status}`, e.status === "pending"
-          ? "Pending approval"
-          : e.status === "active" ? "Approved" : e.status),
-      );
-      row.append(
-        summary,
+      const title = text("span", "device-main", "");
+      title.append(text("strong", "", e.label));
+      if (e.status === "active" && Number.isInteger(e.activeGrants)) {
+        title.append(text("span", "grant-count", e.activeGrants
+          ? `${e.activeGrants} active grant${e.activeGrants === 1 ? "" : "s"}`
+          : "No tunnel access"));
+      }
+      summary.append(title, e.pendingRequests
+        ? text("span", "tag pending", `${e.pendingRequests} to review`)
+        : text("span", `tag ${e.status}`, e.status === "active" ? "Approved" : e.status));
+
+      row.append(summary);
+      const identity = text("details", "secondary identity", "");
+      identity.append(
+        text("summary", "", "Device details"),
         text("div", "meta", `Added ${new Date(e.createdAt * 1000).toLocaleDateString()} · ${e.id}`),
         text("div", "device-phrase", `Verification phrase: ${e.verificationPhrase}`),
       );
-      const actions = text("div", "actions", "");
       if (e.status === "active") {
-        const manage = text("button", "", "Manage access");
-        manage.type = "button";
-        manage.addEventListener("click", async () => {
-          const picker = $("grant-device");
-          picker.value = e.id;
-          refreshGrantForm();
-          await loadSelectedGrantList();
-          if (picker.value === e.id) picker.focus();
+        const revoke = text("button", "danger", "Revoke device");
+        revoke.type = "button";
+        revoke.addEventListener("click", () => revokeDevice(e));
+        identity.append(revoke);
+        row.addEventListener("toggle", () => {
+          if (generation === overviewGeneration) return showAccess(row, e.id);
         });
-        actions.append(manage);
+        if (e.id === previous) restore = row;
+      } else {
+        identity.open = true;
       }
-      for (
-        const action of (e.status === "pending"
-          ? ["approve", "revoke"]
-          : e.status === "active"
-          ? ["revoke"]
-          : [])
-      ) {
-        const b = text(
-          "button",
-          action === "revoke" ? "danger" : "primary",
-          action === "approve" ? "Approve" : "Revoke",
-        );
-        b.type = "button";
-        b.addEventListener("click", () => action === "approve"
-          ? openApproval(e, suggestions)
-          : revokeDevice(e));
-        actions.append(b);
-      }
-      if (actions.childNodes.length) row.append(actions);
+      row.append(identity);
       host.append(row);
     }
     resetDevices();
-    const active = items.filter((item) => item.status === "active");
-    const picker = $("grant-device"), previous = picker.value;
-    picker.replaceChildren();
-    if (!active.length) {
-      picker.append(new Option("No active devices", ""));
-      picker.disabled = true;
-    } else {
-      picker.append(new Option("Choose a device", ""));
-      for (const item of active) picker.append(new Option(item.label, item.id));
-      picker.disabled = false;
-      if (active.some((item) => item.id === previous)) picker.value = previous;
+    if (restore) {
+      restore.open = true;
+      await showAccess(restore, previous);
     }
-    endpoints = suggestions;
-    loadedEnrollments = active;
-    refreshGrantForm();
-    await loadSelectedGrantList();
   } catch (e) {
+    if (generation !== overviewGeneration) return;
+    detachAccess();
     host.replaceChildren(text("div", "empty", failureMessage(e)));
   }
 }
 $("sign-in-button").addEventListener("click", signIn);
 $("grant-protocol").addEventListener("change", refreshGrantForm);
-$("grant-device").addEventListener("change", loadSelectedGrantList);
 for (
   const id of [
-    "grant-device",
     "grant-host",
     "grant-port-first",
     "grant-port-last",

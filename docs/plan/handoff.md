@@ -303,8 +303,8 @@ retesting. Live combined approval of a pending device also remains unverified.
 ## Device access after RC 13
 
 The [dashboard](../../dashboard/app.js) filters devices and reservations by
-overview card. Expand a device and choose **Manage access** to inspect grants
-and requests. Choose **Add device access → Trusted** to review suggested
+overview card. Expand a device to inspect its grants and requests in place.
+Choose **Add access → Trusted** to review suggested
 endpoints that have no matching grant on that device. The owner signs one
 ordered batch. Restricted permits selecting a subset. See the [access
 contract](../protocol.md), [dashboard coverage](../../tests/dashboard/app.test.js),

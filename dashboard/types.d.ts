@@ -1,6 +1,8 @@
 // Browser-side contracts for the signed commands in docs/rfcs/control.openapi.yaml.
 // These are type-checker inputs only. The Rust host serves the original ES modules.
 export type Enrollment = {
+  activeGrants?: number;
+  pendingRequests?: number;
   id: string;
   revision: number;
   status: "pending" | "active" | "revoked" | "expired";
@@ -103,7 +105,7 @@ export type Controls = {
   "registration-form": HTMLElementTagNameMap["form"];
   "owner-signature": HTMLElementTagNameMap["input"];
   "refresh": HTMLElementTagNameMap["button"];
-  "grant-device": HTMLElementTagNameMap["select"];
+  "advanced-grant": HTMLElementTagNameMap["details"];
   "grant-form": HTMLElementTagNameMap["form"];
   "grant-protocol": HTMLElementTagNameMap["select"];
   "grant-host": HTMLElementTagNameMap["input"];

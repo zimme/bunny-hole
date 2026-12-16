@@ -40,7 +40,10 @@ phrase and choose an access preset before confirming with a passkey.
 Both presets start with temporary routes to loopback destinations. Trusted allows
 each route to run for up to seven days. The owner can adjust the limits.
 New endpoints never join an existing approval automatically. To extend an
-approved device, expand its row and choose **Manage access → Add device access**.
+approved device, expand its row and choose **Add access**. The device row shows
+its active grant count and any requests waiting for review. Expand a grant to
+inspect its limits or revoke it. **Devices to review** filters the list to
+pending enrollments and devices with outstanding requests.
 Existing grants keep their original limits. Revoke a device to end its access.
 Run `bunny-hole instructions` for offline setup and operating guidance.
 

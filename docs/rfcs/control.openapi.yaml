@@ -820,6 +820,8 @@ components:
           oneOf: [{ $ref: "#/components/schemas/UnixSeconds" }, { type: "null" }],
         }
         revision: { type: integer, minimum: 0 }
+        activeGrants: { type: integer, minimum: 0, description: Unexpired grants in the owner list for an active device. }
+        pendingRequests: { type: integer, minimum: 0, description: Route requests awaiting a decision on an active device. }
     EnrollmentPage:
       type: object
       additionalProperties: false
