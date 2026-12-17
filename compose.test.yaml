@@ -11,6 +11,13 @@ services:
       - /state:uid=65532,gid=65532,mode=0700,size=32m
     environment:
       BUNNY_HOLE_DOMAIN: example.test
+      # Inert fixture. No enrolled devices or routes, so no provider calls.
+      BUNNY_HOLE_PUBLIC_HTTP: "true"
+      BUNNY_HOLE_TRUSTED_HTTP_ZONE: example.test
+      BUNNY_HOLE_PROVISION_DNS_ZONE_ID: "11"
+      BUNNY_HOLE_PROVISION_PULL_ZONE_ID: "27"
+      BUNNY_HOLE_PROVISION_DNS_TARGET: fixture.b-cdn.net
+      BUNNY_HOLE_PROVISION_API_KEY: bnyscpd_fixture
       BUNNY_HOLE_STATE_DIR: /state
       BUNNY_HOLE_MANAGEMENT_LISTEN: 0.0.0.0:8080
       BUNNY_HOLE_APPLICATION_LISTEN: 0.0.0.0:8081

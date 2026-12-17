@@ -63,10 +63,18 @@ pub(crate) enum Command {
     },
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub(crate) enum Publication {
+    Pending,
+    Blocked,
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(tag = "reply", deny_unknown_fields)]
 pub(crate) enum Reply {
     ServingV1 {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        publication: Option<Publication>,
         request: String,
         hostname: String,
         seconds: u64,
@@ -450,6 +458,7 @@ async fn attach(
             request,
             hostname: bound,
             seconds,
+            ..
         })) if RequestId::parse(request) == Some(id) && hostname.as_ref() == Some(bound) => {
             Some(*seconds)
         }
@@ -786,9 +795,20 @@ pub async fn submit(
     let cmd = Command::from_intent(intent)?;
     match super::ipc::call(config, cmd).await? {
         Reply::ServingV1 {
-            request, hostname, ..
+            request,
+            hostname,
+            publication,
+            ..
         } if RequestId::parse(&request).is_some() && Hostname::parse(&hostname).is_ok() => {
-            Ok(format!("{request} serving {hostname}"))
+            Ok(match publication {
+                None => format!("{request} serving {hostname}"),
+                Some(Publication::Pending) => {
+                    format!("{request} publishing {hostname} (DNS and HTTPS pending)")
+                }
+                Some(Publication::Blocked) => {
+                    format!("{request} blocked {hostname} (check DNS and Pull Zone ownership)")
+                }
+            })
         }
         Reply::ListeningV1 {
             request, public, ..

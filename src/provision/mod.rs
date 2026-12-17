@@ -6,6 +6,7 @@
 //! passed through an intent, result, error or ledger row.
 
 pub mod bunny;
+pub mod native;
 mod snapshot;
 pub(crate) use snapshot::{authenticate_poll, signed_snapshot};
 pub use snapshot::{snapshot_request, verify_snapshot};
@@ -103,6 +104,7 @@ impl SignedIntent {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkerConfig {
+    pub integrated: bool,
     pub zone_domain: String,
     pub management_hostname: String,
     /// Fixed DNS target configured by the operator, such as the application Pull Zone's
@@ -124,11 +126,22 @@ impl WorkerConfig {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
             || self.management_hostname == self.zone_domain
-            || self
-                .management_hostname
-                .ends_with(&format!(".{}", self.zone_domain))
+            || if self.integrated {
+                self.management_hostname != format!("bunny-hole.{}", self.zone_domain)
+            } else {
+                self.management_hostname
+                    .ends_with(&format!(".{}", self.zone_domain))
+            }
         {
             return Err(Error::InvalidConfiguration);
+        }
+        if self.integrated {
+            let label = hostname
+                .strip_suffix(&format!(".{}", self.zone_domain))
+                .ok_or(Error::InvalidHostname)?;
+            if label.contains('.') || crate::policy::protected_http_label(label) {
+                return Err(Error::InvalidHostname);
+            }
         }
         if !valid_dns_name(hostname)
             || hostname == self.zone_domain

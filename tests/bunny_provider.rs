@@ -56,6 +56,7 @@ fn fixture() -> (BunnyProvider<FakeRunner>, FakeRunner, WorkerConfig, Intent) {
     let runner = FakeRunner::default();
     let provider = BunnyProvider::with_runner(11, "worker-profile", runner.clone()).unwrap();
     let config = WorkerConfig {
+        integrated: false,
         zone_domain: "tunnel.example.com".to_owned(),
         management_hostname: "bunny-hole.example.com".to_owned(),
         dns_target: TARGET.to_owned(),
@@ -385,5 +386,139 @@ fn certificate_deletion_requires_the_exact_hostname_id_and_certificate_fingerpri
             .filter(|call| call.1[1] == "DELETE")
             .count(),
         1
+    );
+}
+
+#[test]
+fn integrated_reuses_only_an_exact_certified_binding_without_writes() {
+    let (mut provider, runner, mut config, intent) = fixture();
+    config.integrated = true;
+    config.management_hostname = format!("bunny-hole.{}", config.zone_domain);
+    for name in ["bunny-hole", "mail", "www", "quic", "a.b"] {
+        assert!(
+            config
+                .validate_hostname(&format!("{name}.{}", config.zone_domain))
+                .is_err()
+        );
+    }
+    let mut existing = record(&intent);
+    existing["Comment"] = Value::Null;
+    for (field, value) in [
+        ("Comment", json!("other")),
+        ("Value", json!("wrong.example.org")),
+        ("Disabled", json!(true)),
+        ("Type", json!(1)),
+    ] {
+        let mut wrong = existing.clone();
+        wrong[field] = value;
+        runner.json(dns(&[wrong]));
+        assert_eq!(
+            provider.preconfigured(&config, &intent),
+            Err(ProviderError::Denied)
+        );
+    }
+    runner.json(dns(std::slice::from_ref(&existing)));
+    runner.json(pull(Some((77, false, None))));
+    assert_eq!(
+        provider.preconfigured(&config, &intent),
+        Err(ProviderError::Denied)
+    );
+    runner.json(dns(&[existing]));
+    runner.json(pull(Some((77, true, None))));
+    runner.json(pull(Some((77, true, None))));
+    runner.output(0, CNAME);
+    runner.output(0, "404");
+    assert_eq!(provider.preconfigured(&config, &intent), Ok(Some(true)));
+    assert!(
+        runner
+            .0
+            .borrow()
+            .calls
+            .iter()
+            .all(|(exe, args)| exe != "bunny"
+                || (args[1] == "GET" && !args[2].contains("loadFreeCertificate")))
+    );
+}
+
+#[test]
+fn existing_pull_hostname_blocks_new_dns_in_shared_zone() {
+    let (mut provider, runner, mut config, intent) = fixture();
+    config.integrated = true;
+    config.management_hostname = format!("bunny-hole.{}", config.zone_domain);
+    runner.json(dns(&[]));
+    runner.json(pull(Some((77, true, None))));
+    assert_eq!(
+        provider.ensure(ResourceKind::Dns, &config, &intent),
+        Err(ProviderError::Denied)
+    );
+    assert_eq!(runner.0.borrow().calls.len(), 2);
+}
+
+#[test]
+fn shared_zone_creates_exact_dns_hostname_then_certificate_and_probes_before_ready() {
+    use bunny_hole::provision::{Authority, Error, Ledger, Outcome, reconcile};
+    struct Approved;
+    impl Authority for Approved {
+        fn current(&mut self, _: &Intent) -> Result<bool, Error> {
+            Ok(true)
+        }
+    }
+    let (mut provider, runner, mut config, intent) = fixture();
+    config.integrated = true;
+    config.management_hostname = format!("bunny-hole.{}", config.zone_domain);
+    runner.json(dns(&[]));
+    assert_eq!(provider.preconfigured(&config, &intent), Ok(None));
+    let pending = pull(Some((41, false, None)));
+    let issued = pull(Some((41, true, None)));
+    runner.json(dns(&[]));
+    runner.json(dns(&[]));
+    runner.json(pull(None));
+    runner.json(json!({"Id":31}));
+    runner.json(dns(&[record(&intent)]));
+    runner.json(pull(None));
+    runner.json(pull(None));
+    runner.output(0, "");
+    runner.json(pending.clone());
+    runner.json(pending.clone());
+    runner.json(pending);
+    runner.output(0, "");
+    runner.json(issued.clone());
+    runner.json(issued);
+    runner.output(0, CNAME);
+    runner.output(0, "404");
+    let key = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+    let ledger = Ledger::in_memory().unwrap();
+    let signed = intent.sign(&key);
+    for now in [100, 101] {
+        assert_eq!(
+            reconcile(
+                &config,
+                &ledger,
+                &signed,
+                &key.verifying_key(),
+                &mut provider,
+                &mut Approved,
+                now
+            ),
+            Ok(Outcome::Ready)
+        );
+    }
+    let fake = runner.0.borrow();
+    assert!(fake.responses.is_empty());
+    let writes: Vec<_> = fake
+        .calls
+        .iter()
+        .filter(|(exe, args)| {
+            exe == "bunny" && (args[1] != "GET" || args[2].contains("loadFreeCertificate"))
+        })
+        .map(|(_, args)| args[2].as_str())
+        .collect();
+    assert_eq!(
+        writes,
+        [
+            "/dnszone/11/records",
+            "/pullzone/27/addHostname",
+            "/pullzone/loadFreeCertificate?hostname=app.tunnel.example.com"
+        ]
     );
 }

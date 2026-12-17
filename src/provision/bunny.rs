@@ -203,6 +203,49 @@ impl<R: Runner> BunnyProvider<R> {
         })
     }
 
+    /// Reuse an operator-created binding read-only. Never import foreign IDs
+    /// into the ledger or repair a partially configured external hostname.
+    pub fn preconfigured(
+        &mut self,
+        config: &WorkerConfig,
+        intent: &Intent,
+    ) -> Result<Option<bool>, ProviderError> {
+        let zone_id = validate(config, &intent.hostname)?;
+        if !config.integrated || intent.operation != super::Operation::Ensure {
+            return Err(ProviderError::Denied);
+        }
+        let zone = self.dns_zone(config)?;
+        let relative = relative_name(config, &intent.hostname)?;
+        let mut matches = zone.records.iter().filter(|row| {
+            same_dns_name(&row.name, relative) || same_dns_name(&row.name, &intent.hostname)
+        });
+        let Some(row) = matches.next() else {
+            return Ok(None);
+        };
+        if row.comment.as_deref() == Some(&dns_marker(intent)) {
+            return Ok(None);
+        }
+        if matches.next().is_some()
+            || row.kind != CNAME
+            || row.disabled
+            || row.accelerated
+            || row.comment.as_deref().is_some_and(|s| !s.is_empty())
+            || !row
+                .value
+                .as_deref()
+                .is_some_and(|value| same_dns_name(value, &config.dns_target))
+        {
+            return Err(ProviderError::Denied);
+        }
+        let Ok(host) = self.pull_hostname(zone_id, config, &intent.hostname)? else {
+            return Err(ProviderError::Denied);
+        };
+        if !host.has_certificate {
+            return Err(ProviderError::Denied);
+        }
+        self.verify_public(config, &intent.hostname, true).map(Some)
+    }
+
     fn pull_zone(&mut self, zone_id: u64, target: &str) -> Result<PullZone, ProviderError> {
         let zone: PullZone = decode(&self.api("GET", &format!("/pullzone/{zone_id}"), None)?)?;
         let mut targets = zone
@@ -332,7 +375,15 @@ impl<R: Runner> Provider for BunnyProvider<R> {
                     Observation::Owned(id) => return Ok(id),
                     _ => return Err(ProviderError::InvalidResponse),
                 }
-                self.pull_zone(zone, &config.dns_target)?;
+                let pull = self.pull_zone(zone, &config.dns_target)?;
+                if config.integrated
+                    && pull
+                        .hostnames
+                        .iter()
+                        .any(|entry| same_dns_name(&entry.value, hostname))
+                {
+                    return Err(ProviderError::Denied);
+                }
                 let record: CreatedRecord = decode(&self.api(
                     "PUT",
                     &format!("/dnszone/{}/records", self.zone_id),

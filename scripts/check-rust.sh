@@ -37,6 +37,43 @@ require_failed_test() {
 }
 rejected=0
 
+# Integrated publication must be fenced at the provider and at viewer dispatch.
+sed 's/if self.id == \*id/if true/' src/api/server/application.rs > "$work/src/api/server/application.rs"
+require_failed_test api::server::application::publication_is_bound_to_the_attached_request_and_generation --lib
+cp src/api/server/application.rs "$work/src/api/server/application.rs"
+
+sed 's/if !self$/if false \&\& !self/' src/api/server/integrated.rs > "$work/src/api/server/integrated.rs"
+require_failed_test api::server::integrated::tests::delayed_provider_calls_are_fenced_even_for_certificate_gets --lib
+sed 's/|| meta.mode() \& 0o7777 != 0o600/|| false/' src/api/server/integrated.rs > "$work/src/api/server/integrated.rs"
+require_failed_test api::server::integrated::tests::file_key_rejects_links_exposure_and_multiple_lines --lib
+cp src/api/server/integrated.rs "$work/src/api/server/integrated.rs"
+
+sed 's/if isolated || zone != Some(domain)/if isolated/' src/config.rs > "$work/src/config.rs"
+require_failed_test integrated_publication_requires_complete_scoped_settings_and_redacts_keys --test config
+cp src/config.rs "$work/src/config.rs"
+
+sed 's/|| crate::policy::protected_http_label(label)/|| false/' src/provision/mod.rs > "$work/src/provision/mod.rs"
+require_failed_test integrated_reuses_only_an_exact_certified_binding_without_writes --test bunny_provider
+cp src/provision/mod.rs "$work/src/provision/mod.rs"
+
+sed 's/|| row.disabled/|| false/' src/provision/bunny.rs > "$work/src/provision/bunny.rs"
+require_failed_test integrated_reuses_only_an_exact_certified_binding_without_writes --test bunny_provider
+sed 's/if !host.has_certificate {/if false {/' src/provision/bunny.rs > "$work/src/provision/bunny.rs"
+require_failed_test integrated_reuses_only_an_exact_certified_binding_without_writes --test bunny_provider
+sed 's/if config.integrated$/if false/' src/provision/bunny.rs > "$work/src/provision/bunny.rs"
+require_failed_test existing_pull_hostname_blocks_new_dns_in_shared_zone --test bunny_provider
+cp src/provision/bunny.rs "$work/src/provision/bunny.rs"
+
+sed 's/if !allowed_endpoint(/if false \&\& !allowed_endpoint(/' src/provision/native.rs > "$work/src/provision/native.rs"
+require_failed_test provision::native::tests::restricts_authentication_to_exact_bunny_requests --lib
+sed 's/key.set_sensitive(true)/key.set_sensitive(false)/' src/provision/native.rs > "$work/src/provision/native.rs"
+require_failed_test provision::native::tests::restricts_authentication_to_exact_bunny_requests --lib
+sed 's/0 | 10 | 127 | 224/0 | 10 | 224/' src/provision/native.rs > "$work/src/provision/native.rs"
+require_failed_test provision::native::tests::accepts_only_public_addresses_for_tls --lib
+sed 's/actual_id != id/false/' src/provision/native.rs > "$work/src/provision/native.rs"
+require_failed_test provision::native::tests::checks_dns_response_identity_and_distinguishes_name_absence --lib
+cp src/provision/native.rs "$work/src/provision/native.rs"
+
 sed 's/if stopping {/if false {/' src/api/server/commands.rs > "$work/src/api/server/commands.rs"
 require_failed_test api::server::commands::tests::only_stop_waits_for_a_busy_database_and_the_wait_is_bounded --lib
 cp src/api/server/commands.rs "$work/src/api/server/commands.rs"
@@ -1118,8 +1155,8 @@ cp src/policy/store.rs "$work/src/policy/store.rs"
 
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 211 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 211), ran $rejected" >&2
+[ "$rejected" -ge 223 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 223), ran $rejected" >&2
   exit 1
 }
 

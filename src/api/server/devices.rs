@@ -825,6 +825,7 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
 
     let authority = site.owner.clone();
     let activity = site.activity.clone();
+    let registry = site.application.clone();
     let reserved = site.reserved.clone();
     let suggestions = if path == LIST {
         render_suggestions(
@@ -897,7 +898,14 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
                 Err(e) => return owner::owner_status(e),
             };
             let output = if path == "/api/v1/owner/overview" {
-                overview(store, &authority, &checked.session, &activity, now)
+                overview(
+                    store,
+                    &authority,
+                    &checked.session,
+                    &activity,
+                    &registry,
+                    now,
+                )
             } else if path == LIST {
                 match pages.lock() {
                     Ok(mut pages) => {
@@ -1073,6 +1081,7 @@ fn overview(
     authority: &OwnerAuthority,
     session: &crate::owner::ReadSession,
     activity: &Activity,
+    registry: &super::application::Registry,
     now: u64,
 ) -> Output {
     let Ok(audit) = authority.audit_log(store, session, 20) else {
@@ -1103,6 +1112,11 @@ fn overview(
         let generation = row.get::<_, Option<i64>>(6)?.and_then(|n| u64::try_from(n).ok());
         let serving = state == "ready" && (persistent || expiry.is_some_and(|until| now < until))
             && activity.serving(request, generation, now);
+        let (state,serving) = match hostname.as_deref().filter(|_|serving).and_then(|name|registry.publication(name)) {
+            Some(crate::client::commands::Publication::Pending)=>("provisioning",false),
+            Some(crate::client::commands::Publication::Blocked)=>("failed",false),
+            None=>(state.as_str(),serving),
+        };
         Ok(json!({"protocol":protocol,"hostname":hostname,"port":port,"persistent":persistent,"state":state,"serving":serving}))
     }) else {return internal()};
     let Ok(mut items) = rows.collect::<Result<Vec<_>, _>>() else {

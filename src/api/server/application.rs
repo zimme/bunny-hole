@@ -1,5 +1,6 @@
 //! Exact-host application routing. The session task owns each lease.
 use super::listener::{Routes, Runtime, lease_seconds};
+use crate::client::commands::Publication;
 use crate::{
     http_bridge::{self, HttpLimits, HttpRoute, OriginScheme},
     policy::{Authorization, Destination, PublicBinding, RequestId},
@@ -42,7 +43,27 @@ impl<S: ReliableSession + 'static> HttpSessionRuntime for Runtime<S> {
     }
 }
 
+struct Gate {
+    id: [u8; 32],
+    state: Mutex<Option<Publication>>,
+}
+impl Gate {
+    fn update(&self, id: &[u8; 32], next: Option<Publication>) {
+        if self.id == *id
+            && let Ok(mut state) = self.state.lock()
+        {
+            *state = next;
+        }
+    }
+    fn status(&self) -> Option<Publication> {
+        self.state
+            .lock()
+            .map(|state| *state)
+            .unwrap_or(Some(Publication::Blocked))
+    }
+}
 struct Lease {
+    gate: Gate,
     runtime: Arc<dyn HttpSessionRuntime>,
     auth: Authorization,
     cancel: CancelToken,
@@ -99,6 +120,12 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                     .ok()?;
                 let site = runtime.site.clone();
                 let lease = Arc::new(Lease {
+                    gate: Gate {
+                        id: super::provision::publication_id(id.as_bytes(), h.generation().get()),
+                        state: Mutex::new(
+                            (dynamic_http && site.integrated).then_some(Publication::Pending),
+                        ),
+                    },
                     runtime: runtime.clone(),
                     auth,
                     cancel,
@@ -157,6 +184,24 @@ fn viewer_route(
 }
 
 impl Registry {
+    pub(super) fn publication(&self, name: &str) -> Option<Publication> {
+        let lease = self.0.lock().ok().and_then(|map| map.get(name)?.upgrade());
+        match lease {
+            Some(lease) => lease.gate.status(),
+            None => Some(Publication::Blocked),
+        }
+    }
+    pub(super) fn publish(&self, intent: &crate::provision::Intent, result: Option<Publication>) {
+        if let Some(lease) = self
+            .0
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&intent.hostname)?.upgrade())
+        {
+            lease.gate.update(&intent.id, result);
+        }
+    }
+
     pub(super) async fn serve(
         &self,
         req: http::Request<hyper::body::Incoming>,
@@ -168,6 +213,7 @@ impl Registry {
                 .ok()?
                 .to_ascii_lowercase();
             let lease = self.0.lock().ok()?.get(&name)?.upgrade()?;
+            lease.gate.status().is_none().then_some(())?;
             let route = viewer_route(&name, lease.dynamic_http, websocket_hosts)?;
             Some((lease, route))
         };
@@ -317,4 +363,18 @@ mod tests {
             Some(plain_route)
         );
     }
+}
+
+#[test]
+fn publication_is_bound_to_the_attached_request_and_generation() {
+    let gate = Gate {
+        id: [1; 32],
+        state: Mutex::new(Some(Publication::Pending)),
+    };
+    gate.update(&[2; 32], None);
+    assert_eq!(gate.status(), Some(Publication::Pending));
+    gate.update(&[1; 32], Some(Publication::Blocked));
+    assert_eq!(gate.status(), Some(Publication::Blocked));
+    gate.update(&[1; 32], None);
+    assert!(gate.status().is_none());
 }

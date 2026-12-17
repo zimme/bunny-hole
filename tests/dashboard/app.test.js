@@ -89,7 +89,7 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
       const authOptions = { ceremony: 'signin', challenge: 'AQ', rpId: hostname, allowCredentials: ['Aw'], verifier: 'passkey' };
       if (path.endsWith('/sign-in/challenges')) return Response.json(authOptions);
       if (path.endsWith('/sign-in/finish')) return new Response(null, { status: 204, headers: { 'X-Bunny-Hole-CSRF': 'test-csrf' } });
-      if (path.endsWith('/overview')) return Response.json({ reservations: [{ hostname: 'app.example.com', persistent: true, state: 'offline', serving: false }, {hostname: 'api.example.com', persistent: false, state: 'ready', serving: true}, {hostname: 'stale.example.com', persistent: false, state: 'ready', serving: false }], events: [{ event: 'approved', at: 100 }] });
+      if (path.endsWith('/overview')) return Response.json({ reservations: [{ hostname: 'app.example.com', persistent: true, state: 'offline', serving: false }, {hostname: 'api.example.com', persistent: false, state: 'ready', serving: true}, {hostname: 'stale.example.com', persistent: false, state: 'ready', serving: false }, {hostname: 'new.example.com', persistent: false, state: 'provisioning', serving: false}, {hostname: 'conflict.example.com', persistent: false, state: 'failed', serving: false}], events: [{ event: 'approved', at: 100 }] });
       if (path.includes('/enrollments?')) return Response.json({ items: [{ id: 'enr_00112233445566778899aabbccddeeff', status: 'active', activeGrants: 1, pendingRequests: 2, devicePublicKey: pending.devicePublicKey, label: 'Laptop', revision: 1, createdAt: 100, verificationPhrase: 'code' }, pending], suggestions: { trustedHttpZone: 'dev.example.com', http: ['app.example.com', '*.example.com', 'app.example.com'], tcp: [2222, 0, '2223'], udp: [5353, 65536] } });
       if (path.endsWith('/commands/challenges')) return Response.json({ options: authOptions, scope: { purpose: 'command', ...JSON.parse(String(options.body)) } });
       if (path.includes('/route-requests?')) return Response.json({ snapshot: 'page', items: [sampleRoute], nextPageToken: null });
@@ -125,6 +125,8 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     assert.equal(field('devices').childNodes.length, 2);
     assert.equal(field('persistent-count').textContent, '1');
     assert.equal(field('serving-count').textContent, '1');
+    assert.equal(field('reservations').childNodes[3].childNodes[2].textContent, 'Setting up DNS and HTTPS');
+    assert.equal(field('reservations').childNodes[4].childNodes[2].textContent, 'Publication blocked');
     assert.equal(field('activity').childNodes.length, 1);
     const [waiting, laptop] = field('devices').childNodes;
     assert.equal(laptop.tagName, 'details');
@@ -145,9 +147,9 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     await field('clear-devices').click();
     assert.equal(waiting.hidden, false);
     await field('filter-serving').click();
-    assert.deepEqual(field('reservations').childNodes.map(row => row.hidden), [true, false, true]);
+    assert.deepEqual(field('reservations').childNodes.map(row => row.hidden), [true, false, true, true, true]);
     await field('filter-persistent').click();
-    assert.deepEqual(field('reservations').childNodes.map(row => row.hidden), [false, true, true]);
+    assert.deepEqual(field('reservations').childNodes.map(row => row.hidden), [false, true, true, true, true]);
     await field('filter-persistent').click();
     assert.ok(field('reservations').childNodes.every(row => !row.hidden));
     await laptop.toggle(true);
@@ -180,7 +182,7 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     const refreshing = field('refresh').click();
     assert.equal(field('refresh').disabled, true);
     assert.equal(field('devices').childNodes[1], laptop);
-    assert.equal(field('reservations').childNodes.length, 3);
+    assert.equal(field('reservations').childNodes.length, 5);
     assert.equal(field('serving-count').textContent, '1');
     assert.equal(field('device-access').hidden, false);
     refresh.resolve(new Response(null, {status: 503}));

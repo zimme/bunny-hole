@@ -79,6 +79,14 @@ resource "bunnynet_compute_container_app" "host" {
       value = var.owner_public_key
     }
 
+    dynamic "env" {
+      for_each = local.provision_env
+      content {
+        name  = env.key
+        value = env.value
+      }
+    }
+
     env {
       name  = "BUNNY_HOLE_PUBLIC_HTTP"
       value = "true"
@@ -102,6 +110,14 @@ resource "bunnynet_compute_container_app" "host" {
     env {
       name  = "BUNNY_HOLE_STATE_DIR"
       value = "/data/state"
+    }
+
+    dynamic "env" {
+      for_each = local.trusted_http_zone == null ? [] : [local.trusted_http_zone]
+      content {
+        name  = "BUNNY_HOLE_TRUSTED_HTTP_ZONE"
+        value = env.value
+      }
     }
 
     liveness_probe {
@@ -162,6 +178,27 @@ resource "bunnynet_compute_container_app" "host" {
 
   lifecycle {
     prevent_destroy = true
+
+    precondition {
+      condition = !local.bunny_provision_enabled || (
+        var.provision_public_key == null &&
+        var.dns_zone_id != null &&
+        var.dns_zone_domain == local.site_domain &&
+        var.bunny_provision_dns_target == try(data.bunnynet_pullzone.application_adopted[0].cdn_domain, null) &&
+        local.pullzone_adoption_handoff_complete &&
+        can(regex("^[1-9][0-9]*$", var.application_pullzone_id))
+      )
+      error_message = "Integrated provisioning requires the site DNS zone and its ID, an adopted application Pull Zone and its exact generated CDN hostname, and no external worker public key."
+    }
+
+    precondition {
+      condition = var.provision_public_key == null ? true : (
+        var.worker_dns_zone_id != null &&
+        try(var.worker_dns_zone_domain == "${split(".", var.worker_dns_zone_domain)[0]}.${local.site_domain}", false) &&
+        !contains(["bunny-hole", "quic", "www", "mail"], try(split(".", var.worker_dns_zone_domain)[0], ""))
+      )
+      error_message = "An external worker public key requires a numeric ID and a dedicated, non-reserved direct child of the site domain as its DNS zone."
+    }
 
     precondition {
       condition     = length(local.all_hostnames) == length(var.application_hostnames) + 1

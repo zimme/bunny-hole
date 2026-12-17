@@ -48,6 +48,7 @@ fn record(event: Event) {
     eprintln!(r#"{{"component":"host","event":"{event:?}"}}"#);
 }
 
+mod integrated;
 mod metrics;
 mod provision;
 struct Management {
@@ -57,9 +58,10 @@ struct Management {
         crate::wss::UpgradeAcceptor,
         tokio::sync::mpsc::Sender<Upgrade>,
     )>,
-    application: application::Registry,
+    application: Arc<application::Registry>,
     activity: Arc<devices::Activity>,
     application_enabled: bool,
+    integrated: bool,
     websocket_hosts: std::collections::BTreeSet<String>,
     tcp_exposure: crate::config::PortExposure,
     udp_exposure: crate::config::PortExposure,
@@ -360,6 +362,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
     let host = config.management_host();
     let application_enabled = config.application_enabled();
     let domain = config.domain.clone();
+    let ledger_path = config.state_dir.join("publication.sqlite3");
     let management = TcpListener::bind(config.management_listen).await?;
     let application = TcpListener::bind(config.application_listen).await?;
     let mut quic_certificate = None;
@@ -525,6 +528,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         wss,
         application: Default::default(),
         application_enabled,
+        integrated: config.integrated.is_some(),
         activity: Default::default(),
         websocket_hosts: config.websocket_hosts,
         udp: Default::default(),
@@ -565,10 +569,20 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
     ));
     let wss_auth = host_authenticator.clone();
     let (closing, drain) = tokio::sync::watch::channel(false);
+    let mut publisher = config
+        .integrated
+        .map(|settings| integrated::start(site.clone(), settings, ledger_path, drain.clone()))
+        .transpose()?;
     let management = serve(management, site.clone(), true, drain.clone());
     let application = serve(application, site.clone(), false, drain);
     tokio::pin!(management, application);
     let result = tokio::select! {
+        _ = async {
+            match publisher.as_mut(){
+                Some(task)=>{let _=task.await;},
+                None=>std::future::pending::<()>().await,
+            }
+        } => {publisher=None;Err(io::Error::other("integrated publisher stopped"))},
         _ = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(60)).await;
@@ -601,6 +615,11 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
             }
         } => result,
     };
+    closing.send_replace(true);
+    if let Some(task) = publisher {
+        task.await
+            .map_err(|_| io::Error::other("publisher join failed"))??;
+    }
     if let Some((acceptor, _)) = &site.wss {
         acceptor.close(crate::transport::CloseReason::Normal).await;
     }

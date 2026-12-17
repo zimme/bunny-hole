@@ -95,6 +95,14 @@ class ContractTests(unittest.TestCase):
         self.mutate("terraform/main.tf", 'name  = "BUNNY_HOLE_OWNER_PUBLIC_KEY"', 'name  = "BUNNYNET_API_KEY"')
         self.assertViolation("host-env")
 
+    def test_literal_provisioning_credential_in_dynamic_host_env_fails(self):
+        self.mutate("terraform/locals.tf", "BUNNY_HOLE_PROVISION_API_KEY_FILE", "BUNNY_HOLE_PROVISION_API_KEY")
+        self.assertViolation("optional provisioning")
+
+    def test_provisioning_file_value_must_be_only_the_path(self):
+        self.mutate("terraform/locals.tf", '"/data/provision-api-key"', 'file("/data/provision-api-key")')
+        self.assertViolation("optional provisioning")
+
     def test_credential_variable_fails(self):
         (self.root / "terraform/variables.tf").write_text(
             (self.root / "terraform/variables.tf").read_text() + '\nvariable "bunny_api_key" {\n  type = string\n}\n')

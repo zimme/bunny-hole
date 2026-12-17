@@ -555,7 +555,7 @@ fn single_label_below<'a>(name: &'a Hostname, zone: &Hostname) -> Option<&'a str
     (!label.is_empty() && !label.contains('.')).then_some(label)
 }
 
-fn protected_http_label(label: &str) -> bool {
+pub(crate) fn protected_http_label(label: &str) -> bool {
     matches!(
         label,
         "bunny-hole"

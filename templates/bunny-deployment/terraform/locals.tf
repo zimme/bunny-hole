@@ -1,4 +1,20 @@
 locals {
+  site_domain = trimprefix(var.management_hostname, "bunny-hole.")
+
+  bunny_provision_enabled = var.bunny_provision_dns_target != null
+  provision_env = local.bunny_provision_enabled ? {
+    BUNNY_HOLE_PROVISION_API_KEY_FILE = "/data/provision-api-key"
+    BUNNY_HOLE_PROVISION_DNS_TARGET   = var.bunny_provision_dns_target
+    BUNNY_HOLE_PROVISION_DNS_ZONE_ID  = var.dns_zone_id == null ? "" : tostring(var.dns_zone_id)
+    BUNNY_HOLE_PROVISION_PULL_ZONE_ID = var.application_pullzone_id
+    } : var.provision_public_key != null ? {
+    BUNNY_HOLE_PROVISION_PUBLIC_KEY = var.provision_public_key
+  } : {}
+
+  trusted_http_zone = local.bunny_provision_enabled ? local.site_domain : (
+    var.provision_public_key == null ? null : var.worker_dns_zone_domain
+  )
+
   bootstrap_pullzone_sentinels = {
     application_id   = "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_ID"
     application_name = "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_NAME"

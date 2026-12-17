@@ -29,6 +29,11 @@ deployment.
   permissions. Permission rows marked UNVERIFIED stay so until the operator confirms
   them in the dashboard. If isolation cannot be shown, use reviewed provisioning instead
   of broader access.
+- Integrated provisioning uses a different, explicitly selected runtime key. Keep it
+  scoped to only the site DNS zone and the application Pull Zone. Terraform may
+  pass only the fixed private-file path and public provider settings; the key never
+  enters Terraform state, code, workflows or agent-visible tooling. Do not copy it
+  into the dashboard's environment list for a Terraform-managed app.
 - Planning, applying, importing, destroying, rotating, revoking, and changing DNS or TLS
   are external mutations. Do none of them without explicit human authorization.
 - AI-visible handoffs may contain only public hostnames and URLs, region, ComVer, image

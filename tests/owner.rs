@@ -3015,6 +3015,7 @@ mod dashboard {
         let server = tokio::spawn(bunny_hole::api::server::run(
             bunny_hole::config::HostConfig {
                 trusted_http_zone: None,
+                integrated: None,
                 provision_public_key: None,
                 websocket_hosts: Default::default(),
                 public_http: false,
@@ -3137,6 +3138,7 @@ mod dashboard {
         let server = tokio::spawn(bunny_hole::api::server::run(
             bunny_hole::config::HostConfig {
                 trusted_http_zone: Some("dev.example.com".into()),
+                integrated: None,
                 provision_public_key: None,
                 websocket_hosts: Default::default(),
                 public_http: false,
@@ -3716,6 +3718,7 @@ mod dashboard {
         let server = tokio::spawn(bunny_hole::api::server::run(
             bunny_hole::config::HostConfig {
                 trusted_http_zone: None,
+                integrated: None,
                 provision_public_key: None,
                 websocket_hosts: Default::default(),
                 public_http: false,

@@ -46,6 +46,7 @@ def check(root):
     tf = root / "terraform"
     main = (tf / "main.tf").read_text()
     variables = (tf / "variables.tf").read_text()
+    locals_tf = (tf / "locals.tf").read_text()
 
     # Topology: one region, one instance.
     for needle, why in [
@@ -133,7 +134,25 @@ def check(root):
     for kind in PROTECTED - seen:
         out.append(f"lifecycle: expected resource type {kind} was not found")
 
-    # Host runtime must not carry credentials; the worker key is never Terraform input.
+    # Terraform may pass public provisioning settings and the fixed private-file
+    # path. It must not pass the runtime key itself.
+    optional_provision_env = {
+        "BUNNY_HOLE_PROVISION_API_KEY_FILE": '"/data/provision-api-key"',
+        "BUNNY_HOLE_PROVISION_DNS_TARGET": "var.bunny_provision_dns_target",
+        "BUNNY_HOLE_PROVISION_DNS_ZONE_ID": 'var.dns_zone_id == null ? "" : tostring(var.dns_zone_id)',
+        "BUNNY_HOLE_PROVISION_PULL_ZONE_ID": "var.application_pullzone_id",
+        "BUNNY_HOLE_PROVISION_PUBLIC_KEY": "var.provision_public_key",
+    }
+    provision_env = re.findall(r"^\s*(BUNNY_HOLE_PROVISION_\w+)\s*=\s*(.+)$", locals_tf, re.M)
+    if dict(provision_env) != optional_provision_env or len(provision_env) != len(optional_provision_env):
+        out.append("host-env: optional provisioning may pass only the private file path and reviewed public settings")
+    dynamic_env = [re.sub(r"\s+", " ", body).strip() for _, body in _blocks(main, r'\n    dynamic "env" \{')]
+    if dynamic_env != [
+        '{ for_each = local.provision_env content { name = env.key value = env.value } }',
+        '{ for_each = local.trusted_http_zone == null ? [] : [local.trusted_http_zone] content { name = "BUNNY_HOLE_TRUSTED_HTTP_ZONE" value = env.value } }',
+    ]:
+        out.append("host-env: unexpected dynamic environment injection")
+
     for _, body in _blocks(main, r"\n    env \{"):
         name = re.search(r'name\s*=\s*"([^"]+)"', body).group(1)
         if SECRET_ENV.search(name):
@@ -182,7 +201,7 @@ def check(root):
                     out.append(f"workflow: {name} uses unexpected secret {key}")
         if re.search(r"(?i)worker|provision", re.sub(r"#.*", "", "\n".join(
                 line for line in text.splitlines() if "secrets" in line))):
-            out.append(f"workflow: {name} may not reference the provisioning-worker credential")
+            out.append(f"workflow: {name} may not reference a runtime provisioning credential")
         if name == "check.yml":
             if "secrets." in text or "secrets[" in text or "environment:" in text:
                 out.append("workflow: check.yml (pull-request path) may not use secrets or environments")

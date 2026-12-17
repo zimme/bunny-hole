@@ -122,6 +122,29 @@ exact application hostnames, owner public key, release version/digest, managemen
 capacity, and optional existing Bunny DNS zone information. External DNS remains outside
 this stack. Do not put any credential in `tfvars`.
 
+### Automatic HTTP hostname provisioning
+
+Use integrated provisioning when the site's DNS zone and application Pull Zone are
+both hosted on Bunny and you accept the scoped key's authority over those two full
+resources. The host can then publish eligible exact names in its site domain after
+owner approval. Install the key privately first and enable the mode after the
+protected bootstrap and edge policy convergence. See the [credential setup and
+Magic Containers limitation](PROVISIONING.md#integrated-host-setup). With a compatible
+release, choose one of the following:
+
+- Integrated host mode. Set `dns_zone_domain` to the site domain (for example
+  `hole.example` for `bunny-hole.hole.example`), set `dns_zone_id` to its Bunny ID, and
+  set `bunny_provision_dns_target` to the exact application CDN hostname from the
+  bootstrap handoff. This configures the application's existing Pull Zone and the
+  same site domain for trusted HTTP. Leave `provision_public_key` unset.
+- Separate worker. Leave `bunny_provision_dns_target` unset. Set
+  `worker_dns_zone_domain` and `worker_dns_zone_id` for the worker's dedicated direct
+  child zone, and `provision_public_key` to its Ed25519 public key. Configure and run
+  the worker separately.
+- Reviewed hostname setup. Leave both `bunny_provision_dns_target` and
+  `provision_public_key` unset. Continue managing exact hostnames through
+  `application_hostnames` and the protected workflows.
+
 ## 4. Protect the GitHub Environment
 
 Check account eligibility before choosing the private-repository workflow. GitHub's

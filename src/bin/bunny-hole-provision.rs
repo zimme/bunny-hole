@@ -103,6 +103,7 @@ fn run(mode: Mode) -> Result<(), &'static str> {
     let pull_zone_id = setting(PULL_ZONE_ID)?;
     numeric_id(&pull_zone_id).ok_or("invalid application Pull Zone ID")?;
     let config = WorkerConfig {
+        integrated: false,
         management_hostname,
         zone_domain,
         dns_target: setting(DNS_TARGET)?,

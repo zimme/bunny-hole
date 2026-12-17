@@ -31,6 +31,8 @@ variables {
   volume_size_gb             = 2
   replica_count              = 1
   dns_zone_domain            = null
+  bunny_provision_dns_target = null
+  provision_public_key       = null
   worker_dns_zone_domain     = null
   worker_dns_zone_id         = null
   worker_key_scopes          = []
@@ -191,5 +193,144 @@ run "worker_zone_scoped_to_one_zone_is_accepted" {
     worker_dns_zone_domain = "apps.example.net"
     worker_dns_zone_id     = 47
     worker_key_scopes      = [{ product = "DnsZone", action = "Read", resource_ids = ["47"] }]
+  }
+}
+
+run "integrated_provisioning_configures_only_safe_public_values_and_private_file_path" {
+  command = plan
+
+  plan_options {
+    target = [bunnynet_compute_container_app.host]
+  }
+
+  override_data {
+    target = data.bunnynet_pullzone.application_adopted[0]
+    values = {
+      id         = 102
+      name       = "application-generated"
+      cdn_domain = "application-generated.b-cdn.net"
+    }
+  }
+
+  variables {
+    management_pullzone_id     = "101"
+    management_pullzone_name   = "management-generated"
+    application_pullzone_id    = "102"
+    application_pullzone_name  = "application-generated"
+    dns_zone_domain            = "hole.example"
+    dns_zone_id                = 47
+    bunny_provision_dns_target = "application-generated.b-cdn.net"
+  }
+
+  assert {
+    condition = tomap({
+      for pair in bunnynet_compute_container_app.host.container[0].env : pair.name => pair.value
+      if startswith(pair.name, "BUNNY_HOLE_PROVISION_") || pair.name == "BUNNY_HOLE_TRUSTED_HTTP_ZONE"
+      }) == tomap({
+      BUNNY_HOLE_PROVISION_API_KEY_FILE = "/data/provision-api-key"
+      BUNNY_HOLE_PROVISION_DNS_TARGET   = "application-generated.b-cdn.net"
+      BUNNY_HOLE_PROVISION_DNS_ZONE_ID  = "47"
+      BUNNY_HOLE_PROVISION_PULL_ZONE_ID = "102"
+      BUNNY_HOLE_TRUSTED_HTTP_ZONE      = "hole.example"
+    })
+    error_message = "Integrated provisioning must use the same site zone and private file reference without passing a key."
+  }
+}
+
+run "integrated_provisioning_rejects_partial_bootstrap_configuration" {
+  command = plan
+
+  plan_options {
+    target = [bunnynet_compute_container_app.host]
+  }
+
+  variables {
+    bunny_provision_dns_target = "application-generated.b-cdn.net"
+  }
+
+  expect_failures = [bunnynet_compute_container_app.host]
+}
+
+run "integrated_provisioning_rejects_a_different_cdn_target" {
+  command = plan
+
+  plan_options {
+    target = [bunnynet_compute_container_app.host]
+  }
+
+  override_data {
+    target = data.bunnynet_pullzone.application_adopted[0]
+    values = {
+      id         = 102
+      name       = "application-generated"
+      cdn_domain = "application-generated.b-cdn.net"
+    }
+  }
+
+  variables {
+    management_pullzone_id     = "101"
+    management_pullzone_name   = "management-generated"
+    application_pullzone_id    = "102"
+    application_pullzone_name  = "application-generated"
+    dns_zone_domain            = "hole.example"
+    dns_zone_id                = 47
+    bunny_provision_dns_target = "other-generated.b-cdn.net"
+  }
+
+  expect_failures = [bunnynet_compute_container_app.host]
+}
+
+run "integrated_provisioning_rejects_external_worker_key" {
+  command = plan
+
+  plan_options {
+    target = [bunnynet_compute_container_app.host]
+  }
+
+  override_data {
+    target = data.bunnynet_pullzone.application_adopted[0]
+    values = {
+      id         = 102
+      name       = "application-generated"
+      cdn_domain = "application-generated.b-cdn.net"
+    }
+  }
+
+  variables {
+    management_pullzone_id     = "101"
+    management_pullzone_name   = "management-generated"
+    application_pullzone_id    = "102"
+    application_pullzone_name  = "application-generated"
+    dns_zone_domain            = "hole.example"
+    dns_zone_id                = 47
+    bunny_provision_dns_target = "application-generated.b-cdn.net"
+    provision_public_key       = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+
+  expect_failures = [bunnynet_compute_container_app.host]
+}
+
+run "external_worker_configures_only_its_public_identity_and_child_zone" {
+  command = plan
+
+  plan_options {
+    target = [bunnynet_compute_container_app.host]
+  }
+
+  variables {
+    provision_public_key   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    worker_dns_zone_domain = "apps.hole.example"
+    worker_dns_zone_id     = 48
+  }
+
+  assert {
+    condition = tomap({
+      for pair in bunnynet_compute_container_app.host.container[0].env : pair.name => pair.value
+      if startswith(pair.name, "BUNNY_HOLE_PROVISION_") || pair.name == "BUNNY_HOLE_TRUSTED_HTTP_ZONE"
+      }) == tomap({
+      BUNNY_HOLE_PROVISION_PUBLIC_KEY = var.provision_public_key
+      BUNNY_HOLE_TRUSTED_HTTP_ZONE    = var.worker_dns_zone_domain
+    })
+    error_message = "External worker mode must pass only the public key and delegated child zone."
   }
 }

@@ -967,7 +967,7 @@ function renderOverview(data) {
         item.hostname || item.protocol.toUpperCase() + " · " + item.port,
       ),
       text("span", "meta", item.persistent ? "Persistent" : "Temporary"),
-      text("span", item.serving ? "tag active" : "tag", item.serving === true ? "Serving" : item.state === "ready" ? "Offline" : item.state),
+      text("span", item.serving ? "tag active" : "tag", item.serving === true ? "Serving" : item.state === "ready" ? "Offline" : item.state === "provisioning" ? "Setting up DNS and HTTPS" : item.state === "failed" ? "Publication blocked" : item.state),
     );
     row.dataset.filters = [item.serving === true ? "serving" : "", item.persistent ? "persistent" : ""].join(" ");
     routes.append(row);

@@ -373,3 +373,47 @@ fn provisioning_requires_a_separate_key_and_dedicated_child_zone() {
     env.insert(TRUSTED_HTTP_ZONE, "example.com");
     assert!(host(&env).is_ok());
 }
+
+#[test]
+fn integrated_publication_requires_complete_scoped_settings_and_redacts_keys() {
+    let mut env = host_env();
+    env.insert(TRUSTED_HTTP_ZONE, "example.com");
+    env.extend([
+        (API_KEY, "synthetic-private-value"),
+        (DNS_ZONE_ID, "11"),
+        (PULL_ZONE_ID, "27"),
+        (DNS_TARGET, "demo.b-cdn.net"),
+    ]);
+    let config = host(&env).unwrap();
+    assert!(config.integrated.is_some());
+    assert!(!format!("{config:?}").contains("synthetic-private-value"));
+    for key in [
+        API_KEY,
+        DNS_ZONE_ID,
+        PULL_ZONE_ID,
+        DNS_TARGET,
+        TRUSTED_HTTP_ZONE,
+    ] {
+        let mut partial = env.clone();
+        partial.remove(key);
+        assert!(host(&partial).is_err());
+    }
+    for (key, value) in [
+        (API_KEY, "private\r\nvalue"),
+        (API_KEY_FILE, "/data/key"),
+        (DNS_ZONE_ID, "0"),
+        (PULL_ZONE_ID, "01"),
+        (DNS_TARGET, "cdn.example.com"),
+        (DNS_TARGET, "a.b.b-cdn.net"),
+        (TRUSTED_HTTP_ZONE, "apps.example.com"),
+    ] {
+        let mut bad = env.clone();
+        bad.insert(key, value);
+        assert!(host(&bad).is_err(), "{key}");
+    }
+    env.remove(API_KEY);
+    env.insert(API_KEY_FILE, "relative");
+    assert!(host(&env).is_err());
+    env.insert(API_KEY_FILE, "/data/provision-api-key");
+    assert!(host(&env).is_ok());
+}

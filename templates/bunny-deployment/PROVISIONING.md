@@ -1,6 +1,6 @@
 # Provisioning boundary, ownership and permissions
 
-This is the O04 contract for the Bunny Hole deployment template. Claims that depend on
+This is the provisioning contract for the Bunny Hole deployment template. Claims that depend on
 Bunny's live behavior carry a status. **VERIFIED (2026-12-12)** rows were exercised in
 an authorized live probe on a Bunny trial account: a throwaway Magic Containers app with
 the template's resource shape (one region, autoscaling 1/1, two CDN endpoints, one
@@ -21,25 +21,72 @@ Nothing here authorizes a live operation.
   and may not include the management hostname. No separate connector hostname exists.
 - `/healthz` probes and operational settings (JSON logs, request timeout) are
   Terraform-owned container configuration, not public routing inputs.
-- No credential reaches the host container environment.
+- Terraform passes public settings and, in integrated mode, a private-file path.
 
-## Two credential domains
+## Credential domains
 
 | Domain                         | Holds                                            | Runs where                                                              | Never reachable from                                             |
 | ------------------------------ | ------------------------------------------------ | ----------------------------------------------------------------------- | ---------------------------------------------------------------- |
 | Terraform operator (this repo) | `BUNNYNET_PLAN/BOOTSTRAP/APPLY_KEY`, state token | Manual, default-branch, `production`-environment workflows              | Pull-request jobs, host, connector, agent commands               |
 | Provisioning worker (separate) | One scoped worker key                            | Its own deployment, private runtime secret store (delivered by a human) | This repo's workflows and variables, host, connector, CI, agents |
+| Integrated host provisioning   | One scoped host provisioning key                 | Host runtime only, from a private file provided by the operator         | Terraform state/inputs, workflows, connector, CI, agents         |
 
 The worker key is **not** a Terraform variable, workflow secret or environment variable
 of this template. Terraform accepts only `worker_key_scopes`, a public declaration of
 what the human created, so reviewers can diff it. `check_contract.py` fails if a
 workflow references a worker credential or a credential variable is declared.
 
+## Integrated host setup
+
+1. Complete bootstrap and Pull Zone adoption, converge the application Pull Zone
+   policy, and confirm the exact application CDN hostname from the handoff. Use a
+   released host image that supports integrated provisioning and key-file loading.
+2. In your private operator environment, create one scoped key with
+   `DnsZone.Read` and `DnsZone.Update` selected only for the site DNS zone, and
+   `PullZone.Read` and `PullZone.Update` selected only for the application Pull
+   Zone. Give the key an expiry, and use an IP allowlist if deployment egress has
+   been verified stable. The selected DNS grant spans the apex, management record,
+   and all other DNS records and settings; the selected Pull Zone grant spans all
+   its hostnames, TLS and delivery settings. Keep the management Pull Zone out of
+   scope. Use reviewed setup or the separate worker if this residual authority is
+   unacceptable.
+3. Before enabling the mode, use a privately operated volume provisioning path to
+   place the key in `/data/provision-api-key` on the existing persistent volume.
+   The regular file must be owned and readable by the host UID 65532, with mode
+   `0600`. Keep its contents out of shell arguments, terminal output, Terraform,
+   workflow secrets and any shared logs or backups. Restrict any volume backup that
+   contains the key as credential material.
+4. Commit the public inputs in the [deployment README](README.md#automatic-http-hostname-provisioning)
+   and use the protected full plan and apply. Terraform supplies
+   `BUNNY_HOLE_PROVISION_DNS_ZONE_ID`, `BUNNY_HOLE_PROVISION_PULL_ZONE_ID`,
+   `BUNNY_HOLE_PROVISION_DNS_TARGET`, and `BUNNY_HOLE_TRUSTED_HTTP_ZONE`
+   together with `BUNNY_HOLE_PROVISION_API_KEY_FILE=/data/provision-api-key`.
+   Confirm host readiness and an owner-approved test hostname before treating the
+   setup as verified. Leave the feature disabled until the private file is in place.
+
+Bunny documents [manual environment settings](https://bunny.net/docs/magic-containers/environment-variables)
+as name/value pairs. Adding a literal `BUNNY_HOLE_PROVISION_API_KEY` to that list on a
+Terraform-managed app risks provider refresh copying the value into state or planning a
+configuration change that removes it. No provider-managed secret reference has been
+verified for this template. The standard [Bunny console](https://bunny.net/docs/magic-containers/console)
+requires a shell and the released host image is distroless. The template supplies no
+private file upload path. If your Magic Containers environment has no approved way to
+preload the file, keep integrated mode disabled here. Outside Terraform, a host
+running under a supervisor with private secret injection can supply
+`BUNNY_HOLE_PROVISION_API_KEY` directly instead of the file variable.
+
+Rotate by privately replacing the key file with the same ownership and mode, then
+restarting the host and confirming provisioning works before revoking the old key.
+Use a separately reviewed change to remove the public configuration when disabling
+provisioning. Keep existing Terraform exact names out of changes that would transfer
+their ownership to the runtime. Integrated mode may reuse compatible exact DNS and
+TLS resources read-only. Conflicting resources require operator review.
+
 ## Queue and API boundary
 
-The host never calls Bunny and never holds a Bunny key. It submits intents; the worker
-alone talks to Bunny. The worker is deployed separately (its implementation and
-deployment resources are work order O06, not this template).
+With the optional external worker configured, the host submits intents and the
+separately deployed worker alone calls Bunny. The template supplies only the worker's
+public key and delegated zone to the host.
 
 ```text
 host --(authenticated, versioned intent)--> queue/API --> worker --> Bunny API
@@ -69,8 +116,9 @@ unknown. Results returned to the host contain status and non-secret IDs only.
 | Pull Zone hostnames and managed TLS (listed names)        | Terraform                           | `prevent_destroy`                                                             | **VERIFIED** via API: hostname add, managed TLS, force SSL; provider resource path **UNVERIFIED** |
 | DNS records in `dns_zone_domain` (optional)               | Terraform                           | `prevent_destroy`                                                             | Verified by static test                                                                           |
 | Management and application hostnames/records | Terraform (reserved)                | as above; excluded from worker zone by precondition                           | Verified by Terraform test                                                                        |
-| DNS records inside `worker_dns_zone_domain`               | Provisioning worker (ledger-backed) | Worker ledger ownership check; Terraform excludes the zone from `dns_records` | Worker side not implemented (O06)                                                                 |
-| Worker-created application hostnames/TLS                  | Provisioning worker                 | Ledger ownership check                                                        | Not implemented (O06); permission **VERIFIED** (see residual authority)                           |
+| Dynamic exact DNS records and hostnames for integrated provisioning | Bunny Hole host | Ownership evidence; conflicting resources require operator review | Live hosted behavior **UNVERIFIED** |
+| DNS records inside `worker_dns_zone_domain`               | Provisioning worker (ledger-backed) | Worker ledger ownership check; Terraform excludes the zone from `dns_records` | Separate worker deployment is operator-managed                                                                 |
+| Worker-created application hostnames/TLS                  | Provisioning worker                 | Ledger ownership check                                                        | Worker deployment is operator-managed; permission **VERIFIED** (see residual authority)                           |
 | Terraform state                                           | Operator-held backend               | Backend access control; never an artifact                                     | Human-configured                                                                                  |
 | Worker key, Terraform keys, owner private key             | Human operator                      | Secret stores only                                                            | Not in repo by scan                                                                               |
 
@@ -131,7 +179,8 @@ unknown. Results returned to the host contain status and non-secret IDs only.
 | Terraform apply key                      | `MagicContainers.Read`/`Update`, `PullZone.Read`/`Update`, `DnsZone.Read`/`Update` | Selected app, both Pull Zones, one zone                       | **VERIFIED** via API (records, hostnames, certificates); full template apply **UNVERIFIED**                                    |
 | Image-update key (optional workflow)     | `MagicContainers.Read`/`Update`                                                    | Selected app                                                  | **VERIFIED**: provider image update succeeded; also grants writes to the app's generated Pull Zones                            |
 | Provisioning worker key                  | `DnsZone.Read`/`Update`, `PullZone.Read`/`Update`                                  | `dnszone` = exactly `worker_dns_zone_id`; `pullzone` = application | **VERIFIED**: other zone, other Pull Zone, Magic Containers, billing and keys 403; authority inside the selection is broad     |
-| Host, connector, PR CI, agents           | None                                                                               | None                                                          | Enforced by repository checks                                                                                                  |
+| Integrated host provisioning             | `DnsZone.Read`/`Update`, `PullZone.Read`/`Update`                                  | One site DNS zone and one application Pull Zone               | Provider authority is zone-wide as observed above; hosted integrated provisioning **UNVERIFIED**                               |
+| Connector, PR CI, agents                 | None                                                                               | None                                                          | Enforced by repository checks                                                                                                  |
 
 The worker key must never hold Magic Containers, account, billing, API-key or team
 permissions, `All`/`Admin` grants, or an empty (all-resources) selection;
@@ -170,10 +219,11 @@ permissions, `All`/`Admin` grants, or an empty (all-resources) selection;
 
 1. Re-check `GET /apikey/scoped/permissions` (or the dashboard) for changes since the
    2026-12-12 observations; update any row whose names or scoping differ.
-2. Create the dedicated DNS zone; record its ID as `worker_dns_zone_id`.
-3. Create the three Terraform keys and the separate worker key privately, with expiry
-   and (where possible) IP allowlist; store them only in their secret stores. Declare
-   the chosen scopes in `worker_key_scopes` for review.
+2. For integrated mode, follow [Integrated host setup](#integrated-host-setup). For the
+   separate worker, create its dedicated DNS zone and record its ID in `worker_dns_zone_id`.
+3. Create the three Terraform keys and any selected runtime key privately, with
+   expiry and, when possible, an IP allowlist. Declare the separate worker's scopes
+   in `worker_key_scopes` for review.
 4. Create the protected `production` environment (required reviewers, default-branch
    only, no admin bypass) before storing any Terraform key there.
 5. Authorize each live plan, apply, import and rotation explicitly.

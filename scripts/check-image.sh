@@ -60,6 +60,10 @@ image_id=$(docker inspect --format '{{.Image}}' "$container")
 test "$(docker run --rm "$image_id" --version)" = "bunny-hole-host $version"
 test "$(docker image inspect --format '{{.Config.User}}' "$image_id")" = 65532:65532
 docker cp "$container:/usr/share/licenses/webpki-roots/LICENSE" - | tar -xO | cmp - third_party/webpki-roots.LICENSE
+if docker logs "$container" 2>&1 | grep -q 'bnyscpd_'; then
+  echo 'Provisioning credential reached host logs' >&2
+  exit 1
+fi
 echo 'Host image served discovery only on the management socket'
 if [ "$#" -ge 1 ]; then
   printf '%s\n' "$image_id" > "$1"

@@ -19,4 +19,4 @@ opt-in. Use the [deployment template](../templates/bunny-deployment/README.md) a
    restore the matching snapshot and image together. Recheck identity and grants before
    reconnecting. Never run two instances during cutover.
 
-Keep Bunny account credentials in provisioning tools. The running tunnel needs no Bunny API token.
+Keep account credentials off the host. For [automatic HTTP names](provisioning.md) use a scoped runtime key. Static and isolated deployments need no host token.

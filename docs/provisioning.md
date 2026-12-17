@@ -1,15 +1,59 @@
-# Route provisioning worker (O06)
+# Automatic HTTP names on Bunny
 
-The host does not hold a Bunny API key or call provider APIs. It submits a signed,
-versioned intent to a separately deployed worker. The worker's provider credential is
-loaded by that worker's private runtime secret store. It is not part of the host API,
-connector configuration, CI, intent, result, database ledger, or logs.
+For a single-host installation, let the Rust host call Bunny's APIs for the
+site DNS zone and the application Pull Zone. No wildcard, child zone, shell,
+Bunny CLI or second deployment is needed for integrated publication.
 
-The [standalone worker](provision-worker.md) polls the host for live routes.
-It publishes exact names through the [Bunny adapter](../src/provision/bunny.rs).
-The deployed protocol supports Ensure only. Stopping a tunnel removes dispatch
-authority and retains provider resources. Release below describes the ledger
-contract tested with a fake provider. It is unavailable through the host feed.
+## Configure once
+
+1. Configure the application Pull Zone to preserve Host, bypass caching and
+   forward to the application listener. Keep dashboard traffic on the management
+   Pull Zone. Record the application zone ID and its managed CDN hostname.
+2. In Bunny, create a scoped key with **DnsZone.Read** and **DnsZone.Update**
+   for the selected DNS zone and **PullZone.Read** and **PullZone.Update** for
+   the application Pull Zone only. Do not use an account key. Host compromise
+   exposes write access to the whole selected DNS zone, including management
+   records. Use the [isolated worker](provision-worker.md) if that is unacceptable.
+3. Set the following host environment variables using your resource IDs.
+
+```sh
+BUNNY_HOLE_DOMAIN=example.com
+BUNNY_HOLE_TRUSTED_HTTP_ZONE=example.com
+BUNNY_HOLE_PROVISION_DNS_ZONE_ID=123
+BUNNY_HOLE_PROVISION_PULL_ZONE_ID=456
+BUNNY_HOLE_PROVISION_DNS_TARGET=example.b-cdn.net
+```
+
+Supply exactly one credential privately. Prefer `BUNNY_HOLE_PROVISION_API_KEY_FILE`
+pointing to an absolute, owner-only 0600 regular file preloaded for UID 65532.
+Alternatively set `BUNNY_HOLE_PROVISION_API_KEY` through private runtime configuration.
+Anyone with access to container settings or Terraform state may be able to read an
+environment value. Never put it in a tracked file, agent input, CLI arguments,
+Terraform or logs. Leave `BUNNY_HOLE_PROVISION_PUBLIC_KEY` unset.
+
+4. Approve the trusted HTTP zone in **Devices**. Existing approvals retain their
+   terms. Run `bunny-hole http 3000 --name demo` with the connector running.
+   Check `bunny-hole status <request-id>` until serving. Then test
+   `https://demo.example.com` with a known response from your local app.
+
+## What happens
+
+The host checks a live temporary loopback HTTP request, then creates a marked
+CNAME, registers the exact custom hostname and asks Bunny to issue its free
+certificate. DNS propagation and certificate issuance can take time. Until
+the public CNAME and verified HTTPS probe succeed, the host returns 404
+without contacting the local service. A pre-existing unmarked CNAME pointing
+to the configured target and an already certified matching custom hostname
+can be used read-only. Conflicts block publication. Inspect DNS, the application
+Pull Zone, key permissions and the host ledger before stopping and retrying.
+
+Stopping or revoking a route ends dispatch, including when a provider operation
+is in flight. It retains DNS and HTTPS resources. Treat all trusted devices in
+one zone as sharing available names. Keep stable identities on exact grants.
+Budget for cumulative names, certificate quotas and API usage. Include
+`publication.sqlite3` in the stopped host's private state backup.
+The host only issues Ensure operations. Release below describes the separate
+ledger contract. No automatic provider deletion occurs in either deployment.
 
 ## Intent contract
 

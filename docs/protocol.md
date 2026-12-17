@@ -76,3 +76,8 @@ The [wire tests](../src/udp/wire.rs) cover framing and the
 A stop command can wait up to 250 ms for the database job permit and then
 500 ms for the store lock. This wait precedes the transaction and the
 current-session check. Busy replies never trigger automatic write retries.
+
+Integrated publication adds an optional `publication` field to the internal
+HTTP attachment and status reply. Pending and Blocked leases never dispatch
+to a local origin. A matching request and session generation are required to
+clear the gate. Use the matching connector for integrated mode.

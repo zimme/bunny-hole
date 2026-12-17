@@ -12,6 +12,11 @@ use std::path::PathBuf;
 
 use crate::identity::{PublicKey, descriptor::is_canonical_origin};
 
+pub const API_KEY: &str = "BUNNY_HOLE_PROVISION_API_KEY";
+pub const API_KEY_FILE: &str = "BUNNY_HOLE_PROVISION_API_KEY_FILE";
+pub const DNS_ZONE_ID: &str = "BUNNY_HOLE_PROVISION_DNS_ZONE_ID";
+pub const PULL_ZONE_ID: &str = "BUNNY_HOLE_PROVISION_PULL_ZONE_ID";
+pub const DNS_TARGET: &str = "BUNNY_HOLE_PROVISION_DNS_TARGET";
 pub const TRUSTED_HTTP_ZONE: &str = "BUNNY_HOLE_TRUSTED_HTTP_ZONE";
 pub const PROVISION_PUBLIC_KEY: &str = "BUNNY_HOLE_PROVISION_PUBLIC_KEY";
 pub const DOMAIN: &str = "BUNNY_HOLE_DOMAIN";
@@ -47,6 +52,7 @@ pub enum Invalid {
     InvalidPorts,
     NotAuthority,
     ConflictingQuicCredentials,
+    InvalidPublication,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,12 +74,92 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+#[derive(Clone, Eq, PartialEq)]
+pub struct IntegratedConfig {
+    pub(crate) key: Option<zeroize::Zeroizing<String>>,
+    pub(crate) key_file: Option<PathBuf>,
+    pub(crate) dns_zone_id: u64,
+    pub(crate) config: crate::provision::WorkerConfig,
+}
+
+impl fmt::Debug for IntegratedConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IntegratedConfig([redacted])")
+    }
+}
+
+impl IntegratedConfig {
+    fn parse(
+        get: &impl Fn(&str) -> Option<String>,
+        domain: &str,
+        zone: Option<&str>,
+        isolated: bool,
+    ) -> Result<Option<Self>, ConfigError> {
+        let key = optional(get, API_KEY)?.map(zeroize::Zeroizing::new);
+        let file = optional(get, API_KEY_FILE)?;
+        let dns = optional(get, DNS_ZONE_ID)?;
+        let pull = optional(get, PULL_ZONE_ID)?;
+        let target = optional(get, DNS_TARGET)?;
+        if key.is_none() && file.is_none() && dns.is_none() && pull.is_none() && target.is_none() {
+            return Ok(None);
+        }
+        let invalid = |name| ConfigError::Invalid(name, Invalid::InvalidPublication);
+        if isolated || zone != Some(domain) {
+            return Err(invalid(TRUSTED_HTTP_ZONE));
+        }
+        if key.is_some() == file.is_some()
+            || key
+                .as_ref()
+                .is_some_and(|s| s.len() > 512 || !s.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return Err(invalid(API_KEY));
+        }
+        let key_file = file.map(|s| absolute(API_KEY_FILE, &s)).transpose()?;
+        let id = |name, s: Option<String>| {
+            let value = s.ok_or(ConfigError::Missing(name))?;
+            value
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0 && *n <= i64::MAX as u64 && n.to_string() == value)
+                .ok_or_else(|| invalid(name))
+        };
+        let dns_zone_id = id(DNS_ZONE_ID, dns)?;
+        let application_pull_zone_id = id(PULL_ZONE_ID, pull)?.to_string();
+        let dns_target = target.ok_or(ConfigError::Missing(DNS_TARGET))?;
+        if !valid_domain(&dns_target)
+            || !matches!(
+                dns_target.split_once('.'),
+                Some((_, "b-cdn.net" | "bunny.run"))
+            )
+        {
+            return Err(invalid(DNS_TARGET));
+        }
+        let config = crate::provision::WorkerConfig {
+            integrated: true,
+            zone_domain: domain.into(),
+            management_hostname: format!("bunny-hole.{domain}"),
+            application_pull_zone_id,
+            dns_target,
+        };
+        config
+            .validate_hostname(&format!("a.{domain}"))
+            .map_err(|_| invalid(TRUSTED_HTTP_ZONE))?;
+        Ok(Some(Self {
+            key,
+            key_file,
+            dns_zone_id,
+            config,
+        }))
+    }
+}
+
 /// Host settings. One region, one host instance: there is no replica setting.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostConfig {
     /// Owner domain such as `example.com`; the apex stays free.
     pub domain: String,
     pub trusted_http_zone: Option<String>,
+    pub integrated: Option<IntegratedConfig>,
     pub provision_public_key: Option<PublicKey>,
     pub state_dir: PathBuf,
     /// Dashboard, API and connector upgrade listener.
@@ -167,7 +253,12 @@ impl HostConfig {
         APPLICATION_LISTEN,
         OWNER_PUBLIC_KEY,
     ];
-    pub const KEYS: [&'static str; 18] = [
+    pub const KEYS: [&'static str; 23] = [
+        API_KEY,
+        API_KEY_FILE,
+        DNS_ZONE_ID,
+        PULL_ZONE_ID,
+        DNS_TARGET,
         TRUSTED_HTTP_ZONE,
         PROVISION_PUBLIC_KEY,
         DOMAIN,
@@ -358,7 +449,14 @@ impl HostConfig {
             }
             _ => return Err(ConfigError::Invalid(QUIC_LISTEN, Invalid::IncompleteQuic)),
         };
+        let integrated = IntegratedConfig::parse(
+            &get,
+            &domain,
+            trusted_http_zone.as_deref(),
+            provision_public_key.is_some(),
+        )?;
         Ok(Self {
+            integrated,
             domain,
             trusted_http_zone,
             provision_public_key,

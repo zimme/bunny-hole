@@ -46,7 +46,7 @@ that switch disabled pending hosted acceptance. Connector WSS works independentl
 ## Optional trusted HTTP names
 
 Set `BUNNY_HOLE_TRUSTED_HTTP_ZONE` to the site domain for preconfigured
-names, or one delegated child for isolated publishing. Existing devices need
+names or [integrated Bunny DNS and HTTPS](provisioning.md), or one delegated child for isolated publishing. Existing devices need
 **Add access** and a fresh passkey approval. Set `BUNNY_HOLE_PROVISION_PUBLIC_KEY`
 only for a [dedicated worker](provision-worker.md). Leave both unset for exact
 grants only. A serving lease means forwarding is active. Public DNS and TLS

@@ -20,7 +20,11 @@ supply an upstream address. See [protocol](protocol.md) and [configuration](conf
 
 The single host owns sessions and exact hostname bindings. An owner may grant a
 device temporary loopback HTTP access within a configured zone. For preconfigured
-DNS this needs no publisher. For new DNS names a [separate worker](provision-worker.md)
-polls the host using a pinned key, checks signed live routes and manages a dedicated
-child DNS zone and application Pull Zone. Its outage delays publication without
-changing ingress authority. The host never receives the worker's Bunny credentials.
+DNS this needs no publisher. For automatic publication the host runs one [Bunny API client](provisioning.md)
+on a dedicated thread. It rechecks active grants and session generation before
+each call, with no network operation under the host database lock. The private
+publication ledger survives restarts. Only the matching live lease can go from
+pending to serving. Existing static routes do not wait on this client.
+
+For stronger isolation the [standalone publisher](provision-worker.md) instead
+holds the credential outside the host and uses a separate child DNS zone.

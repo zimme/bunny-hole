@@ -33,7 +33,7 @@ phrase and choose an access preset before confirming with a passkey.
 
 - **Trusted** selects the displayed endpoints for one year of automatic access.
   These include configured WebSocket hostnames and public TCP and UDP ports.
-  If the host offers a [trusted HTTP zone](docs/provision-worker.md), review
+  If the host offers a [trusted HTTP zone](docs/provisioning.md), review
   that checkbox carefully. It lets the device pick new names in that zone
   without another passkey prompt. Otherwise add provisioned names explicitly.
 - **Restricted** lets you select exact names and ports, require confirmation,
@@ -47,6 +47,8 @@ its active grant count and any requests waiting for review. Expand a grant to
 inspect its limits or revoke it. **Devices to review** filters the list to
 pending enrollments and devices with outstanding requests.
 Existing grants keep their original limits. Revoke a device to end its access.
+Enable [automatic Bunny DNS and HTTPS](docs/provisioning.md) once on the host
+to publish new names without creating records or certificates by hand.
 Run `bunny-hole instructions` for offline setup and operating guidance.
 
 ```sh

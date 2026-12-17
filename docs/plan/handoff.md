@@ -379,3 +379,14 @@ and confirm dispatch stops. Check retained records and ledger before reuse.
 and [signed feed eligibility](../../src/api/server/provision.rs) cover the component
 boundaries. Hosted publication and recovery still require a dedicated zone and
 scoped worker profile. Do not assign the management zone to this worker.
+
+## RC 18 integrated Bunny publication
+
+See the [decision](../decisions/integrated-bunny-publication.md) and
+[setup](../provisioning.md). RC 17 remains the previously tested deployment.
+After protected release approval, verify the RC 18 image digest and preserve
+the DE volume. Install only the scoped DNS and application Pull Zone key
+privately. Verify a new temporary name from the enrolled connector, then
+stop it, confirm 404 and check retained resources. A public HTTPS probe
+against an existing name and simulated creation tests do not establish live
+certificate issuance. No database schema change from RC 17 is required.

@@ -81,7 +81,16 @@ pub(super) async fn poll(site: &Management, req: Request<Incoming>) -> Response<
         .await
 }
 
-fn active(
+pub(super) fn publication_id(request: &[u8; 16], generation: u64) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"bunny-hole/ensure/v1")
+        .chain_update(request)
+        .chain_update(generation.to_be_bytes())
+        .finalize()
+        .into()
+}
+
+pub(super) fn active(
     conn: &rusqlite::Connection,
     zone: &str,
     identity: &HostIdentity,
@@ -121,12 +130,7 @@ fn active(
             .chain_update(hostname.as_bytes())
             .finalize()
             .into();
-        let id = Sha256::new()
-            .chain_update(b"bunny-hole/ensure/v1")
-            .chain_update(request)
-            .chain_update(generation.to_be_bytes())
-            .finalize()
-            .into();
+        let id = publication_id(&request, generation);
         items.push(Intent {
             id,
             route_id,

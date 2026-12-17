@@ -13,7 +13,10 @@
   and ordered permissions. Use a distinct signature subject for access extensions.
   Zone access allows claiming unreserved direct children. Give it only to
   devices trusted with those names. Route quotas limit concurrent usage, not
-  cumulative DNS or certificate costs. Restrict the [worker](provision-worker.md)
+  cumulative DNS or certificate costs. Integrated publication puts the scoped
+  credential in host memory. A compromised host can change **any** record in
+  the selected DNS zone, even management DNS, and the selected application Pull Zone.
+  Pin the API destination and omit credentials from every viewer probe. Restrict the [worker](provision-worker.md)
   to dedicated resources. Provider effects already in flight can outlast revocation.
   Keep checking live authority on ingress independently of DNS and certificate state.
 - Bound reads, queues and lifetimes. Fence replaced sessions and expired leases.

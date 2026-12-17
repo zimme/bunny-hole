@@ -43,6 +43,7 @@ pub(super) async fn serve<S: ReliableSession + 'static>(
                             .await
                     {
                         Reply::ServingV1 {
+                            publication: site.application.publication(&hostname),
                             request,
                             hostname,
                             seconds,
@@ -118,6 +119,9 @@ pub(super) async fn serve<S: ReliableSession + 'static>(
                                     return commands::write(
                                         &mut stream,
                                         &Reply::ServingV1 {
+                                            publication: site
+                                                .application
+                                                .publication(host.as_str()),
                                             request,
                                             hostname: host.as_str().into(),
                                             seconds,

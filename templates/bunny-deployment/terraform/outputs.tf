@@ -169,7 +169,7 @@ output "deployment_handoff" {
 }
 
 output "ownership_inventory" {
-  description = "Secret-free resource ownership summary. Terraform owns the app, volume, endpoints, adopted Pull Zones, exact hostnames and records outside the worker zone; the provisioning worker owns only ledger-backed records inside worker_dns_zone_domain. See PROVISIONING.md."
+  description = "Secret-free resource ownership summary. Terraform owns the app, volume, endpoints, adopted Pull Zones and configured exact hostnames and DNS records. Only the selected runtime owns provider changes it creates. See PROVISIONING.md."
   value = {
     terraform = {
       application      = var.application_name
@@ -179,6 +179,12 @@ output "ownership_inventory" {
       hostnames        = sort(tolist(local.all_hostnames))
       dnsRecordKeys    = sort(keys(local.dns_records))
     }
+    integratedProvisioning = local.bunny_provision_enabled ? {
+      dnsZoneDomain = local.site_domain
+      dnsZoneId     = var.dns_zone_id
+      pullZoneId    = var.application_pullzone_id
+      dnsTarget     = var.bunny_provision_dns_target
+    } : null
     provisioningWorker = {
       dnsZoneDomain = var.worker_dns_zone_domain
       dnsZoneId     = var.worker_dns_zone_id

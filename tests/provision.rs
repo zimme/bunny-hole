@@ -7,6 +7,7 @@ use std::sync::{Arc, Barrier};
 
 fn config() -> WorkerConfig {
     WorkerConfig {
+        integrated: false,
         zone_domain: "apps.example.com".into(),
         management_hostname: "bunny-hole.example.com".into(),
         dns_target: "application.b-cdn.net".into(),

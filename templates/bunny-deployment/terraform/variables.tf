@@ -239,6 +239,34 @@ variable "dns_zone_id" {
   }
 }
 
+variable "bunny_provision_dns_target" {
+  description = "Exact generated application CDN hostname from bootstrap_handoff. Set only after policy convergence and private key installation to enable integrated Bunny provisioning."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.bunny_provision_dns_target == null ? true : (
+      length(var.bunny_provision_dns_target) <= 253 &&
+      can(regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.]b-cdn[.]net$", var.bunny_provision_dns_target))
+    )
+    error_message = "bunny_provision_dns_target must be the exact application b-cdn.net hostname from bootstrap without a scheme, port or trailing dot."
+  }
+}
+
+variable "provision_public_key" {
+  description = "Optional external worker Ed25519 public key, in lowercase hex. Requires a dedicated worker DNS zone and cannot be combined with integrated Bunny provisioning."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.provision_public_key == null ? true : (
+      can(regex("^[0-9a-f]{64}$", var.provision_public_key)) &&
+      var.provision_public_key != var.owner_public_key
+    )
+    error_message = "provision_public_key must be 64 lowercase hexadecimal characters and differ from owner_public_key."
+  }
+}
+
 variable "replica_count" {
   description = "Fixed Magic Containers instance count. Exactly 1: SQLite state and live connector sessions are process-local."
   type        = number
