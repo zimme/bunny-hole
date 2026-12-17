@@ -16,12 +16,15 @@ namespace scope and RBAC to the smallest required set.
 
 Discovery is tri-state. A successful empty list is authoritative; a malformed list or
 failed `docker`/`kubectl` call is partial or unavailable. Neither state removes a route.
-Only a complete snapshot may request cleanup. The local revision journal must be
-private, durable and shared by only one controller process per scope. Compose has no
-generation field, so the runner allocates and persists a monotonically increasing
-revision when the rendered model changes. Kubernetes uses each object's generation.
-The daemon rechecks idempotent operations on every reconcile so pending approvals can
-advance without restarting the controller.
+Only a complete snapshot may request cleanup. Ambiguous or out-of-scope Kubernetes
+objects invalidate discovery. A failed apply also defers cleanup for that cycle.
+The local revision journal must be private, durable and used by one controller process
+per scope. Compose has no generation field, so the runner persists the highest
+allocated revision across deletions. A service that reappears receives a fresh
+operation ID. Kubernetes uses each object's generation. A newer generation with the
+same exact route retains its original operation ID and advances the stale-generation
+fence. The daemon rechecks idempotent operations on every reconcile so pending approvals
+can advance without restarting the controller.
 
 ## Compose labels
 
@@ -80,7 +83,7 @@ spec:
   gatewayClassName: bunny-hole
   listeners:
     - name: web
-      hostname: "*.example.test"
+      hostname: api.example.test
       port: 443
       protocol: HTTPS
       allowedRoutes:

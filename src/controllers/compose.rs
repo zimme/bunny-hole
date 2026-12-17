@@ -52,6 +52,12 @@ pub fn parse_config(
     let mut routes = Vec::new();
     let mut errors = Vec::new();
     for (service_name, service) in services {
+        if !service.is_object() {
+            errors.push(format!(
+                "service {service_name}: configuration is malformed"
+            ));
+            continue;
+        }
         let Some(labels) = service.get("labels") else {
             continue;
         };
@@ -69,11 +75,19 @@ pub fn parse_config(
         if route_labels.is_empty() {
             continue;
         }
-        let replicas = service
-            .pointer("/deploy/replicas")
-            .and_then(Value::as_u64)
-            .unwrap_or(1);
-        if replicas != 1 {
+        let valid_scale = service
+            .get("scale")
+            .is_none_or(|value| value.as_u64() == Some(1));
+        let valid_deploy = service.get("deploy").is_none_or(|value| {
+            value.is_object()
+                && value
+                    .get("replicas")
+                    .is_none_or(|replicas| replicas.as_u64() == Some(1))
+                && value
+                    .get("mode")
+                    .is_none_or(|mode| mode.as_str() == Some("replicated"))
+        });
+        if !valid_scale || !valid_deploy {
             errors.push(format!(
                 "service {service_name}: route services must have one replica"
             ));
@@ -150,13 +164,14 @@ pub fn assign_revisions(
 ) -> Snapshot<ControllerCommand> {
     let update = |mut commands: Vec<ControllerCommand>| {
         for command in &mut commands {
-            if let Some(old) = previous.state().iter().find(|old| old.key == command.key) {
-                command.revision = if old.route == command.route {
-                    old.revision
-                } else {
-                    old.revision.saturating_add(1)
-                };
-            }
+            command.revision = previous
+                .applied
+                .get(&command.key)
+                .filter(|old| old.route == command.route)
+                .map_or_else(
+                    || previous.compose_revision.saturating_add(1),
+                    |old| old.revision,
+                );
             command.operation_id =
                 super::operation_id(&command.key, command.revision, &command.route);
         }

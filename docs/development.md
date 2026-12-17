@@ -340,6 +340,13 @@ an explicit UDP grant, and run `bunny-hole udp 8080 --public-port 3100`.
 Neither check provisions DNS or a public Anycast listener.
 
 For a persistent grant, add `--persistent` when requesting the route. Wait for
-approval and issue `bunny-hole start <request-id>`. The running connector
-retains acknowledged intent in memory and checks the host again on reconnect.
-A connector process restart requires resubmission. Stop releases the binding.
+approval and issue `bunny-hole start <request-id>`. Keep the connector state directory on a private durable volume.
+The connector records persistent requests in `persistent-v1.json` there.
+Only a started route can resume. On restart the connector checks the paired
+host, device, enrollment and exact binding, then requests fresh attachment.
+Restart never extends the original one-hour request lifetime. A prepared
+request still needs an explicit start. Stop removes local resume intent before
+requesting release. If a stop fails, check the host and retry the release.
+Temporary requests are never restored. A corrupt, exposed or foreign journal
+prevents startup. Preserve the file for diagnosis and reconcile reservations
+with the owner before replacing it or changing the pairing.

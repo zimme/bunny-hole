@@ -419,6 +419,16 @@ fn gateway_constraints_cannot_be_ignored_when_translating_routes() {
         ),
         (
             "httproutes",
+            "/items/0/spec/parentRefs/0",
+            json!({"namespace":42}),
+        ),
+        (
+            "httproutes",
+            "/items/0/spec/rules/0/backendRefs/0",
+            json!({"kind":true}),
+        ),
+        (
+            "httproutes",
             "/items/0/spec/rules/0/backendRefs/0",
             json!({"filters":[{"type":"ExtensionRef"}]}),
         ),
@@ -448,4 +458,158 @@ fn gateway_constraints_cannot_be_ignored_when_translating_routes() {
             "{resource} {pointer}"
         );
     }
+}
+
+#[test]
+fn discovery_rejects_malformed_or_ambiguous_snapshot_identities() {
+    for (resource, invalid) in [
+        ("gateways", json!({"metadata":{"namespace":"app"}})),
+        (
+            "services",
+            json!({"metadata":{"name":"api","namespace":"foreign"}}),
+        ),
+        (
+            "services",
+            json!({"metadata":{"name":"api","namespace":"app"}}),
+        ),
+        ("namespaces", json!({"metadata":{"name":"other"}})),
+    ] {
+        let mut docs = k8s_docs();
+        docs.get_mut(resource).unwrap()["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(invalid);
+        let snapshot =
+            kubernetes::parse_documents("cluster-a", "bunny", &namespaces(), &docs, vec![]);
+        assert!(!snapshot.authoritative());
+        assert!(snapshot.items().is_empty());
+    }
+}
+
+#[test]
+fn compose_invalid_service_and_replica_settings_are_never_authoritative() {
+    for service in [
+        json!(false),
+        json!({"scale":2}),
+        json!({"deploy":{"replicas":"1"}}),
+        json!({"deploy":{"mode":"global"}}),
+    ] {
+        let mut docs = compose_doc();
+        if let Some(fields) = service.as_object() {
+            docs["services"]["api"]
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.clone());
+        } else {
+            docs["services"]["api"] = service;
+        }
+        let snapshot = compose::parse_config(&docs, "sample", "example.test", 1);
+        assert!(!snapshot.authoritative());
+        assert_eq!(snapshot.items().len(), 1);
+        assert_eq!(snapshot.items()[0].key.route_name, "game");
+    }
+}
+
+#[test]
+fn unchanged_route_generation_keeps_operation_across_restart_and_fences_stale_input() {
+    let first = loopback_command("service", "api", 1);
+    let next = loopback_command("service", "api", 2);
+    let grants = BTreeSet::new();
+    let mut executor = Recording::default();
+    let mut reconciler = Reconciler::default();
+    for command in [&first, &next] {
+        reconciler.reconcile(
+            "project",
+            Snapshot::Complete(vec![command.clone()]),
+            &grants,
+            &mut executor,
+        );
+    }
+    assert_eq!(executor.applied.len(), 2);
+    assert_eq!(executor.applied[1].revision, 2);
+    assert_eq!(executor.applied[1].operation_id, first.operation_id);
+    let mut reconciler = Reconciler::from_state(reconciler.state()).unwrap();
+    let stale = reconciler.reconcile(
+        "project",
+        Snapshot::Complete(vec![first.clone()]),
+        &grants,
+        &mut executor,
+    );
+    assert!(
+        stale
+            .iter()
+            .any(|outcome| outcome.message == "stale revision")
+    );
+    assert_eq!(executor.applied.len(), 2);
+    reconciler.reconcile(
+        "project",
+        Snapshot::Complete(vec![]),
+        &grants,
+        &mut executor,
+    );
+    assert_eq!(executor.removed[0].operation_id, first.operation_id);
+}
+
+#[test]
+fn compose_reappearing_route_gets_a_new_operation_after_journal_reload() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "bunny-hole-controller-{:032x}",
+        u128::from_be_bytes(nonce)
+    ));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let journal = dir.join("journal");
+    let grants = BTreeSet::new();
+    let mut executor = Recording::default();
+    let first = loopback_command("service", "api", 1);
+    let mut reconciler = Reconciler::default();
+    for desired in [vec![first.clone()], vec![]] {
+        reconciler.reconcile_durable(
+            "project",
+            Snapshot::Complete(desired),
+            &grants,
+            &mut executor,
+            &journal,
+        );
+    }
+    let restored = bunny_hole::controllers::load_journal(&journal).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(restored.state().is_empty());
+    assert_eq!(executor.removed, vec![first.clone()]);
+    let snapshot = compose::assign_revisions(Snapshot::Complete(vec![first.clone()]), &restored);
+    assert_eq!(snapshot.items()[0].revision, 2);
+    assert_ne!(snapshot.items()[0].operation_id, first.operation_id);
+}
+
+#[test]
+fn unavailable_apply_does_not_remove_other_routes() {
+    struct Offline;
+    impl Executor for Offline {
+        type Failure = ();
+        fn apply(&mut self, _: &ControllerCommand) -> Result<ApplyState, Self::Failure> {
+            Err(())
+        }
+        fn remove(&mut self, _: &ControllerCommand) -> Result<(), Self::Failure> {
+            panic!("removal attempted during failed reconcile")
+        }
+    }
+
+    let existing = loopback_command("a", "api", 1);
+    let replacement = loopback_command("b", "other", 1);
+    let mut reconciler = Reconciler::from_state(vec![existing.clone()]).unwrap();
+    let outcomes = reconciler.reconcile(
+        "project",
+        Snapshot::Complete(vec![replacement]),
+        &BTreeSet::new(),
+        &mut Offline,
+    );
+    assert!(
+        outcomes
+            .iter()
+            .any(|outcome| outcome.condition == Condition::Degraded)
+    );
+    assert!(reconciler.state().contains(&existing));
 }

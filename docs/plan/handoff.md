@@ -1,8 +1,32 @@
 # Coordinator handoff
 
-Updated 2026-12-16. Read this with the
+Updated 2026-12-17. Read this with the
 [queue](README.md). The queue rows carry the evidence links; this page carries what the
 rows do not: decisions, open risks, human steps and working practice.
+
+## RC 19 hosted publication
+
+[RC 19](https://github.com/zimme/bunny-hole/actions/runs/50164410590) retained
+the DE host identity and accepted the previously approved connector. A fresh
+`bh19-oiqz0gyy.test.fridlund.dev` request created a marked CNAME and attached
+the hostname. The API reported a certificate while the edge still presented
+the CDN wildcard. The CLI stayed pending. After the exact Let's Encrypt
+certificate propagated, the original request reached serving without manual
+retry. HTTPS returned the origin marker with 200 and returned 404 after stop.
+The tester removed the record and hostname, removed the provisioning settings
+and revoked the temporary scoped key. The single DE instance returned ready.
+Automatic publication is disabled on that deployment until reconfigured.
+
+## After RC 19
+
+The [local session test](../../src/client/tests.rs) now restarts the host and
+then the connector, checking that an explicitly started WSS route resumes.
+The [private journal](../../src/client/commands/journal.rs) excludes temporary
+routes. Older connectors have no journal, so their in-memory requests cannot
+be recovered. [Controller tests](../../tests/controllers.rs) cover partial
+discovery and operation identity after restart. Previously deleted Compose
+entries have no historical revision in old journals. Verify hosted restart,
+private Service authorization and controller replacement before stable release.
 
 ## Local integration after RC 10
 
@@ -400,4 +424,4 @@ certificates before the edge presented them. Both requests stayed blocked
 after HTTPS propagated. The timeout is a reproducer, not a confirmed trace
 of the individual remote calls. RC 19 adds bounded read-only recovery for
 the same grant and recorded hostname. See the [provider tests](../../tests/bunny_provider.rs).
-Repeat with a fresh label and verify serving, content and post-stop 404.
+See the [completed repeat](#rc-19-hosted-publication).

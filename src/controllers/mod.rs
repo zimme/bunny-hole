@@ -109,6 +109,10 @@ pub struct ControllerCommand {
     /// Stable host operation ID; the host treats identical IDs with different
     /// contents as a conflict.
     pub operation_id: String,
+    /// Journal-only revision used for the operation when a later discovery
+    /// generation leaves the exact route unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_revision: Option<u64>,
     /// The API projection intentionally contains only route fields it accepts.
     pub route: RouteDeclaration,
 }
@@ -141,6 +145,7 @@ impl ControllerCommand {
             key,
             revision,
             operation_id,
+            operation_revision: None,
             route,
         }
     }
@@ -212,21 +217,29 @@ pub struct Outcome {
 #[derive(Default)]
 pub struct Reconciler {
     applied: BTreeMap<RouteKey, ControllerCommand>,
+    compose_revision: u64,
 }
 
 impl Reconciler {
     pub fn from_state(commands: Vec<ControllerCommand>) -> Result<Self, Error> {
-        let mut applied = BTreeMap::new();
+        let mut state = Self::default();
         for command in commands {
-            if command.revision == 0
+            let operation_revision = command.operation_revision.unwrap_or(command.revision);
+            if operation_revision == 0
+                || operation_revision > command.revision
                 || command.operation_id
-                    != operation_id(&command.key, command.revision, &command.route)
-                || applied.insert(command.key.clone(), command).is_some()
+                    != operation_id(&command.key, operation_revision, &command.route)
             {
                 return Err(Error::InvalidSnapshot("controller journal invalid".into()));
             }
+            if command.key.adapter == Adapter::Compose {
+                state.compose_revision = state.compose_revision.max(command.revision);
+            }
+            if state.applied.insert(command.key.clone(), command).is_some() {
+                return Err(Error::InvalidSnapshot("controller journal invalid".into()));
+            }
         }
-        Ok(Self { applied })
+        Ok(state)
     }
 
     pub fn state(&self) -> Vec<ControllerCommand> {
@@ -282,7 +295,9 @@ impl Reconciler {
                 || command.revision == 0
             {
                 Some((Condition::Denied, "invalid resource identity"))
-            } else if command.operation_id != operation_id(key, command.revision, &command.route) {
+            } else if command.operation_revision.is_some()
+                || command.operation_id != operation_id(key, command.revision, &command.route)
+            {
                 Some((Condition::Denied, "invalid operation identity"))
             } else if command
                 .route
@@ -329,7 +344,8 @@ impl Reconciler {
                 });
             }
         }
-        for (key, command) in &seen {
+        for (key, observed) in &seen {
+            let mut command = observed.clone();
             if let Some(old) = self.applied.get(key) {
                 if command.revision < old.revision {
                     outcomes.push(Outcome {
@@ -340,7 +356,7 @@ impl Reconciler {
                     prune_safe = false;
                     continue;
                 }
-                if command.revision == old.revision && command != old {
+                if command.revision == old.revision && command.route != old.route {
                     outcomes.push(Outcome {
                         key: key.clone(),
                         condition: Condition::Denied,
@@ -358,13 +374,21 @@ impl Reconciler {
                     prune_safe = false;
                     continue;
                 }
+                let revision = old.operation_revision.unwrap_or(old.revision);
+                command.operation_id.clone_from(&old.operation_id);
+                command.operation_revision = (revision != command.revision).then_some(revision);
             }
             // Write intent before the host side effect. A crash or uncertain reply
             // retries the same stable operation ID from this journal.
-            let journal_changed = self.applied.get(key) != Some(command);
+            let journal_changed = self.applied.get(key) != Some(&command);
             let previous = self.applied.insert(key.clone(), command.clone());
+            let previous_revision = self.compose_revision;
+            if key.adapter == Adapter::Compose {
+                self.compose_revision = self.compose_revision.max(command.revision);
+            }
             if journal_changed && journal_path.is_some_and(|path| save_journal(path, self).is_err())
             {
+                self.compose_revision = previous_revision;
                 if let Some(old) = previous {
                     self.applied.insert(key.clone(), old);
                 } else {
@@ -378,7 +402,7 @@ impl Reconciler {
                 });
                 continue;
             }
-            match executor.apply(command) {
+            match executor.apply(&command) {
                 Ok(ApplyState::Pending) => {
                     outcomes.push(Outcome {
                         key: key.clone(),
@@ -398,11 +422,14 @@ impl Reconciler {
                     condition: Condition::Denied,
                     message: "route denied by host policy",
                 }),
-                Err(_) => outcomes.push(Outcome {
-                    key: key.clone(),
-                    condition: Condition::Degraded,
-                    message: "route request unavailable",
-                }),
+                Err(_) => {
+                    prune_safe = false;
+                    outcomes.push(Outcome {
+                        key: key.clone(),
+                        condition: Condition::Degraded,
+                        message: "route request unavailable",
+                    });
+                }
             }
         }
         // Partial results may update or add observed desired routes, but never prune.
@@ -458,6 +485,8 @@ impl Reconciler {
 struct Journal {
     version: u8,
     commands: Vec<ControllerCommand>,
+    #[serde(default)]
+    compose_revision: u64,
 }
 
 /// Load the private controller journal. Any corruption is an error, never an empty
@@ -509,7 +538,10 @@ pub fn load_journal(path: &std::path::Path) -> Result<Reconciler, &'static str> 
     if journal.version != 1 {
         return Err("controller state version unsupported");
     }
-    Reconciler::from_state(journal.commands).map_err(|_| "controller state malformed")
+    let mut state =
+        Reconciler::from_state(journal.commands).map_err(|_| "controller state malformed")?;
+    state.compose_revision = state.compose_revision.max(journal.compose_revision);
+    Ok(state)
 }
 
 pub fn save_journal(path: &std::path::Path, state: &Reconciler) -> Result<(), &'static str> {
@@ -529,6 +561,7 @@ pub fn save_journal(path: &std::path::Path, state: &Reconciler) -> Result<(), &'
     let data = serde_json::to_vec(&Journal {
         version: 1,
         commands: state.state(),
+        compose_revision: state.compose_revision,
     })
     .map_err(|_| "controller state encoding failed")?;
     if data.len() > 2 * 1024 * 1024 {

@@ -34,18 +34,7 @@ fn discover_with(
     allowed_namespaces: &BTreeSet<String>,
     mut read: impl FnMut(&[&str]) -> Result<Value, String>,
 ) -> Snapshot<ControllerCommand> {
-    if allowed_namespaces.is_empty()
-        || allowed_namespaces.len() > 16
-        || allowed_namespaces.iter().any(|name| {
-            name.is_empty()
-                || name.len() > 63
-                || name.starts_with('-')
-                || name.ends_with('-')
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
-    {
+    if !valid_namespace_scope(allowed_namespaces) {
         return Snapshot::Unavailable("invalid namespace scope".into());
     }
     let mut docs = BTreeMap::new();
@@ -101,6 +90,36 @@ fn discover_with(
     parse_documents(scope, gateway_class, allowed_namespaces, &docs, Vec::new())
 }
 
+fn valid_namespace_scope(namespaces: &BTreeSet<String>) -> bool {
+    (1..=16).contains(&namespaces.len())
+        && namespaces.iter().all(|name| {
+            (1..=63).contains(&name.len())
+                && !name.starts_with('-')
+                && !name.ends_with('-')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+fn resource_identity(item: &Value, cluster_scoped: bool) -> Option<(&str, &str)> {
+    let name = item
+        .pointer("/metadata/name")?
+        .as_str()
+        .filter(|s| !s.is_empty())?;
+    if cluster_scoped {
+        return item
+            .pointer("/metadata/namespace")
+            .is_none()
+            .then_some(("", name));
+    }
+    let namespace = item
+        .pointer("/metadata/namespace")?
+        .as_str()
+        .filter(|s| !s.is_empty())?;
+    Some((namespace, name))
+}
+
 pub fn parse_documents(
     scope: &str,
     gateway_class: &str,
@@ -108,7 +127,7 @@ pub fn parse_documents(
     docs: &BTreeMap<&str, Value>,
     mut errors: Vec<String>,
 ) -> Snapshot<ControllerCommand> {
-    if scope.is_empty() || gateway_class.is_empty() || allowed_namespaces.is_empty() {
+    if scope.is_empty() || gateway_class.is_empty() || !valid_namespace_scope(allowed_namespaces) {
         return Snapshot::Unavailable("invalid Kubernetes controller configuration".into());
     }
     let required = [
@@ -128,6 +147,30 @@ pub fn parse_documents(
             .and_then(Value::as_array)
         {
             Some(items) => {
+                let cluster_scoped = kind == "namespaces";
+                let mut identities = BTreeSet::new();
+                for item in items {
+                    let Some((namespace, name)) = resource_identity(item, cluster_scoped) else {
+                        return Snapshot::Unavailable(format!("{kind} resource identity invalid"));
+                    };
+                    let scoped_name = if cluster_scoped { name } else { namespace };
+                    if !allowed_namespaces.contains(scoped_name)
+                        || !identities.insert((namespace, name))
+                    {
+                        return Snapshot::Unavailable(format!("{kind} scope or identity conflict"));
+                    }
+                    if kind == "gateways"
+                        && item
+                            .pointer("/spec/gatewayClassName")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty)
+                    {
+                        return Snapshot::Unavailable("invalid Gateway class".into());
+                    }
+                }
+                if cluster_scoped && identities.len() != allowed_namespaces.len() {
+                    errors.push("namespace list incomplete".into());
+                }
                 lists.insert(kind, items.clone());
             }
             None => errors.push(format!("{kind} list malformed")),
@@ -253,12 +296,10 @@ fn route_command(
     let parent = &refs[0];
     if parent
         .get("group")
-        .and_then(Value::as_str)
-        .is_some_and(|group| group != "gateway.networking.k8s.io")
+        .is_some_and(|group| group.as_str() != Some("gateway.networking.k8s.io"))
         || parent
             .get("kind")
-            .and_then(Value::as_str)
-            .is_some_and(|kind| kind != "Gateway")
+            .is_some_and(|kind| kind.as_str() != Some("Gateway"))
     {
         return Err(Error::InvalidRoute);
     }
@@ -268,8 +309,8 @@ fn route_command(
         .ok_or(Error::InvalidRoute)?;
     let gw_ns = parent
         .get("namespace")
-        .and_then(Value::as_str)
-        .unwrap_or(route_ns);
+        .map_or(Some(route_ns), Value::as_str)
+        .ok_or(Error::InvalidRoute)?;
     let section = parent
         .get("sectionName")
         .and_then(Value::as_str)
@@ -370,12 +411,8 @@ fn route_command(
     }
     if backend
         .get("kind")
-        .and_then(Value::as_str)
-        .is_some_and(|v| v != "Service")
-        || backend
-            .get("group")
-            .and_then(Value::as_str)
-            .is_some_and(|v| !v.is_empty())
+        .is_some_and(|v| v.as_str() != Some("Service"))
+        || backend.get("group").is_some_and(|v| v.as_str() != Some(""))
     {
         return Err(Error::InvalidRoute);
     }
@@ -385,8 +422,8 @@ fn route_command(
         .ok_or(Error::InvalidRoute)?;
     let svc_ns = backend
         .get("namespace")
-        .and_then(Value::as_str)
-        .unwrap_or(route_ns);
+        .map_or(Some(route_ns), Value::as_str)
+        .ok_or(Error::InvalidRoute)?;
     let svc_port = backend
         .get("port")
         .and_then(Value::as_u64)
@@ -516,12 +553,11 @@ fn allowed_route(
     }
     match listener
         .pointer("/allowedRoutes/namespaces/from")
-        .and_then(Value::as_str)
-        .unwrap_or("Same")
+        .map_or(Some("Same"), Value::as_str)
     {
-        "All" => true,
-        "Same" => route_ns == gw_ns,
-        "Selector" => {
+        Some("All") => true,
+        Some("Same") => route_ns == gw_ns,
+        Some("Selector") => {
             if listener
                 .pointer("/allowedRoutes/namespaces/selector")
                 .and_then(Value::as_object)

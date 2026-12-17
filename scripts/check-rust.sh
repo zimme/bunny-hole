@@ -1160,6 +1160,24 @@ sed 's/\.filter(|g| !matches!(g.spec.scope, GrantScope::HttpDynamic(_)))/.filter
 require_failed_test trusted_http_needs_a_fresh_passkey_over_the_exact_terms_and_transition --test grants
 cp src/policy/store.rs "$work/src/policy/store.rs"
 
+# Invalid controller discovery cannot be treated as authoritative.
+sed 's/if !valid_scale || !valid_deploy {/if !valid_scale \&\& !valid_deploy {/' src/controllers/compose.rs > "$work/src/controllers/compose.rs"
+require_failed_test compose_invalid_service_and_replica_settings_are_never_authoritative --test controllers
+cp src/controllers/compose.rs "$work/src/controllers/compose.rs"
+sed 's/!allowed_namespaces.contains(scoped_name)/(!allowed_namespaces.contains(scoped_name) \&\& false)/' src/controllers/kubernetes.rs > "$work/src/controllers/kubernetes.rs"
+require_failed_test discovery_rejects_malformed_or_ambiguous_snapshot_identities --test controllers
+cp src/controllers/kubernetes.rs "$work/src/controllers/kubernetes.rs"
+
+# A replacement pairing cannot inherit a prior connector's destinations.
+sed 's/saved.owner != journal.owner/false/' src/client/commands/journal.rs > "$work/src/client/commands/journal.rs"
+require_failed_test client::commands::journal::journal_requires_matching_pairing_private_file_and_explicit_start --lib
+cp src/client/commands/journal.rs "$work/src/client/commands/journal.rs"
+
+# Store contention cannot extend a worker beyond the freshness window.
+sed 's/now.duration_since(self.0) < POLICY_FRESHNESS/true/' src/api/server/listener.rs > "$work/src/api/server/listener.rs"
+require_failed_test api::server::listener::tests::sustained_contention_or_confirmed_denial_ends_the_route --lib
+cp src/api/server/listener.rs "$work/src/api/server/listener.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
 [ "$rejected" -ge 225 ] && [ "$rejected" -eq "$declared" ] || {

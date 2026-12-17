@@ -18,12 +18,41 @@ use std::{
 use tokio::{
     io::AsyncWriteExt,
     net::TcpListener,
-    sync::watch,
+    sync::{OwnedSemaphorePermit, TryAcquireError, watch},
     task::{JoinHandle, JoinSet},
-    time::Instant,
+    time::{Instant, timeout},
 };
 
 const ROUTE_LIMIT: usize = 16;
+pub(super) const POLICY_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+const POLICY_FRESHNESS: Duration = Duration::from_secs(1);
+const DISPATCH_CHECK_TIMEOUT: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DispatchState {
+    Current,
+    Busy,
+    Denied,
+}
+
+pub(super) struct PolicyWatch(Instant);
+
+impl PolicyWatch {
+    pub fn new(now: Instant) -> Self {
+        Self(now)
+    }
+
+    pub fn keep(&mut self, state: DispatchState, now: Instant) -> bool {
+        match state {
+            DispatchState::Current => {
+                self.0 = now;
+                true
+            }
+            DispatchState::Busy => now.duration_since(self.0) < POLICY_FRESHNESS,
+            DispatchState::Denied => false,
+        }
+    }
+}
 
 pub(super) fn lease_seconds(auth: &Authorization, reservation: &Reservation, now: u64) -> u64 {
     reservation
@@ -162,9 +191,17 @@ impl<S: ReliableSession + 'static> Runtime<S> {
         &self,
         f: impl FnOnce(&mut Store, &SessionHandle, u64) -> Option<T> + Send + 'static,
     ) -> Option<T> {
+        let capacity = self.site.route_jobs.clone().try_acquire_owned().ok()?;
+        self.check_with_permit(capacity, f).await
+    }
+
+    async fn check_with_permit<T: Send + 'static>(
+        &self,
+        capacity: OwnedSemaphorePermit,
+        f: impl FnOnce(&mut Store, &SessionHandle, u64) -> Option<T> + Send + 'static,
+    ) -> Option<T> {
         let db = self.site.database.store.clone();
         let handle = self.handle.clone();
-        let capacity = self.site.route_jobs.clone().try_acquire_owned().ok()?;
         tokio::task::spawn_blocking(move || {
             let _guard = capacity;
             let mut store = db.lock().ok()?;
@@ -236,11 +273,32 @@ impl<S: ReliableSession + 'static> Runtime<S> {
     }
 
     pub(super) async fn current(&self, auth: &Authorization) -> bool {
-        let a = auth.clone();
-        self.check(move |store, h, now| store.dispatch_authorization(&a, h, now).ok())
-            .await
-            .is_some()
-            && self.handle.is_current()
+        self.dispatch_state(auth).await == DispatchState::Current
+    }
+
+    pub(super) async fn dispatch_state(&self, auth: &Authorization) -> DispatchState {
+        use DispatchState::{Busy, Current, Denied};
+        if !self.handle.is_current() {
+            return Denied;
+        }
+        let capacity = match self.site.route_jobs.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(TryAcquireError::NoPermits) => return Busy,
+            Err(TryAcquireError::Closed) => return Denied,
+        };
+        let auth = auth.clone();
+        let check = self.check_with_permit(capacity, move |store, handle, now| {
+            store.dispatch_authorization(&auth, handle, now).ok()
+        });
+        let result = timeout(DISPATCH_CHECK_TIMEOUT, check).await;
+        if !self.handle.is_current() {
+            return Denied;
+        }
+        match result {
+            Ok(Some(_)) => Current,
+            Ok(None) => Denied,
+            Err(_) => Busy,
+        }
     }
 
     async fn listen(
@@ -252,7 +310,8 @@ impl<S: ReliableSession + 'static> Runtime<S> {
         expires: watch::Receiver<Instant>,
     ) {
         let mut flows = JoinSet::new();
-        let mut interval = tokio::time::interval(Duration::from_millis(500));
+        let mut policy = PolicyWatch::new(Instant::now());
+        let mut interval = tokio::time::interval(POLICY_CHECK_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let deadline = lease_ended(expires);
         tokio::pin!(deadline);
@@ -262,13 +321,13 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                 _ = cancel.cancelled() => break,
                 _ = &mut deadline => break,
                 _ = interval.tick() => {
-                    let current = tokio::select! {
+                    let state = tokio::select! {
                         biased;
-                        _ = cancel.cancelled() => false,
-                        _ = &mut deadline => false,
-                        value = self.current(&auth) => value,
+                        _ = cancel.cancelled() => DispatchState::Denied,
+                        _ = &mut deadline => DispatchState::Denied,
+                        value = self.dispatch_state(&auth) => value,
                     };
-                    if !current { break; }
+                    if !policy.keep(state, Instant::now()) { break; }
                 },
                 _ = flows.join_next(), if !flows.is_empty() => {},
                 accepted = listener.accept(), if flows.len() < 16 => {
@@ -303,5 +362,30 @@ impl<S: ReliableSession + 'static> Runtime<S> {
         }
         drop(listener);
         flows.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_busy_policy_check_keeps_the_worker_and_a_fresh_check_resets_the_window() {
+        let start = Instant::now();
+        let mut policy = PolicyWatch::new(start);
+        assert!(policy.keep(DispatchState::Busy, start + POLICY_CHECK_INTERVAL));
+        assert!(policy.keep(DispatchState::Current, start + POLICY_FRESHNESS));
+        assert!(policy.keep(
+            DispatchState::Busy,
+            start + POLICY_FRESHNESS + POLICY_CHECK_INTERVAL
+        ));
+    }
+
+    #[test]
+    fn sustained_contention_or_confirmed_denial_ends_the_route() {
+        let start = Instant::now();
+        let mut policy = PolicyWatch::new(start);
+        assert!(!policy.keep(DispatchState::Busy, start + POLICY_FRESHNESS));
+        assert!(!policy.keep(DispatchState::Denied, start));
     }
 }

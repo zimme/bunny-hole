@@ -1,5 +1,5 @@
 //! Exact-host application routing. The session task owns each lease.
-use super::listener::{Routes, Runtime, lease_seconds};
+use super::listener::{POLICY_CHECK_INTERVAL, PolicyWatch, Routes, Runtime, lease_seconds};
 use crate::client::commands::Publication;
 use crate::{
     http_bridge::{self, HttpLimits, HttpRoute, OriginScheme},
@@ -155,11 +155,19 @@ impl<S: ReliableSession + 'static> Runtime<S> {
             .site
             .activity
             .track(&auth, &self.handle, &cancel, expires.clone());
+        let runtime = self.clone();
         let task = tokio::spawn(async move {
             let _activity = activity;
             let check_policy = async {
-                while registration.0.runtime.current(&registration.0.auth).await {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                let mut policy = PolicyWatch::new(Instant::now());
+                let mut checks = tokio::time::interval(POLICY_CHECK_INTERVAL);
+                checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    checks.tick().await;
+                    let state = runtime.dispatch_state(&registration.0.auth).await;
+                    if !policy.keep(state, Instant::now()) {
+                        break;
+                    }
                 }
             };
             tokio::select! {

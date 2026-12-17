@@ -307,8 +307,11 @@ async fn exchange_once(session: &impl ReliableSession, cmd: &Command) -> io::Res
 
 // A host response cannot create a destination. The local connector remembers
 // only exact bindings requested by an authenticated local caller.
+mod journal;
 #[derive(Clone)]
 struct LocalRoute {
+    source: Command,
+    binding: String,
     attach: Command,
     persistent: bool,
     resume: bool,
@@ -316,7 +319,7 @@ struct LocalRoute {
 }
 
 #[derive(Default)]
-pub(crate) struct LocalRoutes(HashMap<RequestId, LocalRoute>);
+pub(crate) struct LocalRoutes(HashMap<RequestId, LocalRoute>, Option<journal::Journal>);
 
 impl LocalRoutes {
     fn start(
@@ -412,6 +415,8 @@ impl LocalRoute {
         };
         let until = Instant::now() + Duration::from_secs(if persistent { 3600 } else { 300 });
         Some(Self {
+            source: command.clone(),
+            binding: binding.into(),
             attach,
             persistent,
             resume: false,
@@ -570,7 +575,13 @@ async fn relay_call(
         Command::ReleaseV1 { request } => {
             if let Some(id) = RequestId::parse(request) {
                 // A failed or uncertain stop must not resume after reconnect.
-                routes.0.remove(&id);
+                if routes.0.remove(&id).is_some_and(|r| r.persistent) && routes.save().is_err() {
+                    registry.forget(&id);
+                    // Still fence the remote lease, but never acknowledge an uncertain stop.
+                    let _ = timeout(Duration::from_secs(2), exchange(session, &call.command)).await;
+                    let _ = call.reply.send(Reply::RefusedV1);
+                    return;
+                }
             }
             call.command.clone()
         }
@@ -615,10 +626,18 @@ async fn relay_call(
         if let Some(route) = routes.start(expected, id, binding, Instant::now()) {
             if status == Decision::Approved && !call.reply.is_closed() {
                 if let Some(attached) = attach(session, registry, id, route).await {
-                    if call.reply.send(attached).is_ok() {
-                        route.resume = route.persistent;
-                    } else {
+                    let persistent = route.persistent;
+                    route.resume = persistent;
+                    if persistent && routes.save().is_err() {
                         registry.forget(&id);
+                        routes.0.remove(&id);
+                        let _ = call.reply.send(Reply::RefusedV1);
+                    } else if call.reply.send(attached).is_err() {
+                        registry.forget(&id);
+                        routes.0.remove(&id);
+                        if persistent {
+                            let _ = routes.save();
+                        }
                     }
                     return;
                 }
@@ -638,7 +657,13 @@ async fn relay_call(
                 let _ = call.reply.send(Reply::BusyV1);
                 return;
             }
+            let persistent = route.persistent;
             routes.0.entry(id).or_insert(route);
+            if persistent && routes.save().is_err() {
+                routes.0.remove(&id);
+                let _ = call.reply.send(Reply::RefusedV1);
+                return;
+            }
         } else if !call.reply.is_closed()
             && let Some(attached) = attach(session, registry, id, &route).await
         {

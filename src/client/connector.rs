@@ -106,6 +106,13 @@ pub(super) async fn run_at_transport(
     ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
     let (pin, enrollment, key) = status::registration(&config.state_dir)?;
+    let owner = format!(
+        "{} {} {} {}",
+        pin.management_origin,
+        super::hex(pin.host_key.as_bytes()),
+        enrollment,
+        super::hex(key.public_key().as_bytes())
+    );
     let limits = Limits::default();
     let auth = ConnectorAuthenticator::new(
         pin.host_key,
@@ -119,7 +126,11 @@ pub(super) async fn run_at_transport(
         signals: crate::shutdown::Signals::new().map_err(|_| UNAVAILABLE)?,
         ipc: super::ipc::bind(config).map_err(|_| "private connector socket unavailable")?,
         management: &pin.management_origin,
-        routes: super::commands::LocalRoutes::default(),
+        routes: super::commands::LocalRoutes::open(
+            &config.state_dir,
+            &pin.management_origin,
+            owner,
+        )?,
         ready: Some(ready),
     };
     let retry = crate::session::ReconnectPolicy::default();

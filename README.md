@@ -4,12 +4,13 @@ Bunny Hole exposes a local service through a host you control. The `bunny-hole` 
 runs the connector. `bunny-hole-host` serves the dashboard and forwards traffic.
 Both ship together from one [Cargo package](Cargo.toml). Use matching versions.
 
-**Evaluation status.** [Hosted tests](docs/plan/handoff.md#rc-11-hosted-evaluation)
-verified temporary HTTPS and SSE through a WebSocket connector on one Bunny Magic
-Container. An opt-in viewer WebSocket echo succeeded on one exact hostname.
-Public TCP, UDP, general WebSocket support, persistent forwarding, automatic
-DNS provisioning, Compose label discovery and Kubernetes reconciliation remain
-outside the hosted support claim. See [local checks](docs/development.md),
+**Evaluation status.** On one Bunny Magic Container, [hosted checks](docs/plan/handoff.md#rc-15-trusted-device-tests)
+verified HTTPS, SSE, a WebSocket echo on an opted-in hostname, and TCP and UDP
+echoes on specific Anycast mappings. [RC 19](docs/plan/handoff.md#rc-19-hosted-publication)
+also published a fresh hostname through Bunny DNS and managed HTTPS.
+Provisioning requires scoped credentials. These observations cover one deployment.
+Connector process recovery and declarative controllers have local tests only.
+See [local checks](docs/development.md),
 [controllers](docs/controllers.md), [operations](docs/operations.md) and
 [provisioning limits](docs/provisioning.md).
 The Docker Compose files here are for development and testing.

@@ -667,6 +667,38 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         })
         .await
         .unwrap();
+        // A fresh connector has no in-memory routes. It must reauthenticate
+        // and query the host before resuming the exact locally started binding.
+        connector.abort();
+        let _ = connector.await;
+        let restarted_local = local.clone();
+        let restarted_roots = roots.clone();
+        connector = tokio::spawn(async move {
+            connector::run_at_transport(
+                &restarted_local,
+                connector::TrustSource::Discovery(restarted_roots, address),
+                address,
+                transport,
+                || {},
+            )
+            .await
+        });
+        timeout(Duration::from_secs(15), async {
+            loop {
+                if connector.is_finished() {
+                    panic!("connector restart failed: {:?}", (&mut connector).await);
+                }
+                if submit(&local, status())
+                    .await
+                    .is_ok_and(|v| v.contains("serving persist.example.test"))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
         assert!(
             submit(&local, crate::cli::parse(&["stop", request]).unwrap())
                 .await

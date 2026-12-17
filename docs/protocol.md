@@ -35,7 +35,11 @@ The [wire implementation](../src/transport.rs) defines framing and bounds.
 Use matching binaries during evaluation. Wire revisions are internal.
 
 An HTTP viewer selects only a configured hostname. The host checks route ownership
-and session state before dispatch. Preserve backpressure and propagate cancellation.
+and session state before dispatch. When a check cannot get capacity or times out
+after 250 ms, the host declines new forwarding. Existing HTTP and TCP streams
+can survive brief contention. A route worker retires when a check is still busy
+one second after its most recent successful check. Confirmed denial cancels the
+worker immediately. Preserve backpressure and propagate cancellation.
 See [HTTP tests](../tests/http_bridge.rs) and [cleanup timing](development.md#http-through-a-separate-application-cdn).
 
 ## Viewer upgrades

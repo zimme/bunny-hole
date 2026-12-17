@@ -1,5 +1,7 @@
 //! One datagram reader per session, one bounded return queue per authorized port.
-use super::listener::{Routes, Runtime, lease_seconds};
+use super::listener::{
+    DispatchState, POLICY_CHECK_INTERVAL, PolicyWatch, Routes, Runtime, lease_seconds,
+};
 use crate::{
     policy::{Destination, PublicBinding, RequestId},
     quic::{QuicError, cancel_pair},
@@ -178,29 +180,37 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                 let mut peers = HashMap::<SocketAddr, Peer>::new();
                 let mut rate = RateWindow::default();
                 let mut buf = [0; MAX - HEADER + 1];
-                let mut check = tokio::time::interval(std::time::Duration::from_millis(500));
+                let mut policy = PolicyWatch::new(Instant::now());
+                let mut check = tokio::time::interval(POLICY_CHECK_INTERVAL);
+                check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     tokio::select! {
                         biased;
                         _ = check.tick() => {
                             peers.retain(|_, peer| peer.last.elapsed() < IDLE);
-                            if !runtime.current(&decision).await {return;}
+                            let state = runtime.dispatch_state(&decision).await;
+                            if !policy.keep(state, Instant::now()) {return;}
                         },
                         packet=rx.recv()=>{
                             let Some(packet)=packet else {return;};
                             let Some((key,body))=Key::parse(&packet) else {continue;};
                             if key.request!=id || key.port!=port {continue;}
                             let Some((&address, peer)) = peers.iter_mut().find(|(_, p)| p.id == key.peer && p.last.elapsed() < IDLE) else {continue;};
+                            let state = runtime.dispatch_state(&decision).await;
+                            if !policy.keep(state, Instant::now()) {return;}
+                            if state != DispatchState::Current {continue;}
                             if !ip.is_loopback() && !peer.credit.spend(body.len()) {
                                 runtime.site.metrics.udp_limit();
                                 continue;
                             }
-                            if !runtime.current(&decision).await {return;}
                             if let Ok(size) = socket.send_to(body,address).await { runtime.site.metrics.udp_forwarded(size); }
                         },
                         result=socket.recv_from(&mut buf)=>{
                             let Ok((size,addr))=result else {return;};
                             if size>MAX-HEADER || !rate.take(Instant::now(),RATE) { runtime.site.metrics.udp_limit(); continue; }
+                            let state = runtime.dispatch_state(&decision).await;
+                            if !policy.keep(state, Instant::now()) {return;}
+                            if state != DispatchState::Current {continue;}
                             peers.retain(|_,peer|peer.last.elapsed()<IDLE);
                             if !peers.contains_key(&addr) {
                                 if peers.len()>=PEERS {runtime.site.metrics.udp_limit(); continue;}
@@ -212,7 +222,6 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                             let Some(peer)=peers.get_mut(&addr) else {continue;};
                             peer.last=Instant::now();
                             let key=Key {request:id,port,peer:peer.id};
-                            if !runtime.current(&decision).await {return;}
                             if let Some(bytes) = key.packet(&buf[..size]) && channel.send_datagram(bytes).is_ok() { peer.credit.received(size); runtime.site.metrics.udp_forwarded(size); }
                         }
                     }
