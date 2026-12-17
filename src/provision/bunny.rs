@@ -305,6 +305,21 @@ impl<R: Runner> Provider for BunnyProvider<R> {
         };
         Ok(match kind {
             ResourceKind::Tls if !host.has_certificate => Observation::Absent,
+            // Issuance can complete after the HTTP request timed out. Only an
+            // independently verified hostname receipt permits a read-only probe.
+            // This handle is never evidence of certificate ownership for removal.
+            ResourceKind::Tls
+                if config.integrated
+                    && intent.operation == super::Operation::Ensure
+                    && self.hostname_receipt.as_ref().is_some_and(|receipt| {
+                        receipt.route_id == intent.route_id
+                            && receipt.zone_id == zone
+                            && receipt.hostname == intent.hostname
+                            && receipt.id == host.id
+                    }) =>
+            {
+                Observation::Owned(format!("{}-observed", host.id))
+            }
             _ => Observation::Ambiguous,
         })
     }
@@ -334,6 +349,13 @@ impl<R: Runner> Provider for BunnyProvider<R> {
                     id: host.id,
                 });
                 Ok(Observation::Owned(id.to_owned()))
+            }
+            ResourceKind::Tls if id == format!("{}-observed", host.id) => {
+                if config.integrated && intent.operation == super::Operation::Ensure {
+                    Ok(Observation::Owned(id.to_owned()))
+                } else {
+                    Ok(Observation::Ambiguous)
+                }
             }
             ResourceKind::Tls if id == format!("{}-issued", host.id) => {
                 // The receipt records an acknowledged issuance call. It does not

@@ -47,6 +47,12 @@ to the configured target and an already certified matching custom hostname
 can be used read-only. Conflicts block publication. Inspect DNS, the application
 Pull Zone, key permissions and the host ledger before stopping and retrying.
 
+If issuance finishes after the API request times out, the integrated host
+can observe a certificate on the same recorded Pull Zone hostname ID. It
+keeps checking public DNS and HTTPS before enabling the tunnel. This
+observation never authorizes certificate removal. An ambiguous or changed
+hostname remains blocked.
+
 Stopping or revoking a route ends dispatch, including when a provider operation
 is in flight. It retains DNS and HTTPS resources. Treat all trusted devices in
 one zone as sharing available names. Keep stable identities on exact grants.

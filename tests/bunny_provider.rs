@@ -456,6 +456,15 @@ fn existing_pull_hostname_blocks_new_dns_in_shared_zone() {
 
 #[test]
 fn shared_zone_creates_exact_dns_hostname_then_certificate_and_probes_before_ready() {
+    exercise_publication(false);
+}
+
+#[test]
+fn issuance_timeout_with_verified_hostname_waits_for_edge_without_reissuing() {
+    exercise_publication(true);
+}
+
+fn exercise_publication(delayed: bool) {
     use bunny_hole::provision::{Authority, Error, Ledger, Outcome, reconcile};
     struct Approved;
     impl Authority for Approved {
@@ -481,14 +490,39 @@ fn shared_zone_creates_exact_dns_hostname_then_certificate_and_probes_before_rea
     runner.json(pending.clone());
     runner.json(pending.clone());
     runner.json(pending);
-    runner.output(0, "");
-    runner.json(issued.clone());
+    if delayed {
+        runner.timeout();
+        runner.json(issued.clone());
+        runner.json(issued.clone());
+        runner.output(0, CNAME);
+        runner.timeout();
+        runner.json(dns(&[record(&intent)]));
+        runner.json(issued.clone());
+        runner.json(issued.clone());
+    } else {
+        runner.output(0, "");
+        runner.json(issued.clone());
+    }
     runner.json(issued);
     runner.output(0, CNAME);
     runner.output(0, "404");
     let key = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
     let ledger = Ledger::in_memory().unwrap();
     let signed = intent.sign(&key);
+    if delayed {
+        assert!(matches!(
+            reconcile(
+                &config,
+                &ledger,
+                &signed,
+                &key.verifying_key(),
+                &mut provider,
+                &mut Approved,
+                99
+            ),
+            Ok(Outcome::RetryAt(100))
+        ));
+    }
     for now in [100, 101] {
         assert_eq!(
             reconcile(
@@ -520,5 +554,52 @@ fn shared_zone_creates_exact_dns_hostname_then_certificate_and_probes_before_rea
             "/pullzone/27/addHostname",
             "/pullzone/loadFreeCertificate?hostname=app.tunnel.example.com"
         ]
+    );
+}
+
+#[test]
+fn observed_certificate_requires_unchanged_hostname_and_cannot_authorize_deletion() {
+    let (mut provider, runner, mut config, mut intent) = fixture();
+    config.integrated = true;
+    config.management_hostname = format!("bunny-hole.{}", config.zone_domain);
+    let issued = pull(Some((41, true, None)));
+    runner.json(issued.clone());
+    assert_eq!(
+        provider.observe_marker(ResourceKind::Tls, &config, &intent),
+        Ok(Observation::Ambiguous)
+    );
+    runner.json(issued.clone());
+    assert_eq!(
+        provider.observe_id(ResourceKind::Hostname, &config, &intent, "41"),
+        Ok(Observation::Owned("41".into()))
+    );
+    runner.json(pull(Some((42, true, None))));
+    assert_eq!(
+        provider.observe_marker(ResourceKind::Tls, &config, &intent),
+        Ok(Observation::Ambiguous)
+    );
+    runner.json(issued.clone());
+    assert_eq!(
+        provider.observe_marker(ResourceKind::Tls, &config, &intent),
+        Ok(Observation::Owned("41-observed".into()))
+    );
+    intent.operation = Operation::Release;
+    runner.json(issued.clone());
+    assert_eq!(
+        provider.observe_id(ResourceKind::Tls, &config, &intent, "41-observed"),
+        Ok(Observation::Ambiguous)
+    );
+    runner.json(issued);
+    assert_eq!(
+        provider.delete(ResourceKind::Tls, &config, &intent, "41-observed"),
+        Err(ProviderError::InvalidResponse)
+    );
+    assert!(
+        runner
+            .0
+            .borrow()
+            .calls
+            .iter()
+            .all(|(_, args)| args[1] == "GET")
     );
 }

@@ -37,6 +37,13 @@ require_failed_test() {
 }
 rejected=0
 
+# An asynchronous certificate must stay on the recorded hostname and is never deletable.
+sed 's/\&\& receipt.id == host.id/\&\& true/' src/provision/bunny.rs > "$work/src/provision/bunny.rs"
+require_failed_test observed_certificate_requires_unchanged_hostname_and_cannot_authorize_deletion --test bunny_provider
+sed 's/if config.integrated \&\& intent.operation == super::Operation::Ensure {/if config.integrated {/' src/provision/bunny.rs > "$work/src/provision/bunny.rs"
+require_failed_test observed_certificate_requires_unchanged_hostname_and_cannot_authorize_deletion --test bunny_provider
+cp src/provision/bunny.rs "$work/src/provision/bunny.rs"
+
 # Integrated publication must be fenced at the provider and at viewer dispatch.
 sed 's/if self.id == \*id/if true/' src/api/server/application.rs > "$work/src/api/server/application.rs"
 require_failed_test api::server::application::publication_is_bound_to_the_attached_request_and_generation --lib
@@ -1155,8 +1162,8 @@ cp src/policy/store.rs "$work/src/policy/store.rs"
 
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 223 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 223), ran $rejected" >&2
+[ "$rejected" -ge 225 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 225), ran $rejected" >&2
   exit 1
 }
 

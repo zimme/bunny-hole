@@ -390,3 +390,14 @@ privately. Verify a new temporary name from the enrolled connector, then
 stop it, confirm 404 and check retained resources. A public HTTPS probe
 against an existing name and simulated creation tests do not establish live
 certificate issuance. No database schema change from RC 17 is required.
+
+## RC 18 hosted test and RC 19 recovery
+
+RC 18 preserved the DE host identity. An existing certified name forwarded
+the expected response and returned 404 after release. For two fresh names
+the host created exact marked records and Bunny hostnames. Bunny reported
+certificates before the edge presented them. Both requests stayed blocked
+after HTTPS propagated. The timeout is a reproducer, not a confirmed trace
+of the individual remote calls. RC 19 adds bounded read-only recovery for
+the same grant and recorded hostname. See the [provider tests](../../tests/bunny_provider.rs).
+Repeat with a fresh label and verify serving, content and post-stop 404.
