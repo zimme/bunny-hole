@@ -346,3 +346,30 @@ fn public_ports_are_exact_separate_and_opt_in() {
         }
     }
 }
+
+#[test]
+fn provisioning_requires_a_separate_key_and_dedicated_child_zone() {
+    let mut env = host_env();
+    env.insert(
+        PROVISION_PUBLIC_KEY,
+        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+    );
+    assert!(host(&env).is_err());
+    for name in [
+        "example.com",
+        "bunny-hole.example.com",
+        "other.net",
+        "nested.apps.example.com",
+        "quic.example.com",
+    ] {
+        env.insert(TRUSTED_HTTP_ZONE, name);
+        assert!(host(&env).is_err());
+    }
+    env.insert(TRUSTED_HTTP_ZONE, "apps.example.com");
+    assert!(host(&env).is_ok());
+    env.insert(PROVISION_PUBLIC_KEY, env[OWNER_PUBLIC_KEY]);
+    assert!(host(&env).is_err());
+    env.remove(PROVISION_PUBLIC_KEY);
+    env.insert(TRUSTED_HTTP_ZONE, "example.com");
+    assert!(host(&env).is_ok());
+}

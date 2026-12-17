@@ -81,8 +81,9 @@
                 <button id="approval-trusted" type="button">Trusted</button>
                 <button id="approval-restricted" type="button">Restricted</button>
               </div>
-              <p>Trusted selects every available endpoint listed below for automatic access for one year. Restricted lets you choose individual endpoints and limits. New endpoints need a separate review.</p>
+              <p>Trusted selects every available endpoint listed below for automatic access for one year. Restricted lets you choose individual endpoints and limits. New ports need a separate review.</p>
               <p id="approval-scope-help">Choose up to 16 exact scopes. Use a suggested scope or enter an HTTP hostname routed to this host. A hostname or port may already be in use. Routes can reach only loopback destinations.</p>
+              <label class="check" id="approval-dynamic-choice" hidden><input type="checkbox" id="approval-dynamic"><span id="approval-dynamic-label"></span></label>
               <div id="approval-scopes"></div>
               <label for="approval-host">Add an exact HTTP hostname</label>
               <div class="approval-add-scope">

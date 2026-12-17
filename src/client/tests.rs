@@ -97,6 +97,8 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         state_dir: dir.join("host"),
         management_listen: target,
         application_listen: app_listen,
+        trusted_http_zone: None,
+        provision_public_key: None,
         websocket_hosts: ["api.example.test".to_owned()].into_iter().collect(),
         public_http: transport == crate::identity::descriptor::Transport::Wss,
         owner_public_key: PublicKey::from_slice(

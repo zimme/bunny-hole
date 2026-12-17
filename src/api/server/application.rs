@@ -8,7 +8,7 @@ use crate::{
     stream::{ReliableSession, ReliableStream, StreamError},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     future::Future,
     io,
     num::NonZeroU16,
@@ -46,6 +46,7 @@ struct Lease {
     runtime: Arc<dyn HttpSessionRuntime>,
     auth: Authorization,
     cancel: CancelToken,
+    dynamic_http: bool,
 }
 struct Registration(Arc<Lease>, Arc<super::Management>, String);
 impl Drop for Registration {
@@ -88,11 +89,20 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                 // The store lock serializes all publishers. Readers recheck durable
                 // readiness under that same lock before opening a stream. Never
                 // hold the application registry lock during a SQLite operation.
+                let dynamic_http = store
+                    .reader()
+                    .query_row(
+                        "SELECT dynamic_http FROM grants WHERE id = ?1",
+                        [auth.grant().as_bytes().as_slice()],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .ok()?;
                 let site = runtime.site.clone();
                 let lease = Arc::new(Lease {
                     runtime: runtime.clone(),
                     auth,
                     cancel,
+                    dynamic_http,
                 });
                 {
                     let mut map = site.application.0.lock().ok()?;
@@ -137,11 +147,20 @@ impl<S: ReliableSession + 'static> Runtime<S> {
         Some(seconds)
     }
 }
+fn viewer_route(
+    name: &str,
+    dynamic_http: bool,
+    websocket_hosts: &BTreeSet<String>,
+) -> Option<HttpRoute> {
+    let route = HttpRoute::new(name, OriginScheme::Http, name, 80).ok()?;
+    Some(route.with_websocket(!dynamic_http && websocket_hosts.contains(name)))
+}
+
 impl Registry {
     pub(super) async fn serve(
         &self,
         req: http::Request<hyper::body::Incoming>,
-        websocket_hosts: &std::collections::BTreeSet<String>,
+        websocket_hosts: &BTreeSet<String>,
     ) -> http::Response<http_bridge::ProxyBody> {
         let lookup = || {
             let raw = req.headers().get(http::header::HOST)?.to_str().ok()?;
@@ -149,8 +168,8 @@ impl Registry {
                 .ok()?
                 .to_ascii_lowercase();
             let lease = self.0.lock().ok()?.get(&name)?.upgrade()?;
-            let route = HttpRoute::new(&name, OriginScheme::Http, &name, 80).ok()?;
-            Some((lease, route.with_websocket(websocket_hosts.contains(&name))))
+            let route = viewer_route(&name, lease.dynamic_http, websocket_hosts)?;
+            Some((lease, route))
         };
         let Some((lease, route)) = lookup() else {
             return http_bridge::empty_response(http::StatusCode::NOT_FOUND);
@@ -273,4 +292,29 @@ fn retire(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_http_cannot_inherit_a_viewer_websocket_allowlist() {
+        let name = "api.dev.example.com";
+        let allowlist = BTreeSet::from([name.to_owned()]);
+        let plain_route = HttpRoute::new(name, OriginScheme::Http, name, 80).unwrap();
+
+        assert_eq!(
+            viewer_route(name, true, &allowlist),
+            Some(plain_route.clone())
+        );
+        assert_eq!(
+            viewer_route(name, false, &allowlist),
+            Some(plain_route.clone().with_websocket(true)),
+        );
+        assert_eq!(
+            viewer_route(name, false, &BTreeSet::new()),
+            Some(plain_route)
+        );
+    }
 }

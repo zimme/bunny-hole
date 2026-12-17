@@ -185,14 +185,31 @@ fn acquire_store<T>(
     }
 }
 
+// Give stop commands a short opportunity to drain an in-flight database job.
+// No write has started while queued. Never replay a command after admission.
+async fn command_permit(
+    jobs: Arc<tokio::sync::Semaphore>,
+    stopping: bool,
+) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    if stopping {
+        timeout(Duration::from_millis(250), jobs.acquire_owned())
+            .await
+            .ok()?
+            .ok()
+    } else {
+        jobs.try_acquire_owned().ok()
+    }
+}
+
 async fn execute(site: Arc<Management>, handle: Arc<SessionHandle>, command: Command) -> Reply {
-    let Ok(permit) = site.database.jobs.clone().try_acquire_owned() else {
+    let stopping = matches!(&command, Command::ReleaseV1 { .. });
+    let Some(permit) = command_permit(site.database.jobs.clone(), stopping).await else {
         return Reply::BusyV1;
     };
     tokio::task::spawn_blocking(move || {
         let _job = permit;
-        let Some(mut store) = acquire_store(&site.database.store, Duration::from_millis(100))
-        else {
+        let budget = Duration::from_millis(if stopping { 500 } else { 100 });
+        let Some(mut store) = acquire_store(&site.database.store, budget) else {
             return Reply::BusyV1;
         };
         let Ok(clock) = SystemTime::now().duration_since(UNIX_EPOCH) else {
@@ -216,7 +233,38 @@ async fn execute(site: Arc<Management>, handle: Arc<SessionHandle>, command: Com
                 }
             }
             other => {
-                let Some((op, spec)) = other.spec(&site.zone) else {
+                // Preserve exact names on the management domain. Only an interactive
+                // temporary request may fall back to the operator's delegated child.
+                let mut zone = site.zone.as_str();
+                if let Command::HttpV1 {
+                    name: Some(label),
+                    persistent: false,
+                    expected_zone: None,
+                    ..
+                } = &other
+                    && let Some(child) = site.reserved.trusted_http_zone()
+                    && child.as_str() != zone
+                {
+                    let allowed = store.reader().query_row(
+                        "SELECT EXISTS(SELECT 1 FROM grants WHERE enrollment=?1 AND status='active'
+                            AND expires_at>?2 AND dynamic_http=1 AND hostname=?3)
+                        AND NOT EXISTS(SELECT 1 FROM grants WHERE enrollment=?1 AND status='active'
+                            AND expires_at>?2 AND dynamic_http=0 AND hostname=?4)",
+                        rusqlite::params![
+                            enrollment.as_bytes().as_slice(),
+                            now as i64,
+                            child.as_str(),
+                            format!("{label}.{zone}")
+                        ],
+                        |row| row.get::<_, bool>(0),
+                    );
+                    match allowed {
+                        Ok(true) => zone = child.as_str(),
+                        Ok(false) => {}
+                        Err(_) => return Reply::BusyV1,
+                    }
+                }
+                let Some((op, spec)) = other.spec(zone) else {
                     return Reply::RefusedV1;
                 };
                 store.request_route(
@@ -242,6 +290,28 @@ async fn execute(site: Arc<Management>, handle: Arc<SessionHandle>, command: Com
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_stop_waits_for_a_busy_database_and_the_wait_is_bounded() {
+        let jobs = Arc::new(tokio::sync::Semaphore::new(1));
+        let held = jobs.clone().try_acquire_owned().unwrap();
+        assert!(command_permit(jobs.clone(), false).await.is_none());
+        let release = async {
+            tokio::task::yield_now().await;
+            drop(held);
+        };
+        let (permit, ()) = tokio::join!(command_permit(jobs.clone(), true), release);
+        let permit = permit.unwrap();
+        assert!(
+            timeout(Duration::from_secs(2), command_permit(jobs.clone(), true))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        drop(permit);
+        assert_eq!(jobs.available_permits(), 1);
+    }
+
     #[test]
     fn short_read_contention_recovers_but_blocked_store_refuses_work() {
         let store = std::sync::Mutex::new(0);

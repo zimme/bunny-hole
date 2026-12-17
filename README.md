@@ -33,13 +33,15 @@ phrase and choose an access preset before confirming with a passkey.
 
 - **Trusted** selects the displayed endpoints for one year of automatic access.
   These include configured WebSocket hostnames and public TCP and UDP ports.
-  Add other provisioned HTTP names explicitly. Review the list before signing.
+  If the host offers a [trusted HTTP zone](docs/provision-worker.md), review
+  that checkbox carefully. It lets the device pick new names in that zone
+  without another passkey prompt. Otherwise add provisioned names explicitly.
 - **Restricted** lets you select exact names and ports, require confirmation,
   change limits or approve the identity alone.
 
 Both presets start with temporary routes to loopback destinations. Trusted allows
 each route to run for up to seven days. The owner can adjust the limits.
-New endpoints never join an existing approval automatically. To extend an
+Existing exact permissions never expand automatically. To extend an
 approved device, expand its row and choose **Add access**. The device row shows
 its active grant count and any requests waiting for review. Expand a grant to
 inspect its limits or revoke it. **Devices to review** filters the list to

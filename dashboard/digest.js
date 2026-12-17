@@ -111,13 +111,15 @@ function idBytes(value, prefix) {
   return hexBytes(value.slice(prefix.length));
 }
 /**
- * @param {import('./types').GrantSpec} grant
+ * @param {import('./types').GrantTerms} grant
  */
 function grantFields(grant) {
   const scope = grant.scope;
   const fields = [bytes(scope.protocol)];
   if (scope.protocol === "http") {
     fields.push(bytes(scope.hostname));
+  } else if (scope.protocol === "http-dynamic") {
+    fields.push(bytes(scope.zone));
   } else if (scope.protocol === "tcp" || scope.protocol === "udp") {
     const ports = new Uint8Array(4);
     const view = new DataView(ports.buffer);
@@ -158,7 +160,7 @@ async function digestFields(kind, fields) {
 // Matches GrantSpec::creation_digest and ObjectDigest::of in src/policy/mod.rs.
 /**
  * @param {string} enrollmentId
- * @param {import('./types').GrantSpec} grant
+ * @param {import('./types').GrantTerms} grant
  */
 export async function grantCreationDigest(enrollmentId, grant) {
   return await digestFields("grant-create", [
@@ -171,15 +173,26 @@ export async function grantCreationDigest(enrollmentId, grant) {
 /**
  * @param {import('./types').Enrollment} enrollment
  * @param {import('./types').GrantSpec[]} grants
+ * @param {boolean} [extendAccess]
+ * @param {import('./types').TrustedHttp} [trustedHttp]
  */
-export async function enrollmentApprovalDigest(enrollment, grants, extendAccess = false) {
+export async function enrollmentApprovalDigest(enrollment, grants, extendAccess = false, trustedHttp = undefined) {
   const enrollmentHash = await digest(enrollment);
-  if (!grants.length) return enrollmentHash;
+  if (!grants.length && !trustedHttp) return enrollmentHash;
   const grantHashes = await Promise.all(grants.map((grant) =>
     grantCreationDigest(enrollment.id, grant)
   ));
   const canonical = hexBytes([enrollmentHash, ...grantHashes].join(""));
-  return await objectDigest(extendAccess ? "enrollment-access-extension" : "enrollment-grants", canonical);
+  const base = !extendAccess && !grants.length ? enrollmentHash
+    : await objectDigest(extendAccess ? "enrollment-access-extension" : "enrollment-grants", canonical);
+  if (!trustedHttp) return base;
+  const {zone, expiresAt, maxLifetimeSeconds, quota} = trustedHttp;
+  const dynamic = await grantCreationDigest(enrollment.id, {
+    scope: {protocol: "http-dynamic", zone}, consent: "automatic",
+    privateNetwork: false, persistent: false, expiresAt, maxLifetimeSeconds, quota,
+  });
+  return await objectDigest(extendAccess ? "enrollment-trusted-http-extension" : "enrollment-trusted-http",
+    hexBytes(base + dynamic));
 }
 
 // Matches the stored grant_digest used to authorize revoke-grant commands.

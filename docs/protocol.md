@@ -19,7 +19,13 @@ The digest kind is `enrollment-access-extension` with the same ordered bytes
 as initial approval. Pending and active proofs cannot be interchanged. The
 transaction checks the active identity and current revision and retains prior
 permissions. A conflict rejects the whole batch. Trusted is a dashboard preset
-for explicit automatic grants, never a wildcard or a bypass of route checks.
+for automatic grants. Optional trustedHttp signs the exact configured zone
+and limits using enrollment-trusted-http or enrollment-trusted-http-extension
+over the base approval digest followed by the dynamic grant creation digest.
+Each temporary loopback route still claims one exact hostname. The private
+POST /api/v1/provision/snapshot endpoint accepts a signed, fresh worker poll
+and returns host-signed ensure intents bound to its nonce. See the
+[worker contract](provisioning.md) and [wire format](../src/provision/snapshot.rs).
 
 The connector obtains the host-signed certificate binding from
 `/.well-known/bunny-hole/quic`. It uses direct QUIC or opens
@@ -66,3 +72,7 @@ dropped whole. Up to 64 peers share each listener and up to 64 associations
 share the connector. They expire after 30 seconds without viewer traffic.
 The [wire tests](../src/udp/wire.rs) cover framing and the
 [session tests](../src/client/tests.rs) check separate peers and release.
+
+A stop command can wait up to 250 ms for the database job permit and then
+500 ms for the store lock. This wait precedes the transaction and the
+current-session check. Busy replies never trigger automatic write retries.

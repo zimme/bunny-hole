@@ -124,17 +124,17 @@ export async function decideRoute(
 /**
  * @param {import('./types').Enrollment} enrollment
  * @param {import('./types').GrantSpec[]} initialGrants
- * @param {import('./types').OwnerActions & { signal?: AbortSignal, beforeSubmit?: () => void, extendAccess?: boolean }} actions
+ * @param {import('./types').OwnerActions & { signal?: AbortSignal, beforeSubmit?: () => void, extendAccess?: boolean, trustedHttp?: import('./types').TrustedHttp }} actions
  */
 export async function approveEnrollment(
   enrollment,
   initialGrants,
-  { request, getAssertion, signal, beforeSubmit, extendAccess = false },
+  { request, getAssertion, signal, beforeSubmit, extendAccess = false, trustedHttp },
 ) {
-  if (enrollment.status !== (extendAccess ? "active" : "pending") || (extendAccess && !initialGrants.length) || initialGrants.length > 16) {
+  if (enrollment.status !== (extendAccess ? "active" : "pending") || (extendAccess && !initialGrants.length && !trustedHttp) || initialGrants.length > 16) {
     throw Error("Check device status and select up to 16 scopes.");
   }
-  const subject = await enrollmentApprovalDigest(enrollment, initialGrants, extendAccess);
+  const subject = await enrollmentApprovalDigest(enrollment, initialGrants, extendAccess, trustedHttp);
   return await signedDecision(
     enrollment,
     "enrollment.approve",
@@ -142,7 +142,11 @@ export async function approveEnrollment(
     `/owner/enrollments/${encodeURIComponent(enrollment.id)}/approve`,
     request,
     getAssertion,
-    { signal, beforeSubmit, fields: extendAccess ? { extendAccess, initialGrants } : initialGrants.length ? { initialGrants } : {} },
+    { signal, beforeSubmit, fields: {
+      ...(extendAccess ? {extendAccess} : {}),
+      ...(initialGrants.length ? {initialGrants} : {}),
+      ...(trustedHttp ? {trustedHttp} : {}),
+    } },
   );
 }
 
@@ -168,7 +172,7 @@ export async function revokeEnrollment(enrollment, { request, getAssertion }) {
  * @param {string} path
  * @param {import('./types').RequestFn} request
  * @param {import('./types').OwnerActions["getAssertion"]} getAssertion
- * @param {{ signal?: AbortSignal, beforeSubmit?: () => void, fields?: { extendAccess?: boolean, initialGrants?: import('./types').GrantSpec[] } }} [options]
+ * @param {{ signal?: AbortSignal, beforeSubmit?: () => void, fields?: { trustedHttp?: import('./types').TrustedHttp, extendAccess?: boolean, initialGrants?: import('./types').GrantSpec[] } }} [options]
  */
 async function signedDecision(
   enrollment,

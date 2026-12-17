@@ -23,7 +23,8 @@ use bunny_hole::policy::{
     GrantSpec, GrantStatus, Hostname, MAX_CLOCK_JUMP, MAX_DEVICE_AUDIT, MAX_GRANTS,
     MAX_PENDING_CLEANUP, MAX_RETAINED_REQUESTS, MAX_ROUTE_LIFETIME, OperationId, PolicyError,
     PortRange, PublicBinding, PublicRequest, RequestId, RequestStatus, Reserved, RouteRequestView,
-    RouteSpec, ServerName, TrustRoot, WorkKind, check_authorization, check_enrollment_active,
+    RouteSpec, ServerName, TrustRoot, TrustedHttpSpec, WorkKind, access_extension_digest,
+    approval_digest, check_authorization, check_enrollment_active, trusted_http_approval_digest,
 };
 use bunny_hole::routes::{LEASE_SECONDS, QUARANTINE_SECONDS, ReservationState};
 use bunny_hole::store::{EnrollmentView, HostState, Store, open_host_state};
@@ -2115,7 +2116,7 @@ fn policy_survives_restart() {
     host.revoke_grant(&device, &ssh, NOW);
 
     host.restart();
-    assert_eq!(host.store().schema_version(), Ok(6));
+    assert_eq!(host.store().schema_version(), Ok(7));
     // Unchanged except for the enrollment revision it was read at.
     let reread = host.authorization(&web.id, NOW + 1).unwrap();
     assert_eq!(reread.policy_revision(), 4);
@@ -2180,7 +2181,7 @@ fn a_version_two_database_upgrades_with_zero_revisions() {
         .unwrap();
     }
     let store = Store::open(&path, &host, BUSY).unwrap();
-    assert_eq!(store.schema_version(), Ok(6));
+    assert_eq!(store.schema_version(), Ok(7));
     drop(store);
     let revision: i64 = raw(&path)
         .query_row("SELECT revision FROM enrollments", [], |r| r.get(0))
@@ -3192,4 +3193,540 @@ fn access_extension_rejects_empty_private_ranged_and_expired_permissions() {
         );
     }
     assert_eq!(host.revision(&device.enrollment), 1);
+}
+
+fn trusted_terms() -> TrustedHttpSpec {
+    TrustedHttpSpec {
+        zone: name("dev.example.com"),
+        max_lifetime: 1_200,
+        quota: 2,
+        expires_at: NOW + 900,
+    }
+}
+
+fn trusted_zone() -> Reserved {
+    reserved()
+        .reserve_name(name("held.dev.example.com"))
+        .with_trusted_http_zone(trusted_terms().zone)
+}
+
+fn trusted_subject(
+    device: &Device,
+    grants: &[GrantSpec],
+    terms: &TrustedHttpSpec,
+    extend: bool,
+) -> ObjectDigest {
+    let identity = ObjectDigest::enrollment(&device.view);
+    let base = if extend {
+        access_extension_digest(identity, &device.enrollment, grants)
+    } else {
+        approval_digest(identity, &device.enrollment, grants)
+    };
+    trusted_http_approval_digest(base, &device.enrollment, terms, extend)
+}
+
+fn approve_trusted(
+    host: &mut Host,
+    device: &Device,
+    proof: VerifiedOwnerCommand,
+    grants: &[GrantSpec],
+    terms: &TrustedHttpSpec,
+    extend: bool,
+    policy: &Reserved,
+) -> Result<u64, PolicyError> {
+    host.state.as_mut().unwrap().store.approve_trusted_http(
+        proof,
+        &device.enrollment,
+        grants,
+        terms,
+        extend,
+        policy,
+        NOW,
+        &mut host.ids,
+    )
+}
+
+fn trusted_request(
+    host: &mut Host,
+    device: &Device,
+    operation: u8,
+    spec: RouteSpec,
+    now: u64,
+) -> Result<RouteRequestView, PolicyError> {
+    host.state.as_mut().unwrap().store.request_route(
+        &device.public,
+        &device.enrollment,
+        &op(operation),
+        spec,
+        &trusted_zone(),
+        now,
+        &mut host.ids,
+    )
+}
+
+#[test]
+fn trusted_http_needs_a_fresh_passkey_over_the_exact_terms_and_transition() {
+    let mut host = Host::new("trusted-http-proof");
+    let mut passkey = Passkey::new(1);
+    let session = host.passkey_session(&mut passkey);
+    let device = host.enroll(24, NOW);
+    let exact = [http_grant("configured.dev.example.com", Consent::Confirm)];
+    let terms = trusted_terms();
+    let pending = trusted_subject(&device, &exact, &terms, false);
+    let extension = trusted_subject(&device, &exact, &terms, true);
+
+    let proof = host.command(OwnerAction::ApproveEnrollment, pending, 0, NOW);
+    assert_eq!(
+        approve_trusted(
+            &mut host,
+            &device,
+            proof,
+            &exact,
+            &terms,
+            false,
+            &trusted_zone()
+        ),
+        Err(PolicyError::WrongAction)
+    );
+    let old = approval_digest(
+        ObjectDigest::enrollment(&device.view),
+        &device.enrollment,
+        &exact,
+    );
+    for subject in [old, extension] {
+        let proof = host.passkey_command(
+            &session,
+            &mut passkey,
+            OwnerAction::ApproveEnrollment,
+            subject,
+            0,
+        );
+        assert_eq!(
+            approve_trusted(
+                &mut host,
+                &device,
+                proof,
+                &exact,
+                &terms,
+                false,
+                &trusted_zone()
+            ),
+            Err(PolicyError::WrongSubject)
+        );
+    }
+
+    for altered in [
+        TrustedHttpSpec {
+            quota: 3,
+            ..terms.clone()
+        },
+        TrustedHttpSpec {
+            max_lifetime: 900,
+            ..terms.clone()
+        },
+        TrustedHttpSpec {
+            expires_at: NOW + 600,
+            ..terms.clone()
+        },
+    ] {
+        let proof = host.passkey_command(
+            &session,
+            &mut passkey,
+            OwnerAction::ApproveEnrollment,
+            pending,
+            0,
+        );
+        assert_eq!(
+            approve_trusted(
+                &mut host,
+                &device,
+                proof,
+                &exact,
+                &altered,
+                false,
+                &trusted_zone()
+            ),
+            Err(PolicyError::WrongSubject)
+        );
+    }
+    let proof = host.passkey_command(
+        &session,
+        &mut passkey,
+        OwnerAction::ApproveEnrollment,
+        pending,
+        0,
+    );
+    assert_eq!(
+        approve_trusted(
+            &mut host,
+            &device,
+            proof,
+            &exact,
+            &terms,
+            false,
+            &reserved()
+        ),
+        Err(PolicyError::OutsideZone)
+    );
+    let proof = host.passkey_command(
+        &session,
+        &mut passkey,
+        OwnerAction::ApproveEnrollment,
+        pending,
+        0,
+    );
+    assert_eq!(
+        approve_trusted(
+            &mut host,
+            &device,
+            proof,
+            &exact,
+            &terms,
+            false,
+            &trusted_zone()
+        ),
+        Ok(3)
+    );
+    assert_eq!(
+        trusted_request(
+            &mut host,
+            &device,
+            1,
+            http_route(Some("configured.dev.example.com"), 3000),
+            NOW
+        )
+        .unwrap()
+        .status,
+        RequestStatus::Awaiting
+    );
+    assert_eq!(
+        trusted_request(
+            &mut host,
+            &device,
+            2,
+            http_route(Some("new.dev.example.com"), 3000),
+            NOW
+        )
+        .unwrap()
+        .status,
+        RequestStatus::Approved
+    );
+
+    let other = host.active_device(25);
+    let new_route = http_route(Some("other.dev.example.com"), 3000);
+    assert_eq!(
+        trusted_request(&mut host, &other, 2, new_route.clone(), NOW),
+        Err(PolicyError::NoGrant)
+    );
+    let trusted_only = trusted_subject(&other, &[], &terms, true);
+    for (revision, expected) in [
+        (0, Err(PolicyError::StaleRevision)),
+        (1, Ok(2)),
+        (2, Err(PolicyError::Overlap)),
+    ] {
+        let proof = host.passkey_command(
+            &session,
+            &mut passkey,
+            OwnerAction::ApproveEnrollment,
+            trusted_only,
+            revision,
+        );
+        assert_eq!(
+            approve_trusted(&mut host, &other, proof, &[], &terms, true, &trusted_zone()),
+            expected
+        );
+    }
+    assert!(trusted_request(&mut host, &other, 2, new_route, NOW).is_ok());
+}
+
+#[test]
+fn trusted_http_requests_are_exact_temporary_loopback_and_respect_ownership() {
+    let mut host = Host::new("trusted-http-requests");
+    let mut passkey = Passkey::new(1);
+    let session = host.passkey_session(&mut passkey);
+    let device = host.active_device(31);
+    let other = host.active_device(32);
+    let terms = trusted_terms();
+    for device in [&device, &other] {
+        let subject = trusted_subject(device, &[], &terms, true);
+        let proof = host.passkey_command(
+            &session,
+            &mut passkey,
+            OwnerAction::ApproveEnrollment,
+            subject,
+            1,
+        );
+        assert_eq!(
+            approve_trusted(&mut host, device, proof, &[], &terms, true, &trusted_zone()),
+            Ok(2)
+        );
+    }
+    host.grant(
+        &other,
+        &http_grant("foreign.dev.example.com", Consent::Confirm),
+    )
+    .unwrap();
+    let protected = [
+        "bunny-hole.dev.example.com",
+        "quic.dev.example.com",
+        "www.dev.example.com",
+        "mail.dev.example.com",
+        "held.dev.example.com",
+    ];
+    for hostname in protected {
+        assert_eq!(
+            trusted_request(&mut host, &device, 1, http_route(Some(hostname), 3000), NOW),
+            Err(PolicyError::Reserved),
+        );
+    }
+    for hostname in [
+        "nested.another.dev.example.com",
+        "outside.example.com",
+        "unrelated.invalid",
+    ] {
+        assert_eq!(
+            trusted_request(&mut host, &device, 1, http_route(Some(hostname), 3000), NOW),
+            Err(PolicyError::OutsideZone),
+        );
+    }
+    for spec in [
+        http_route(None, 3000),
+        http_route(Some("foreign.dev.example.com"), 3000),
+        tcp_route(Some(2222), 3000),
+        udp_route(Some(2222), 3000),
+    ] {
+        assert_eq!(
+            trusted_request(&mut host, &device, 1, spec, NOW),
+            Err(PolicyError::NoGrant)
+        );
+    }
+
+    let route = http_route(Some("api.dev.example.com"), 3000);
+    for (spec, error) in [
+        (
+            RouteSpec {
+                persistent: true,
+                ..route.clone()
+            },
+            PolicyError::PersistentNotGranted,
+        ),
+        (
+            RouteSpec {
+                private_network: true,
+                destination: Destination::Http(addr("10.0.0.2:3000")),
+                ..route.clone()
+            },
+            PolicyError::PrivateNetworkNotGranted,
+        ),
+        (
+            RouteSpec {
+                lifetime: 1_201,
+                ..route.clone()
+            },
+            PolicyError::InvalidLifetime,
+        ),
+    ] {
+        assert_eq!(
+            trusted_request(&mut host, &device, 1, spec, NOW),
+            Err(error)
+        );
+    }
+    assert_eq!(
+        host.request(&device, 1, route.clone(), NOW),
+        Err(PolicyError::OutsideZone)
+    );
+    let request = trusted_request(&mut host, &device, 1, route.clone(), NOW).unwrap();
+    assert_eq!(
+        request.public,
+        PublicBinding::Http(name("api.dev.example.com"))
+    );
+    assert_eq!(request.status, RequestStatus::Approved);
+    assert_eq!(
+        trusted_request(&mut host, &device, 1, route.clone(), NOW),
+        Ok(request)
+    );
+    assert_eq!(
+        trusted_request(&mut host, &other, 1, route, NOW),
+        Err(PolicyError::BindingInUse)
+    );
+    assert!(matches!(
+        host.grant(
+            &other,
+            &http_grant("api.dev.example.com", Consent::Automatic)
+        ),
+        Err(PolicyError::Overlap)
+    ));
+}
+
+#[test]
+fn trusted_http_quota_expiry_and_revocation_are_durable() {
+    let mut host = Host::new("trusted-http-lifecycle");
+    let mut passkey = Passkey::new(1);
+    let session = host.passkey_session(&mut passkey);
+    let device = host.active_device(39);
+    let terms = trusted_terms();
+    let subject = trusted_subject(&device, &[], &terms, true);
+    let proof = host.passkey_command(
+        &session,
+        &mut passkey,
+        OwnerAction::ApproveEnrollment,
+        subject,
+        1,
+    );
+    assert_eq!(
+        approve_trusted(
+            &mut host,
+            &device,
+            proof,
+            &[],
+            &terms,
+            true,
+            &trusted_zone()
+        ),
+        Ok(2)
+    );
+    let policy = trusted_zone();
+    let start = std::sync::Barrier::new(3);
+    let store = Mutex::new(host.store());
+    let requests: Vec<_> = std::thread::scope(|scope| {
+        let store = &store;
+        let device = &device;
+        let policy = &policy;
+        let barrier = &start;
+        let children: Vec<_> = (0..3u8)
+            .map(|n| {
+                scope.spawn(move || {
+                    let route = http_route(Some(&format!("app{n}.dev.example.com")), 3000);
+                    barrier.wait();
+                    store.lock().unwrap().request_route(
+                        &device.public,
+                        &device.enrollment,
+                        &op(n),
+                        route,
+                        policy,
+                        NOW,
+                        &mut Seeded(u32::from(n) * 1000),
+                    )
+                })
+            })
+            .collect();
+        children
+            .into_iter()
+            .map(|child| child.join().unwrap())
+            .collect()
+    });
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| **r == Err(PolicyError::QuotaExceeded))
+            .count(),
+        1,
+    );
+    let requests = requests
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .collect::<Vec<_>>();
+    assert_eq!(requests.len(), 2);
+
+    host.restart();
+    let existing = requests[0];
+    assert!(host.authorization(&existing.id, NOW + 1).is_ok());
+    let last = trusted_request(
+        &mut host,
+        &device,
+        9,
+        http_route(Some("last.dev.example.com"), 3000),
+        NOW + 400,
+    );
+    assert_eq!(last, Err(PolicyError::QuotaExceeded));
+    assert_eq!(
+        host.authorization(&existing.id, NOW + 600),
+        Err(PolicyError::Expired)
+    );
+    let last = trusted_request(
+        &mut host,
+        &device,
+        9,
+        http_route(Some("last.dev.example.com"), 3000),
+        NOW + 600,
+    )
+    .unwrap();
+    assert_eq!(last.expires_at, terms.expires_at);
+    assert_eq!(
+        host.authorization(&last.id, terms.expires_at),
+        Err(PolicyError::Expired)
+    );
+
+    let reader = host.reader();
+    let granted = host
+        .store()
+        .grants(reader.owner(), &device.enrollment, NOW + 601)
+        .unwrap()
+        .into_iter()
+        .find(|view| view.id == last.grant)
+        .unwrap();
+    assert_eq!(granted.spec.scope, GrantScope::HttpDynamic(terms.zone));
+    host.revoke_grant(
+        &device,
+        &GrantViewLite {
+            id: granted.id,
+            digest: granted.digest,
+        },
+        NOW + 601,
+    );
+    assert_eq!(
+        host.authorization(&last.id, NOW + 601),
+        Err(PolicyError::Revoked)
+    );
+    assert!(
+        host.store()
+            .policy_work()
+            .unwrap()
+            .iter()
+            .any(|work| work.kind == WorkKind::Cleanup && work.request == Some(last.id))
+    );
+    assert_eq!(
+        trusted_request(
+            &mut host,
+            &device,
+            10,
+            http_route(Some("other.dev.example.com"), 3000),
+            NOW + 602
+        ),
+        Err(PolicyError::NoGrant)
+    );
+}
+
+#[test]
+fn trusted_http_approval_digest_matches_the_dashboard_vectors() {
+    let enrollment = EnrollmentId::parse("enr_00112233445566778899aabbccddeeff").unwrap();
+    let identity = ObjectDigest([
+        0x21, 0x16, 0xe5, 0x27, 0x36, 0x1e, 0x39, 0x86, 0x03, 0x1e, 0xa8, 0xfa, 0x77, 0x47, 0xcf,
+        0x1d, 0xa9, 0xd0, 0x83, 0x4e, 0xaa, 0xc0, 0xc8, 0x52, 0x3d, 0xb6, 0x74, 0x51, 0xc5, 0x9d,
+        0xfd, 0xe4,
+    ]);
+    let terms = TrustedHttpSpec {
+        zone: name("dev.example.com"),
+        max_lifetime: 3600,
+        quota: 1,
+        expires_at: 1_800_000_000,
+    };
+    let pending = trusted_http_approval_digest(identity, &enrollment, &terms, false);
+    let base = access_extension_digest(identity, &enrollment, &[]);
+    let active = trusted_http_approval_digest(base, &enrollment, &terms, true);
+    let hex = |digest: ObjectDigest| {
+        digest
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    assert_eq!(
+        hex(pending),
+        "e23302c9bc272d947fb6c17ddf13a6f45da52978ca9046bead597546fa122d97"
+    );
+    assert_eq!(
+        hex(active),
+        "b6f50e1eebb2900317b6a4eebbee232114386c43744e98a9378e53eabd0c96df"
+    );
 }

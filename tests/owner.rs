@@ -2447,7 +2447,7 @@ fn a_version_one_database_upgrades_in_place() {
         .unwrap();
     }
     let mut store = Store::open(&path, &host, BUSY).unwrap();
-    assert_eq!(store.schema_version(), Ok(6));
+    assert_eq!(store.schema_version(), Ok(7));
     let (_, outcome) =
         OwnerAuthority::bootstrap(&mut store, public(&owner_key()), rp(), NOW).unwrap();
     assert_eq!(outcome, Bootstrap::Created);
@@ -3014,6 +3014,8 @@ mod dashboard {
         drop(listener);
         let server = tokio::spawn(bunny_hole::api::server::run(
             bunny_hole::config::HostConfig {
+                trusted_http_zone: None,
+                provision_public_key: None,
                 websocket_hosts: Default::default(),
                 public_http: false,
                 quic: None,
@@ -3134,6 +3136,8 @@ mod dashboard {
         drop(listener);
         let server = tokio::spawn(bunny_hole::api::server::run(
             bunny_hole::config::HostConfig {
+                trusted_http_zone: Some("dev.example.com".into()),
+                provision_public_key: None,
                 websocket_hosts: Default::default(),
                 public_http: false,
                 quic: None,
@@ -3202,6 +3206,7 @@ mod dashboard {
         assert!(!overview.to_string().contains(&csrf));
         let (status, _, page) = browser.send("GET", "enrollments?limit=100", None).await;
         assert_eq!(status, 200);
+        assert_eq!(page["suggestions"]["trustedHttpZone"], "dev.example.com");
         assert_eq!(page["items"][0]["id"], id);
         assert_eq!(page["items"][0]["status"], "pending");
         let mut command = json!({"verifier":"passkey","subject":subject,"action":"enrollment.approve","expectedRevision":0});
@@ -3431,8 +3436,70 @@ mod dashboard {
         let (_, _, grants) = browser.send("GET", &list, None).await;
         assert_eq!(grants.as_array().unwrap().len(), 2);
 
+        let trusted_http = bunny_hole::policy::TrustedHttpSpec {
+            zone: Hostname::parse("dev.example.com").unwrap(),
+            max_lifetime: 1_800,
+            quota: 4,
+            expires_at: now + 86_400,
+        };
+        let base = bunny_hole::policy::access_extension_digest(
+            ObjectDigest::enrollment(&view),
+            &view.id,
+            &[],
+        );
+        let trusted_subject =
+            bunny_hole::policy::trusted_http_approval_digest(base, &view.id, &trusted_http, true);
+        let subject: String = trusted_subject
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let start = json!({"verifier":"passkey","subject":subject,
+            "action":"enrollment.approve","expectedRevision":5});
+        for (quota, expected) in [(3, 403), (4, 200)] {
+            let (code, _, challenge) = browser
+                .send("POST", "commands/challenges", Some(&start))
+                .await;
+            assert_eq!(code, 200);
+            let mut proof = sign(&mut auth, &challenge["options"]);
+            proof
+                .as_object_mut()
+                .unwrap()
+                .extend(start.as_object().unwrap().clone());
+            proof["extendAccess"] = json!(true);
+            proof["trustedHttp"] = json!({
+                "zone":"dev.example.com", "maxLifetimeSeconds":1_800,
+                "quota":quota, "expiresAt":now + 86_400,
+            });
+            let mut with_private = proof.clone();
+            with_private["trustedHttp"]["privateNetwork"] = json!(true);
+            assert_eq!(
+                browser.send("POST", &path, Some(&with_private)).await.0,
+                400
+            );
+            let (code, _, result) = browser.send("POST", &path, Some(&proof)).await;
+            assert_eq!(code, expected);
+            if code == 200 {
+                assert_eq!(result["revision"], 6);
+                assert_ne!(browser.send("POST", &path, Some(&proof)).await.0, 200);
+            }
+        }
+        let (_, _, grants) = browser.send("GET", &list, None).await;
+        let grants = grants.as_array().unwrap();
+        assert_eq!(grants.len(), 3);
+        let trusted = grants
+            .iter()
+            .find(|grant| grant["scope"]["protocol"] == "http-dynamic")
+            .unwrap();
+        assert_eq!(
+            trusted["scope"],
+            json!({"protocol":"http-dynamic","zone":"dev.example.com"})
+        );
+        assert_eq!(trusted["privateNetwork"], false);
+        assert_eq!(trusted["persistent"], false);
+
         command["action"] = json!("enrollment.revoke");
-        command["expectedRevision"] = json!(5);
+        command["expectedRevision"] = json!(6);
         let (code, _, challenge) = browser
             .send("POST", "commands/challenges", Some(&command))
             .await;
@@ -3446,7 +3513,7 @@ mod dashboard {
             .send("POST", &format!("enrollments/{id}/revoke"), Some(&proof))
             .await;
         assert_eq!(code, 200);
-        assert_eq!(result["revision"], 6);
+        assert_eq!(result["revision"], 7);
         assert_ne!(
             browser
                 .send("POST", &format!("enrollments/{id}/revoke"), Some(&proof))
@@ -3648,6 +3715,8 @@ mod dashboard {
         drop(listener);
         let server = tokio::spawn(bunny_hole::api::server::run(
             bunny_hole::config::HostConfig {
+                trusted_http_zone: None,
+                provision_public_key: None,
                 websocket_hosts: Default::default(),
                 public_http: false,
                 quic: None,

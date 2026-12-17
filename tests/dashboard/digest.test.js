@@ -77,3 +77,14 @@ test('approval rejects malformed keys and enrollment IDs before requesting a pro
     await assert.rejects(digest({ ...enrollment, devicePublicKey }), /public key/);
   }
 });
+
+test('zone approval binds limits and distinguishes extensions using the Rust vectors', async () => {
+  const terms = { zone: 'dev.example.com', maxLifetimeSeconds: 3600, quota: 1, expiresAt: 1800000000 };
+  const expected = 'e23302c9bc272d947fb6c17ddf13a6f45da52978ca9046bead597546fa122d97';
+  assert.equal(await enrollmentApprovalDigest(enrollment, [], false, terms), expected);
+  assert.equal(await enrollmentApprovalDigest(enrollment, [], true, terms),
+    'b6f50e1eebb2900317b6a4eebbee232114386c43744e98a9378e53eabd0c96df');
+  for (const change of [{zone: 'other.example.com'}, {quota: 2}, {expiresAt: 1800000001}, {maxLifetimeSeconds: 60}]) {
+    assert.notEqual(await enrollmentApprovalDigest(enrollment, [], false, {...terms, ...change}), expected);
+  }
+});

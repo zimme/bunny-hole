@@ -49,8 +49,10 @@ fn record(event: Event) {
 }
 
 mod metrics;
+mod provision;
 struct Management {
     metrics: metrics::Counters,
+    provision: Option<provision::Poller>,
     wss: Option<(
         crate::wss::UpgradeAcceptor,
         tokio::sync::mpsc::Sender<Upgrade>,
@@ -192,6 +194,9 @@ async fn handle(
     }
     if req.method() == Method::POST {
         let path = req.uri().path();
+        if path == "/api/v1/provision/snapshot" {
+            return provision::poll(site, req).await;
+        }
         if path == "/api/v1/enrollments" {
             return enrollment::handle(site, peer, req, None).await;
         }
@@ -469,6 +474,37 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
             .filter_map(std::num::NonZeroU16::new)
             .collect(),
     );
+    let reserved = if let Some(name) = config
+        .quic
+        .as_ref()
+        .and_then(|q| q.authority.parse::<http::uri::Authority>().ok())
+        .and_then(|authority| crate::policy::Hostname::parse(authority.host()).ok())
+    {
+        reserved.reserve_name(name)
+    } else {
+        reserved
+    };
+    let reserved = match &config.trusted_http_zone {
+        Some(zone) => reserved.with_trusted_http_zone(
+            crate::policy::Hostname::parse(zone)
+                .map_err(|_| io::Error::other("invalid trusted HTTP zone"))?,
+        ),
+        None => reserved,
+    };
+    let provision = match config.provision_public_key {
+        Some(key) if key != state.identity.public_key() => Some(provision::Poller::new(key)),
+        Some(_) => return Err(io::Error::other("worker key must be independent")),
+        None => None,
+    };
+    if config.trusted_http_zone.is_some() && reserved.trusted_http_zone().is_none() {
+        return Err(io::Error::other("reserved trusted HTTP zone"));
+    }
+    if provision.is_some() {
+        eprintln!(
+            "provision_host_public_key={}",
+            crate::identity::hex(state.identity.public_key().as_bytes())
+        );
+    }
     let mut store = state.store;
     store
         .recover_routes_offline()
@@ -485,6 +521,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         .map_err(|_| io::Error::other("disconnect recovery failed"))?;
     let site = Arc::new(Management {
         metrics: Default::default(),
+        provision,
         wss,
         application: Default::default(),
         application_enabled,

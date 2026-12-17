@@ -37,6 +37,26 @@ require_failed_test() {
 }
 rejected=0
 
+sed 's/if stopping {/if false {/' src/api/server/commands.rs > "$work/src/api/server/commands.rs"
+require_failed_test api::server::commands::tests::only_stop_waits_for_a_busy_database_and_the_wait_is_bounded --lib
+cp src/api/server/commands.rs "$work/src/api/server/commands.rs"
+
+sed 's/if executable != "bunny" {/if true {/' src/bin/bunny-hole-provision.rs > "$work/src/bin/bunny-hole-provision.rs"
+require_failed_test tests::provider_writes_require_fresh_authority_after_preflight --bin bunny-hole-provision
+cp src/bin/bunny-hole-provision.rs "$work/src/bin/bunny-hole-provision.rs"
+
+sed 's/!dynamic_http \&\& websocket_hosts.contains(name)/websocket_hosts.contains(name)/' src/api/server/application.rs > "$work/src/api/server/application.rs"
+require_failed_test api::server::application::tests::trusted_http_cannot_inherit_a_viewer_websocket_allowlist --lib
+cp src/api/server/application.rs "$work/src/api/server/application.rs"
+
+sed 's/parent == zone/true/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::delegated_names_are_exact_and_limited_to_one_child --lib
+cp src/client/commands.rs "$work/src/client/commands.rs"
+
+sed 's/\&\& record.comment.as_deref() == Some(\&marker)/\&\& true/' src/provision/bunny.rs > "$work/src/provision/bunny.rs"
+require_failed_test dns_requires_exact_comment_target_and_ledger_id --test bunny_provider
+cp src/provision/bunny.rs "$work/src/provision/bunny.rs"
+
 sed 's/if grants.is_empty() {/if true {/' src/policy/mod.rs > "$work/src/policy/mod.rs"
 require_failed_test one_approval_binds_all_permissions_and_rolls_back_conflicts --test grants
 cp src/policy/mod.rs "$work/src/policy/mod.rs"
@@ -351,17 +371,16 @@ require_failed_test stale_revisions_are_rejected_for_every_owner_mutation --test
 cp src/policy/store.rs "$work/src/policy/store.rs"
 
 # Overlapping grants are refused by the store and, independently, by the schema.
-# The store witness removes both its check and its naming of the schema refusal.
-sed -e 's/if active.iter().any(|g| g.spec.scope.overlaps(&spec.scope)) {/if false {/' \
-  -e 's/if active.iter().any(|g| g.spec.scope.overlaps(scope)) {/if false {/' \
+# Both the early check and schema error translation use this scope predicate.
+sed 's/(existing, proposed) => existing.overlaps(proposed)/(existing, proposed) => false/' \
   src/policy/store.rs > "$work/src/policy/store.rs"
 require_failed_test overlapping_grants_are_rejected_across_enrollments --test grants
 cp src/policy/store.rs "$work/src/policy/store.rs"
 
 sed "s/SELECT RAISE(ABORT, 'overlapping grant');/SELECT 1;/" \
-  src/store/v3.sql > "$work/src/store/v3.sql"
+  src/store/v7.sql > "$work/src/store/v7.sql"
 require_failed_test overlapping_grants_are_rejected_across_enrollments --test grants
-cp src/store/v3.sql "$work/src/store/v3.sql"
+cp src/store/v7.sql "$work/src/store/v7.sql"
 
 # Grants per enrollment are bounded. The store witness removes both its check and
 # its naming of the schema refusal.
@@ -993,6 +1012,49 @@ sed 's/if !authority.current(intent).map_err(|_| Error::Storage)? {/if false {/'
 require_failed_test authorization_is_rechecked_before_writes_and_stale_work_stops --test provision
 cp src/provision/mod.rs "$work/src/provision/mod.rs"
 
+# Provisioning polls and snapshots bind both identities, freshness and the nonce.
+sed 's/if now.abs_diff(poll.issued) > 30/if false/' \
+  src/provision/snapshot.rs > "$work/src/provision/snapshot.rs"
+require_failed_test provision::snapshot::tests::poll_requires_fresh_worker_signature_and_pinned_host --lib
+sed 's/|| !worker.verify(/|| false \&\& !worker.verify(/' \
+  src/provision/snapshot.rs > "$work/src/provision/snapshot.rs"
+require_failed_test provision::snapshot::tests::poll_requires_fresh_worker_signature_and_pinned_host --lib
+sed 's/\[SNAPSHOT, nonce\].concat()/[SNAPSHOT, \&nonce.map(|_| 0)].concat()/' \
+  src/provision/snapshot.rs > "$work/src/provision/snapshot.rs"
+require_failed_test provision::snapshot::tests::poll_requires_fresh_worker_signature_and_pinned_host --lib
+cp src/provision/snapshot.rs "$work/src/provision/snapshot.rs"
+
+sed 's/ || used.contains_key(\&nonce)//' \
+  src/api/server/provision.rs > "$work/src/api/server/provision.rs"
+require_failed_test api::server::provision::tests::replay_is_refused_even_inside_clock_window --lib
+
+# Persisted reservations alone cannot make signed provisioning work actionable.
+sed 's/if !activity.serving(/if false \&\& !activity.serving(/' \
+  src/api/server/provision.rs > "$work/src/api/server/provision.rs"
+require_failed_test api::server::provision::tests::only_a_live_dynamic_route_in_the_current_zone_is_publishable --lib
+sed 's/b.lease_expires_at>?1/b.lease_expires_at>0/' \
+  src/api/server/provision.rs > "$work/src/api/server/provision.rs"
+require_failed_test api::server::provision::tests::only_a_live_dynamic_route_in_the_current_zone_is_publishable --lib
+sed 's/g.hostname=?2/?2 IS NOT NULL/' \
+  src/api/server/provision.rs > "$work/src/api/server/provision.rs"
+require_failed_test api::server::provision::tests::only_a_live_dynamic_route_in_the_current_zone_is_publishable --lib
+sed 's/ AND g.dynamic_http=1//' \
+  src/api/server/provision.rs > "$work/src/api/server/provision.rs"
+require_failed_test api::server::provision::tests::only_a_live_dynamic_route_in_the_current_zone_is_publishable --lib
+cp src/api/server/provision.rs "$work/src/api/server/provision.rs"
+
+# The worker must compare current signed contents, and bound the HTTP reply.
+sed 's/current.contains(expected)/current.iter().any(|entry| entry.intent.id == expected.intent.id)/' \
+  src/bin/bunny-hole-provision.rs > "$work/src/bin/bunny-hole-provision.rs"
+require_failed_test tests::authority_requires_the_exact_signed_intent --bin bunny-hole-provision
+sed 's/(body.len() <= MAX_SNAPSHOT_BYTES).then_some(body.len())/Some(body.len())/' \
+  src/bin/bunny-hole-provision.rs > "$work/src/bin/bunny-hole-provision.rs"
+require_failed_test tests::snapshot_response_must_be_http_200_and_bounded --bin bunny-hole-provision
+sed 's/ || meta.mode() \& 0o7777 != 0o600//' \
+  src/bin/bunny-hole-provision.rs > "$work/src/bin/bunny-hole-provision.rs"
+require_failed_test tests::identity_read_rejects_non_private_linked_and_malformed_files --bin bunny-hole-provision
+cp src/bin/bunny-hole-provision.rs "$work/src/bin/bunny-hole-provision.rs"
+
 # Discovery cannot authorize private access or prune on a failed listing.
 sed 's/!private_granted || //g' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
 require_failed_test private_route_requires_both_consent_and_external_grant --test controllers
@@ -1014,10 +1076,50 @@ sed 's/if matches!(cmd, Command::QueryV1 { .. }) {/if true {/' src/client/comman
 require_failed_test client::commands::tests::only_explicitly_busy_status_reads_are_retried --lib
 cp src/client/commands.rs "$work/src/client/commands.rs"
 
+# Trusted HTTP approval binds fresh passkey authority, the deployment zone and all limits.
+sed 's/if !matches!(command.signer(), CommandSigner::Passkey(_)) {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test trusted_http_needs_a_fresh_passkey_over_the_exact_terms_and_transition --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+sed 's/if reserved.trusted_http_zone() != Some(\&self.zone) {/if false {/' \
+  src/policy/mod.rs > "$work/src/policy/mod.rs"
+require_failed_test trusted_http_needs_a_fresh_passkey_over_the_exact_terms_and_transition --test grants
+cp src/policy/mod.rs "$work/src/policy/mod.rs"
+sed 's/canonical\[32\.\.\].copy_from_slice(grant.as_bytes());/canonical[32..].fill(0);/' \
+  src/policy/mod.rs > "$work/src/policy/mod.rs"
+require_failed_test trusted_http_needs_a_fresh_passkey_over_the_exact_terms_and_transition --test grants
+cp src/policy/mod.rs "$work/src/policy/mod.rs"
+sed 's/"enrollment-trusted-http-extension"/"enrollment-trusted-http"/' \
+  src/policy/mod.rs > "$work/src/policy/mod.rs"
+require_failed_test trusted_http_approval_digest_matches_the_dashboard_vectors --test grants
+cp src/policy/mod.rs "$work/src/policy/mod.rs"
+
+# A trusted grant can claim one exact eligible hostname and cannot override exact grants.
+sed 's/single_label_below(name, zone).ok_or(PolicyError::OutsideZone)?/name.as_str()/' \
+  src/policy/mod.rs > "$work/src/policy/mod.rs"
+require_failed_test trusted_http_requests_are_exact_temporary_loopback_and_respect_ownership --test grants
+cp src/policy/mod.rs "$work/src/policy/mod.rs"
+sed 's/if protected_http_label(label) {/if false {/' \
+  src/policy/mod.rs > "$work/src/policy/mod.rs"
+require_failed_test trusted_http_requests_are_exact_temporary_loopback_and_respect_ownership --test grants
+cp src/policy/mod.rs "$work/src/policy/mod.rs"
+sed 's/if foreign_grant {/if false {/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test trusted_http_requests_are_exact_temporary_loopback_and_respect_ownership --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+sed 's/\&\& trusted_http_name_in_use(conn, enrollment, name)?/\&\& false/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test trusted_http_requests_are_exact_temporary_loopback_and_respect_ownership --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+sed 's/\.filter(|g| !matches!(g.spec.scope, GrantScope::HttpDynamic(_)))/.filter(|_| true)/' \
+  src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test trusted_http_needs_a_fresh_passkey_over_the_exact_terms_and_transition --test grants
+cp src/policy/store.rs "$work/src/policy/store.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 181 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 181), ran $rejected" >&2
+[ "$rejected" -ge 211 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 211), ran $rejected" >&2
   exit 1
 }
 

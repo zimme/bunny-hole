@@ -12,6 +12,8 @@ use std::path::PathBuf;
 
 use crate::identity::{PublicKey, descriptor::is_canonical_origin};
 
+pub const TRUSTED_HTTP_ZONE: &str = "BUNNY_HOLE_TRUSTED_HTTP_ZONE";
+pub const PROVISION_PUBLIC_KEY: &str = "BUNNY_HOLE_PROVISION_PUBLIC_KEY";
 pub const DOMAIN: &str = "BUNNY_HOLE_DOMAIN";
 pub const STATE_DIR: &str = "BUNNY_HOLE_STATE_DIR";
 pub const MANAGEMENT_LISTEN: &str = "BUNNY_HOLE_MANAGEMENT_LISTEN";
@@ -71,6 +73,8 @@ impl std::error::Error for ConfigError {}
 pub struct HostConfig {
     /// Owner domain such as `example.com`; the apex stays free.
     pub domain: String,
+    pub trusted_http_zone: Option<String>,
+    pub provision_public_key: Option<PublicKey>,
     pub state_dir: PathBuf,
     /// Dashboard, API and connector upgrade listener.
     pub management_listen: SocketAddr,
@@ -163,7 +167,9 @@ impl HostConfig {
         APPLICATION_LISTEN,
         OWNER_PUBLIC_KEY,
     ];
-    pub const KEYS: [&'static str; 16] = [
+    pub const KEYS: [&'static str; 18] = [
+        TRUSTED_HTTP_ZONE,
+        PROVISION_PUBLIC_KEY,
         DOMAIN,
         STATE_DIR,
         MANAGEMENT_LISTEN,
@@ -205,6 +211,34 @@ impl HostConfig {
             ));
         }
         let owner_public_key = public_key(OWNER_PUBLIC_KEY, &required(&get, OWNER_PUBLIC_KEY)?)?;
+        let trusted_http_zone = optional(&get, TRUSTED_HTTP_ZONE)?;
+        if let Some(zone) = &trusted_http_zone
+            && (!valid_domain(zone)
+                || zone.len() > 251
+                || (zone != &domain
+                    && zone
+                        .strip_suffix(&format!(".{domain}"))
+                        .is_none_or(|label| {
+                            label.contains('.')
+                                || matches!(label, "bunny-hole" | "quic" | "www" | "mail")
+                        })))
+        {
+            return Err(ConfigError::Invalid(TRUSTED_HTTP_ZONE, Invalid::NotDomain));
+        }
+        let provision_public_key = optional(&get, PROVISION_PUBLIC_KEY)?
+            .map(|value| public_key(PROVISION_PUBLIC_KEY, &value))
+            .transpose()?;
+        if provision_public_key.is_some()
+            && (trusted_http_zone
+                .as_ref()
+                .is_none_or(|zone| zone == &domain)
+                || provision_public_key == Some(owner_public_key))
+        {
+            return Err(ConfigError::Invalid(
+                PROVISION_PUBLIC_KEY,
+                Invalid::NotPublicKey,
+            ));
+        }
         let mut websocket_hosts = BTreeSet::new();
         if let Some(value) = optional(&get, WEBSOCKET_HOSTS)? {
             for name in value.split(',') {
@@ -326,6 +360,8 @@ impl HostConfig {
         };
         Ok(Self {
             domain,
+            trusted_http_zone,
+            provision_public_key,
             state_dir,
             management_listen,
             application_listen,

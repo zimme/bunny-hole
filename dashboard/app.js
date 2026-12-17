@@ -278,8 +278,9 @@ const text = (tag, cls, value) => {
   n.textContent = value;
   return n;
 };
-/** @param {{scope: import("./types").Scope}} grant */
+/** @param {Pick<import("./types").GrantTerms, "scope">} grant */
 function grantScopeLabel(grant) {
+  if (grant.scope.protocol === "http-dynamic") return `HTTP · New names under ${grant.scope.zone}`;
   return grant.scope.protocol === "http"
     ? `HTTP · ${grant.scope.hostname}`
     : `${grant.scope.protocol.toUpperCase()} · ${grant.scope.ports.first}${
@@ -614,13 +615,21 @@ function openApproval(enrollment, suggestions, existing = []) {
     if (input.disabled) input.parentElement?.append(" (already granted)");
   }
   const available = choices.filter(({input}) => !input.disabled).length;
-  $("approval-trusted").disabled = !available || available > MAX_APPROVAL_SCOPES || Boolean(suggestions?.truncated);
+  const zone = suggestions?.trustedHttpZone;
+  const dynamicZone = zone && exactHostname.test(zone) &&
+    !existing.some(g => g.scope.protocol === "http-dynamic") ? zone : undefined;
+  $("approval-dynamic-choice").hidden = !dynamicZone;
+  $("approval-dynamic").checked = false;
+  $("approval-dynamic").disabled = !dynamicZone;
+  $("approval-dynamic-label").textContent = dynamicZone
+    ? `Allow new HTTP names under ${dynamicZone} without further approval. Temporary loopback routes only. DNS and certificates may take time.` : "";
+  $("approval-trusted").disabled = (!available && !dynamicZone) || available > MAX_APPROVAL_SCOPES || Boolean(suggestions?.truncated);
   if ($("approval-trusted").disabled) {
     $("approval-scope-message").textContent = available
       ? "Too many endpoints for one approval. Select up to 16 at a time."
       : "No new suggested endpoints. Add an exact hostname if needed.";
   }
-  approval = { enrollment, choices, controller: null, committing: false };
+  approval = { enrollment, choices, dynamicZone, controller: null, committing: false };
   refreshApproval();
   dialog.showModal();
 }
@@ -639,6 +648,7 @@ function appendApprovalScope(scope) {
 function chooseAccess(trusted) {
   if (!approval || approval.controller || (trusted && $("approval-trusted").disabled)) return;
   for (const { input } of approval.choices) input.checked = trusted && !input.disabled;
+  $("approval-dynamic").checked = trusted && Boolean(approval.dynamicZone);
   $("approval-confirm").checked = false;
   $("approval-persistent").checked = false;
   $("approval-expiry").value = trusted ? "31536000" : "86400";
@@ -685,14 +695,20 @@ function closeApproval() {
 
 function refreshApproval() {
   if (!approval) return;
-  const count = approval.choices.filter(({ input }) => input.checked).length;
+  const dynamic = approval.dynamicZone && $("approval-dynamic").checked;
+  const exactCount = approval.choices.filter(({ input }) => input.checked).length;
+  const count = exactCount + Number(Boolean(dynamic));
+  for (const id of /** @type {const} */ (["approval-confirm", "approval-persistent"])) {
+    $(id).disabled = Boolean(dynamic);
+    if (dynamic) $(id).checked = false;
+  }
   $("approval-options").hidden = !count;
   const extending = approval.enrollment.status === "active";
   $("approval-identity-only-choice").hidden = extending || Boolean(count);
   $("approval-identity-only").disabled = extending || Boolean(count);
   if (count) $("approval-identity-only").checked = false;
   $("approval-quota").disabled = !count;
-  $("approval-submit").disabled = Boolean(approval.controller) || count > MAX_APPROVAL_SCOPES || (extending && !count);
+  $("approval-submit").disabled = Boolean(approval.controller) || exactCount > MAX_APPROVAL_SCOPES || (extending && !count);
   $("approval-submit").textContent = extending ? "Add access with passkey" : count
     ? "Approve with passkey"
     : "Approve without route access";
@@ -700,7 +716,7 @@ function refreshApproval() {
     $("approval-review").textContent = extending ? "Select new endpoints to add." : "This device will have no route permissions.";
     return;
   }
-  if (count > MAX_APPROVAL_SCOPES) {
+  if (exactCount > MAX_APPROVAL_SCOPES) {
     $("approval-review").textContent = `You selected ${count} scopes. Choose up to ${MAX_APPROVAL_SCOPES}.`;
     return;
   }
@@ -712,7 +728,8 @@ function refreshApproval() {
   const persistence = $("approval-persistent").checked
     ? "Persistent routes allowed."
     : "Temporary routes only.";
-  $("approval-review").textContent = `${count} ${count === 1 ? "scope" : "scopes"}. ${consent} ${persistence} Each grant expires after ${selectedLabel("approval-expiry")}, allows ${$("approval-quota").value} open route request(s), and limits each route to ${selectedLabel("approval-lifetime")}.`;
+  const zoneReview = dynamic ? `New single-label names under ${approval.dynamicZone} are allowed. ` : "";
+  $("approval-review").textContent = zoneReview + `${count} ${count === 1 ? "scope" : "scopes"}. ${consent} ${persistence} Each grant expires after ${selectedLabel("approval-expiry")}, allows ${$("approval-quota").value} open route request(s), and limits each route to ${selectedLabel("approval-lifetime")}.`;
 }
 
 /** @param {Event} event */
@@ -722,7 +739,8 @@ async function submitApproval(event) {
   if (!review || review.controller || (review.enrollment.status === "pending" && !$("approval-verified").checked) ||
     !$("approval-form").reportValidity()) return;
   const scopes = review.choices.filter(({ input }) => input.checked).map(({ scope }) => scope);
-  if (scopes.length > MAX_APPROVAL_SCOPES || (!scopes.length && (review.enrollment.status === "active" || !$("approval-identity-only").checked))) return;
+  const zone = $("approval-dynamic").checked ? review.dynamicZone : undefined;
+  if (scopes.length > MAX_APPROVAL_SCOPES || (!zone && !scopes.length && (review.enrollment.status === "active" || !$("approval-identity-only").checked))) return;
   if ($("approval-host").value.trim()) {
     $("approval-scope-message").textContent = "Add the entered hostname or clear the field before approving.";
     $("approval-host").focus();
@@ -749,6 +767,7 @@ async function submitApproval(event) {
   try {
     await approveEnrollment(review.enrollment, grants, {
       extendAccess: review.enrollment.status === "active",
+      trustedHttp: zone ? {zone, quota, maxLifetimeSeconds, expiresAt} : undefined,
       request: req,
       getAssertion,
       signal: controller.signal,
@@ -760,7 +779,7 @@ async function submitApproval(event) {
     });
     if (approval !== review) return;
     closeApproval();
-    note(review.enrollment.status === "active" ? "Device access updated." : grants.length ? "Device approved with the selected permissions." : "Device approved without route access.");
+    note(review.enrollment.status === "active" ? "Device access updated." : grants.length || zone ? "Device approved with the selected permissions." : "Device approved without route access.");
     await load();
     $("refresh").focus({preventScroll: true});
   } catch (error) {

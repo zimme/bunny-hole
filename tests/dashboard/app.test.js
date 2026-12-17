@@ -90,7 +90,7 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
       if (path.endsWith('/sign-in/challenges')) return Response.json(authOptions);
       if (path.endsWith('/sign-in/finish')) return new Response(null, { status: 204, headers: { 'X-Bunny-Hole-CSRF': 'test-csrf' } });
       if (path.endsWith('/overview')) return Response.json({ reservations: [{ hostname: 'app.example.com', persistent: true, state: 'offline', serving: false }, {hostname: 'api.example.com', persistent: false, state: 'ready', serving: true}, {hostname: 'stale.example.com', persistent: false, state: 'ready', serving: false }], events: [{ event: 'approved', at: 100 }] });
-      if (path.includes('/enrollments?')) return Response.json({ items: [{ id: 'enr_00112233445566778899aabbccddeeff', status: 'active', activeGrants: 1, pendingRequests: 2, devicePublicKey: pending.devicePublicKey, label: 'Laptop', revision: 1, createdAt: 100, verificationPhrase: 'code' }, pending], suggestions: { http: ['app.example.com', '*.example.com', 'app.example.com'], tcp: [2222, 0, '2223'], udp: [5353, 65536] } });
+      if (path.includes('/enrollments?')) return Response.json({ items: [{ id: 'enr_00112233445566778899aabbccddeeff', status: 'active', activeGrants: 1, pendingRequests: 2, devicePublicKey: pending.devicePublicKey, label: 'Laptop', revision: 1, createdAt: 100, verificationPhrase: 'code' }, pending], suggestions: { trustedHttpZone: 'dev.example.com', http: ['app.example.com', '*.example.com', 'app.example.com'], tcp: [2222, 0, '2223'], udp: [5353, 65536] } });
       if (path.endsWith('/commands/challenges')) return Response.json({ options: authOptions, scope: { purpose: 'command', ...JSON.parse(String(options.body)) } });
       if (path.includes('/route-requests?')) return Response.json({ snapshot: 'page', items: [sampleRoute], nextPageToken: null });
       if (path.endsWith('/grants')) return Response.json(options.method === 'POST' ? { id: 'synthetic' } : []);
@@ -297,7 +297,11 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     assert.equal(approvalWrites(), writesBeforeCancel);
     await field('approval-trusted').click();
     assert.ok(field('approval-scopes').childNodes.every(label => label.childNodes[0].checked));
+    assert.equal(field('approval-dynamic').checked, true);
+    assert.equal(field('approval-confirm').disabled, true);
+    assert.equal(field('approval-persistent').disabled, true);
     await field('approval-restricted').click();
+    assert.equal(field('approval-dynamic').checked, false);
     assert.ok(field('approval-scopes').childNodes.every(label => !label.childNodes[0].checked));
     await field('approval-trusted').click();
     await form.submit();
@@ -305,7 +309,8 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     assert.equal(extension.extendAccess, true);
     assert.equal(extension.initialGrants.length, 3);
     const laptopIdentity = { id: sampleRoute.enrollmentId, devicePublicKey: pending.devicePublicKey, label: 'Laptop', verificationPhrase: 'code' };
-    assert.equal(extension.subject, await enrollmentApprovalDigest(laptopIdentity, extension.initialGrants, true));
+    assert.deepEqual(extension.trustedHttp, { zone: 'dev.example.com', quota: 1, maxLifetimeSeconds: 604800, expiresAt: extension.initialGrants[0].expiresAt });
+    assert.equal(extension.subject, await enrollmentApprovalDigest(laptopIdentity, extension.initialGrants, true, extension.trustedHttp));
     assert.notEqual(extension.subject, await enrollmentApprovalDigest(laptopIdentity, extension.initialGrants));
     for (const grant of extension.initialGrants) {
       assert.equal(grant.consent, 'automatic');

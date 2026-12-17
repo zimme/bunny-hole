@@ -5,6 +5,11 @@
 //! credentials belong in the adapter's private runtime configuration and are never
 //! passed through an intent, result, error or ledger row.
 
+pub mod bunny;
+mod snapshot;
+pub(crate) use snapshot::{authenticate_poll, signed_snapshot};
+pub use snapshot::{snapshot_request, verify_snapshot};
+
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::sync::Mutex;
@@ -14,7 +19,7 @@ const MAX_ID_LEN: usize = 256;
 const MAX_RETRY_SECONDS: u64 = 300;
 const CLAIM_LEASE_SECONDS: u64 = 60;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Operation {
     Ensure,
     Release,
@@ -39,7 +44,8 @@ impl Operation {
 /// A bounded request. `id` is also the idempotency key; operation contents cannot be
 /// changed after first delivery. Zone, Pull Zone, record IDs, provider URLs and
 /// credentials are deliberately not host-selectable.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Intent {
     pub id: [u8; 32],
     /// Stable host-generated identity for one authorized route across ensure/release

@@ -12,7 +12,7 @@ use super::{
     Authorization, CONFIRMATION_WINDOW, DECISION_VERSION, Destination, GrantId, GrantScope,
     GrantSpec, GrantStatus, GrantView, Hostname, MAX_GRANTS, OperationId, PolicyError, PortRange,
     Protocol, PublicBinding, PublicRequest, RequestId, RequestStatus, Reserved, RouteRequestView,
-    RouteSpec, ServerName, TrustRoot, grant_digest,
+    RouteSpec, ServerName, TrustRoot, TrustedHttpSpec, grant_digest, trusted_http_approval_digest,
 };
 use crate::Consent;
 use crate::identity::{EnrollmentId, Entropy, PublicKey, verification_phrase};
@@ -59,7 +59,7 @@ const PRUNE_ENDED_REQUESTS: &str = "DELETE FROM route_requests WHERE id IN (
 
 const GRANT_COLUMNS: &str = "id, enrollment, revision, status, protocol, hostname, port_low,
      port_high, consent, private_network, persistent, max_lifetime, quota, created_at,
-     expires_at";
+     expires_at, dynamic_http";
 
 const REQUEST_COLUMNS: &str = "r.id, r.digest, r.enrollment, r.grant_id, r.operation, r.intent,
      r.policy_revision, r.protocol, r.hostname, r.public_port, r.scheme, r.address, r.port,
@@ -135,7 +135,15 @@ fn insert_grant(
     ids: &mut dyn Entropy,
 ) -> Result<GrantView, PolicyError> {
     let active = active_grants(conn, None)?;
-    if active.iter().any(|g| g.spec.scope.overlaps(&spec.scope)) {
+    if active
+        .iter()
+        .any(|g| grants_conflict(g, enrollment, &spec.scope))
+    {
+        return Err(PolicyError::Overlap);
+    }
+    if let GrantScope::Http(name) = &spec.scope
+        && trusted_http_name_in_use(conn, enrollment, name)?
+    {
         return Err(PolicyError::Overlap);
     }
     let held = active
@@ -152,8 +160,8 @@ fn insert_grant(
     let inserted = conn.execute(
         "INSERT INTO grants (id, enrollment, revision, status, protocol, hostname,
                      port_low, port_high, consent, private_network, persistent, max_lifetime,
-                     quota, created_at, expires_at)
-                 VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                     quota, created_at, expires_at, dynamic_http)
+                 VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             id.as_bytes().as_slice(),
             enrollment.as_bytes().as_slice(),
@@ -169,6 +177,7 @@ fn insert_grant(
             spec.quota,
             sql_time(now)?,
             sql_time(spec.expires_at)?,
+            matches!(spec.scope, GrantScope::HttpDynamic(_)),
         ],
     );
     match inserted.map_err(StoreError::from) {
@@ -206,6 +215,7 @@ impl Store {
             command,
             id,
             &[],
+            None,
             false,
             now,
             &mut crate::identity::OsEntropy,
@@ -224,7 +234,7 @@ impl Store {
         ids: &mut dyn Entropy,
     ) -> Result<u64, PolicyError> {
         Self::validate_enrollment_grants(grants, reserved, now)?;
-        self.apply_enrollment_grants(command, id, grants, false, now, ids)
+        self.apply_enrollment_grants(command, id, grants, None, false, now, ids)
     }
 
     /// One proof adds exact grants to an active enrollment in a single transaction.
@@ -241,7 +251,33 @@ impl Store {
             return Err(PolicyError::GrantLimit);
         }
         Self::validate_enrollment_grants(grants, reserved, now)?;
-        self.apply_enrollment_grants(command, id, grants, true, now, ids)
+        self.apply_enrollment_grants(command, id, grants, None, true, now, ids)
+    }
+
+    /// Approve or extend a device with an explicit passkey-bound trusted HTTP grant.
+    #[allow(clippy::too_many_arguments)]
+    pub fn approve_trusted_http(
+        &mut self,
+        command: VerifiedOwnerCommand,
+        id: &EnrollmentId,
+        grants: &[GrantSpec],
+        trusted_http: &TrustedHttpSpec,
+        extend_access: bool,
+        reserved: &Reserved,
+        now: u64,
+        ids: &mut dyn Entropy,
+    ) -> Result<u64, PolicyError> {
+        Self::validate_enrollment_grants(grants, reserved, now)?;
+        trusted_http.validate(reserved, now)?;
+        self.apply_enrollment_grants(
+            command,
+            id,
+            grants,
+            Some(trusted_http),
+            extend_access,
+            now,
+            ids,
+        )
     }
 
     fn validate_enrollment_grants(
@@ -266,11 +302,13 @@ impl Store {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_enrollment_grants(
         &mut self,
         command: VerifiedOwnerCommand,
         id: &EnrollmentId,
         grants: &[GrantSpec],
+        trusted_http: Option<&TrustedHttpSpec>,
         extend_access: bool,
         now: u64,
         ids: &mut dyn Entropy,
@@ -282,11 +320,17 @@ impl Store {
             begin(conn, now_sql)?;
             let e = load_enrollment(conn, id)?;
             let identity = e.digest(&host);
-            let subject = if extend_access {
+            let mut subject = if extend_access {
                 super::access_extension_digest(identity, id, grants)
             } else {
                 super::approval_digest(identity, id, grants)
             };
+            if let Some(terms) = trusted_http {
+                if !matches!(command.signer(), CommandSigner::Passkey(_)) {
+                    return Err(PolicyError::WrongAction);
+                }
+                subject = trusted_http_approval_digest(subject, id, terms, extend_access);
+            }
             authorize(
                 tx,
                 &command,
@@ -326,6 +370,9 @@ impl Store {
             }
             for spec in grants {
                 current = insert_grant(conn, &command, id, spec, now, ids)?.revision;
+            }
+            if let Some(terms) = trusted_http {
+                current = insert_grant(conn, &command, id, &terms.grant(), now, ids)?.revision;
             }
             Ok(current)
         })
@@ -608,8 +655,10 @@ impl Store {
                 _ => return Err(PolicyError::NotActive),
             }
             let protocol = spec.public.protocol();
-            let candidates: Vec<GrantView> = active_grants(conn, Some(enrollment))?
-                .into_iter()
+            let grants = active_grants(conn, Some(enrollment))?;
+            let candidates: Vec<&GrantView> = grants
+                .iter()
+                .filter(|g| !matches!(g.spec.scope, GrantScope::HttpDynamic(_)))
                 .filter(|g| g.spec.scope.protocol() == protocol)
                 .filter(|g| match (&spec.public, &g.spec.scope) {
                     (PublicRequest::Http(Some(name)), GrantScope::Http(granted)) => name == granted,
@@ -621,8 +670,8 @@ impl Store {
                 })
                 .collect();
             let grant = match candidates.as_slice() {
-                [] => return Err(PolicyError::NoGrant),
-                [only] => only.clone(),
+                [] => trusted_http_grant(conn, enrollment, &grants, reserved, &spec.public)?,
+                [only] => only,
                 _ => return Err(PolicyError::Ambiguous),
             };
             if spec.private_network && !grant.spec.private_network {
@@ -653,7 +702,8 @@ impl Store {
                 return Err(PolicyError::QuotaExceeded);
             }
             let public = match (&spec.public, &grant.spec.scope) {
-                (PublicRequest::Http(_), GrantScope::Http(name)) => {
+                (PublicRequest::Http(_), GrantScope::Http(name))
+                | (PublicRequest::Http(Some(name)), GrantScope::HttpDynamic(_)) => {
                     reserved.check_name(name)?;
                     if binding_in_use(conn, &PublicBinding::Http(name.clone()))? {
                         return Err(PolicyError::BindingInUse);
@@ -1235,6 +1285,7 @@ struct RawGrant {
     quota: i64,
     created_at: i64,
     expires_at: i64,
+    dynamic_http: bool,
 }
 
 impl RawGrant {
@@ -1255,6 +1306,7 @@ impl RawGrant {
             quota: r.get(12)?,
             created_at: r.get(13)?,
             expires_at: r.get(14)?,
+            dynamic_http: r.get(15)?,
         })
     }
 
@@ -1268,10 +1320,15 @@ impl RawGrant {
             }
         };
         let scope = match Protocol::parse(&self.protocol).ok_or_else(corrupt)? {
-            Protocol::Http => GrantScope::Http(
-                Hostname::parse(self.hostname.as_deref().ok_or_else(corrupt)?)
-                    .map_err(|_| corrupt())?,
-            ),
+            Protocol::Http => {
+                let name = Hostname::parse(self.hostname.as_deref().ok_or_else(corrupt)?)
+                    .map_err(|_| corrupt())?;
+                if self.dynamic_http {
+                    GrantScope::HttpDynamic(name)
+                } else {
+                    GrantScope::Http(name)
+                }
+            }
             Protocol::Tcp => GrantScope::Tcp(range()?),
             Protocol::Udp => GrantScope::Udp(range()?),
         };
@@ -1332,10 +1389,69 @@ fn active_grants(
 
 fn scope_columns(scope: &GrantScope) -> (&'static str, Option<&str>, Option<u16>, Option<u16>) {
     match scope {
-        GrantScope::Http(name) => ("http", Some(name.as_str()), None, None),
+        GrantScope::Http(name) | GrantScope::HttpDynamic(name) => {
+            ("http", Some(name.as_str()), None, None)
+        }
         GrantScope::Tcp(r) => ("tcp", None, Some(r.low().get()), Some(r.high().get())),
         GrantScope::Udp(r) => ("udp", None, Some(r.low().get()), Some(r.high().get())),
     }
+}
+
+fn grants_conflict(grant: &GrantView, enrollment: &EnrollmentId, scope: &GrantScope) -> bool {
+    match (&grant.spec.scope, scope) {
+        (GrantScope::HttpDynamic(_), GrantScope::HttpDynamic(_)) => &grant.enrollment == enrollment,
+        (existing, proposed) => existing.overlaps(proposed),
+    }
+}
+
+fn trusted_http_grant<'a>(
+    conn: &Connection,
+    enrollment: &EnrollmentId,
+    grants: &'a [GrantView],
+    reserved: &Reserved,
+    public: &PublicRequest,
+) -> Result<&'a GrantView, PolicyError> {
+    let PublicRequest::Http(Some(name)) = public else {
+        return Err(PolicyError::NoGrant);
+    };
+    let (grant, zone) = grants
+        .iter()
+        .find_map(|grant| match &grant.spec.scope {
+            GrantScope::HttpDynamic(zone) => Some((grant, zone)),
+            _ => None,
+        })
+        .ok_or(PolicyError::NoGrant)?;
+
+    reserved.check_trusted_http_name(zone, name)?;
+    let foreign_grant: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM grants WHERE protocol = 'http' AND dynamic_http = 0
+                       AND hostname = ?1 AND status = 'active' AND enrollment <> ?2)",
+        params![name.as_str(), enrollment.as_bytes().as_slice()],
+        |r| r.get(0),
+    )?;
+    if foreign_grant {
+        return Err(PolicyError::NoGrant);
+    }
+    Ok(grant)
+}
+
+// An exact grant cannot take a name from another device's open trusted HTTP request
+// or reservation. The write transaction serializes this check with route requests.
+fn trusted_http_name_in_use(
+    conn: &Connection,
+    enrollment: &EnrollmentId,
+    name: &Hostname,
+) -> Result<bool, PolicyError> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM route_requests r JOIN grants g ON g.id = r.grant_id
+             WHERE r.hostname = ?1 AND r.enrollment <> ?2 AND g.dynamic_http = 1
+             AND (r.status IN {OPEN}
+                  OR EXISTS (SELECT 1 FROM route_reservations res WHERE res.request = r.id)))"
+        ),
+        params![name.as_str(), enrollment.as_bytes().as_slice()],
+        |r| r.get(0),
+    )?)
 }
 
 // ---- Route request rows ----
@@ -1481,7 +1597,7 @@ fn grant_refusal(
         return Ok(PolicyError::NotActive);
     }
     let active = active_grants(conn, None)?;
-    if active.iter().any(|g| g.spec.scope.overlaps(scope)) {
+    if active.iter().any(|g| grants_conflict(g, enrollment, scope)) {
         return Ok(PolicyError::Overlap);
     }
     if active

@@ -27,7 +27,9 @@ export type GrantSpec = {
   expiresAt: number;
 };
 
-export type Grant = GrantSpec & {
+export type TrustedHttp = {zone:string; maxLifetimeSeconds:number; expiresAt:number; quota:number};
+export type GrantTerms = Omit<GrantSpec, "scope"> & {scope: Scope | {protocol:"http-dynamic";zone:string}};
+export type Grant = GrantTerms & {
   id: string;
   enrollmentId: string;
   digest: string;
@@ -35,7 +37,7 @@ export type Grant = GrantSpec & {
   status: "active" | "expired" | "revoked";
 };
 
-export type Suggestions = { truncated?: boolean; http: string[]; tcp: number[]; udp: number[] };
+export type Suggestions = { trustedHttpZone?: string | null; truncated?: boolean; http: string[]; tcp: number[]; udp: number[] };
 export type GrantListState = {
   enrollmentId: string;
   grants: Grant[];
@@ -87,6 +89,7 @@ export type CommandChallenge = {
 };
 
 export type Approval = {
+  dynamicZone?: string;
   enrollment: Enrollment;
   choices: {input: HTMLInputElement; scope: Scope}[];
   controller: AbortController | null;
@@ -94,6 +97,7 @@ export type Approval = {
 };
 
 export type Controls = {
+  "approval-dynamic": HTMLElementTagNameMap["input"];
   "approval-trusted": HTMLElementTagNameMap["button"];
   "approval-restricted": HTMLElementTagNameMap["button"];
   "extend-access": HTMLElementTagNameMap["button"];

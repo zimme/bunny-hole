@@ -368,3 +368,14 @@ request with 401, and HTML, scripts and CSS matched the release. Slow refresh
 and draft preservation were tested with synthetic Chrome data at 320, 390
 and 1240 pixels. The authenticated live UI was not exercised during this
 upgrade. The offline Linux x64 npm tarball reported 1.0.0-rc.16.
+
+## Trusted HTTP publication
+
+The optional [worker](../provision-worker.md) and schema 7 require a staged upgrade.
+Back up the stopped host and retain its matching binary. Test a new grant on a
+disposable device, a new label in the delegated zone, revoke during publication
+and confirm dispatch stops. Check retained records and ledger before reuse.
+[Grant behavior](../../tests/grants.rs), [adapter fixtures](../../tests/bunny_provider.rs)
+and [signed feed eligibility](../../src/api/server/provision.rs) cover the component
+boundaries. Hosted publication and recovery still require a dedicated zone and
+scoped worker profile. Do not assign the management zone to this worker.

@@ -8,10 +8,14 @@
 - Reject ambiguous hostnames, spoofed forwarding fields and hop-by-hop headers.
   Enforce exact grants, protocol and public port. Limit origins to loopback unless
   private networking is explicitly authorized. Keep management off application ingress.
-- Treat Trusted as a snapshot of reviewed endpoints. An existing device gains
+- Treat Trusted as reviewed endpoints plus any explicitly signed HTTP zone. An existing device gains
   access only after a fresh owner signature over its identity, current revision
   and ordered permissions. Use a distinct signature subject for access extensions.
-  Do not inherit endpoints added after approval or change existing grant terms.
+  Zone access allows claiming unreserved direct children. Give it only to
+  devices trusted with those names. Route quotas limit concurrent usage, not
+  cumulative DNS or certificate costs. Restrict the [worker](provision-worker.md)
+  to dedicated resources. Provider effects already in flight can outlast revocation.
+  Keep checking live authority on ingress independently of DNS and certificate state.
 - Bound reads, queues and lifetimes. Fence replaced sessions and expired leases.
   Verify revocation, disconnect and cleanup under concurrency. A single host is a
   deliberate availability limit. Protect offline backups like signing keys.

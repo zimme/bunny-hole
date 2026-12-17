@@ -368,7 +368,7 @@ paths:
       tags: [Owner policy]
       operationId: approveEnrollment
       summary: Approve a pending device or extend an active device’s access
-      description: The owner signs the current pending identity and ordered initial permissions in one ceremony. A conflict rolls back the complete approval. Omitting initialGrants retains identity-only approval. For an active device, extendAccess must be true and initialGrants nonempty. The separate enrollment-access-extension subject binds the current enrollment digest and ordered grant digests. Existing permissions remain unchanged.
+      description: The owner signs the current pending identity and ordered initial permissions in one ceremony. A conflict rolls back the complete approval. Omitting both initialGrants and trustedHttp retains identity-only approval. An active device requires extendAccess and at least one new permission. The separate enrollment-access-extension subject binds the current enrollment digest and ordered grant digests. Existing permissions remain unchanged.
       security: [{ OwnerCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/EnrollmentId"
@@ -833,6 +833,7 @@ components:
           additionalProperties: false
           required: [http, tcp, udp]
           properties:
+            trustedHttpZone: { type: [string, "null"] }
             truncated: { type: boolean, description: One or more endpoint lists were shortened. }
             http: { type: array, maxItems: 16, items: { type: string } }
             tcp: { type: array, maxItems: 16, items: { type: integer, minimum: 1024, maximum: 65535 } }
@@ -929,6 +930,15 @@ components:
         expectedRevision: { type: integer, minimum: 0 }
         assertion: { $ref: "#/components/schemas/Assertion" }
         extendAccess: { type: boolean, default: false }
+        trustedHttp:
+          type: object
+          additionalProperties: false
+          required: [zone, quota, maxLifetimeSeconds, expiresAt]
+          properties:
+            zone: { type: string, description: Exact configured zone for temporary loopback HTTP names }
+            quota: { type: integer, minimum: 1, maximum: 64 }
+            maxLifetimeSeconds: { type: integer, minimum: 1, maximum: 2592000 }
+            expiresAt: { $ref: "#/components/schemas/UnixSeconds" }
         initialGrants:
           type: array
           maxItems: 16
@@ -1058,7 +1068,15 @@ components:
         digest: { $ref: "#/components/schemas/Digest" }
         revision: { type: integer, minimum: 0 }
         status: { type: string, enum: [active, expired, revoked] }
-        scope: { $ref: "#/components/schemas/GrantScope" }
+        scope:
+          oneOf:
+            - $ref: "#/components/schemas/GrantScope"
+            - type: object
+              additionalProperties: false
+              required: [protocol, zone]
+              properties:
+                protocol: { type: string, const: http-dynamic }
+                zone: { type: string }
         consent: { type: string, enum: [automatic, confirm] }
         privateNetwork: { type: boolean }
         persistent: { type: boolean }

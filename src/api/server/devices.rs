@@ -11,7 +11,7 @@ use crate::{
         CeremonyId, ObjectDigest, OwnerAction, OwnerAuthority, SessionToken, WriteSession,
         session_cookie,
     },
-    policy::{GrantScope, GrantSpec, Hostname, PolicyError, PortRange, Reserved},
+    policy::{GrantScope, GrantSpec, Hostname, PolicyError, PortRange, Reserved, TrustedHttpSpec},
     store::Store,
 };
 use bytes::Bytes;
@@ -269,6 +269,27 @@ struct Command {
     initial_grants: Vec<CreateGrantInput>,
     #[serde(default)]
     extend_access: bool,
+    trusted_http: Option<TrustedHttpInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct TrustedHttpInput {
+    zone: String,
+    max_lifetime_seconds: u64,
+    quota: u32,
+    expires_at: u64,
+}
+
+impl TrustedHttpInput {
+    fn terms(&self) -> Option<TrustedHttpSpec> {
+        Some(TrustedHttpSpec {
+            zone: Hostname::parse(&self.zone).ok()?,
+            max_lifetime: self.max_lifetime_seconds,
+            quota: self.quota,
+            expires_at: self.expires_at,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -344,6 +365,7 @@ fn grant_spec(input: &CreateGrantInput) -> Option<GrantSpec> {
 fn render_grant(grant: &crate::policy::GrantView) -> Value {
     let scope = match &grant.spec.scope {
         GrantScope::Http(hostname) => json!({"protocol":"http","hostname":hostname.as_str()}),
+        GrantScope::HttpDynamic(zone) => json!({"protocol":"http-dynamic","zone":zone.as_str()}),
         GrantScope::Tcp(ports) => {
             json!({"protocol":"tcp","ports":{"first":ports.low().get(),"last":ports.high().get()}})
         }
@@ -503,6 +525,7 @@ fn render_suggestions(
     websocket_hosts: &std::collections::BTreeSet<String>,
     tcp: &crate::config::PortExposure,
     udp: &crate::config::PortExposure,
+    trusted_http_zone: Option<&Hostname>,
 ) -> Value {
     let limit = crate::policy::MAX_INITIAL_GRANTS;
     let ports = |policy: &crate::config::PortExposure| match policy {
@@ -518,6 +541,7 @@ fn render_suggestions(
         "http":websocket_hosts.iter().take(limit).collect::<Vec<_>>(),
         "tcp":tcp,
         "udp":udp,
+        "trustedHttpZone":trusted_http_zone.map(Hostname::as_str),
         "truncated":websocket_hosts.len() > limit || tcp_truncated || udp_truncated,
     })
 }
@@ -547,16 +571,25 @@ fn command(
     if input.verifier != "passkey" {
         return invalid();
     }
-    if (input.extend_access || !input.initial_grants.is_empty())
+    if (input.extend_access || !input.initial_grants.is_empty() || input.trusted_http.is_some())
         && (path == START || action != OwnerAction::ApproveEnrollment)
     {
         return invalid();
     }
-    if input.extend_access && input.initial_grants.is_empty() {
+    if input.extend_access && input.initial_grants.is_empty() && input.trusted_http.is_none() {
         return invalid();
     }
     let Some(grants) = initial_grants(&input.initial_grants) else {
         return invalid();
+    };
+    let trusted_http = match &input.trusted_http {
+        Some(input) => {
+            let Some(terms) = input.terms() else {
+                return invalid();
+            };
+            Some(terms)
+        }
+        None => None,
     };
     if path == START {
         if input.ceremony.is_some() || input.assertion.is_some() {
@@ -662,7 +695,18 @@ fn command(
         }
         Target::Enrollment(id) => id,
     };
-    let result = if input.extend_access {
+    let result = if let Some(terms) = trusted_http {
+        store.approve_trusted_http(
+            proof,
+            &id,
+            &grants,
+            &terms,
+            input.extend_access,
+            reserved,
+            now,
+            &mut OsEntropy,
+        )
+    } else if input.extend_access {
         store.extend_device_access(proof, &id, &grants, reserved, now, &mut OsEntropy)
     } else if action == OwnerAction::ApproveEnrollment {
         store.approve_device_with_grants(proof, &id, &grants, reserved, now, &mut OsEntropy)
@@ -787,6 +831,7 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
             &site.websocket_hosts,
             &site.tcp_exposure,
             &site.udp_exposure,
+            reserved.trusted_http_zone(),
         )
     } else {
         Value::Null
@@ -957,7 +1002,7 @@ impl Activity {
         worker
     }
 
-    fn serving(
+    pub(super) fn serving(
         &self,
         request: crate::policy::RequestId,
         generation: Option<u64>,
@@ -1085,7 +1130,7 @@ mod tests {
         let ports = |count| PortExposure::Public((31000..).take(count).collect());
 
         assert_eq!(
-            render_suggestions(&hosts(limit), &ports(limit), &ports(limit))["truncated"],
+            render_suggestions(&hosts(limit), &ports(limit), &ports(limit), None)["truncated"],
             false
         );
         for (http, tcp, udp, kind) in [
@@ -1093,7 +1138,7 @@ mod tests {
             (limit, limit + 1, limit, "tcp"),
             (limit, limit, limit + 1, "udp"),
         ] {
-            let suggestions = render_suggestions(&hosts(http), &ports(tcp), &ports(udp));
+            let suggestions = render_suggestions(&hosts(http), &ports(tcp), &ports(udp), None);
             assert_eq!(suggestions["truncated"], true);
             assert_eq!(suggestions[kind].as_array().unwrap().len(), limit);
         }

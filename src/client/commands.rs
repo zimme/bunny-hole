@@ -333,6 +333,7 @@ impl LocalRoute {
                 name,
                 local,
                 persistent,
+                expected_zone,
                 ..
             } => {
                 let origin: http::Uri = management.parse().ok()?;
@@ -342,7 +343,14 @@ impl LocalRoute {
                     return None;
                 }
                 let (label, suffix) = hostname.split_once('.')?;
-                if suffix != zone || name.as_ref().is_some_and(|name| name != label) {
+                let delegated = !persistent
+                    && name.is_some()
+                    && expected_zone.is_none()
+                    && suffix
+                        .split_once('.')
+                        .is_some_and(|(_, parent)| parent == zone);
+                if (suffix != zone && !delegated) || name.as_ref().is_some_and(|name| name != label)
+                {
                     return None;
                 }
                 (
@@ -904,6 +912,27 @@ mod tests {
             .is_err()
         );
         assert_eq!(attempts, 1);
+    }
+    #[test]
+    fn delegated_names_are_exact_and_limited_to_one_child() {
+        let management = "https://bunny-hole.example.test";
+        let id = RequestId::from_bytes([4; 16]).to_string();
+        let mut cmd =
+            Command::from_intent(crate::cli::parse(&["http", "3000", "--name", "api"]).unwrap())
+                .unwrap();
+        let good = "https://api.apps.example.test";
+        assert!(LocalRoute::new(&cmd, &id, good, management).is_some());
+        for bad in [
+            "https://api.apps.foreign.test",
+            "https://api.a.apps.example.test",
+            "https://other.apps.example.test",
+        ] {
+            assert!(LocalRoute::new(&cmd, &id, bad, management).is_none());
+        }
+        if let Command::HttpV1 { expected_zone, .. } = &mut cmd {
+            *expected_zone = Some("example.test".into());
+        }
+        assert!(LocalRoute::new(&cmd, &id, good, management).is_none());
     }
     #[test]
     fn controller_zone_must_match_the_actual_host() {

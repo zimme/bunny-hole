@@ -1,11 +1,10 @@
 //! Durable grants and route approvals (A04).
 //!
 //! An owner may grant access at enrollment or later. Each grant covers one
-//! exact web name or one protocol-specific public port range, with a consent mode,
-//! private-network permission, persistence permission, a bounded route lifetime, a
-//! quota of open requests and an absolute expiry. Active grants never overlap, across
-//! every enrollment, and never cover a reserved management name, the zone apex or an
-//! infrastructure port.
+//! exact web name, one protocol-specific public port range, or temporary loopback HTTP
+//! on one available single-label name per request in an explicitly approved zone. Grants
+//! have bounded route lifetimes, quotas and absolute expiries. Exact grants do not overlap
+//! across enrollments, and no grant can open a reserved name or infrastructure port.
 //!
 //! A device asks for one exact route. The request names an operation ID, a public
 //! binding (or asks for allocation from its grant), and an exact destination with its
@@ -256,6 +255,8 @@ impl PortRange {
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum GrantScope {
     Http(Hostname),
+    /// On-demand exact names, one label below the signed zone.
+    HttpDynamic(Hostname),
     Tcp(PortRange),
     Udp(PortRange),
 }
@@ -263,7 +264,7 @@ pub enum GrantScope {
 impl GrantScope {
     pub fn protocol(&self) -> Protocol {
         match self {
-            Self::Http(_) => Protocol::Http,
+            Self::Http(_) | Self::HttpDynamic(_) => Protocol::Http,
             Self::Tcp(_) => Protocol::Tcp,
             Self::Udp(_) => Protocol::Udp,
         }
@@ -321,6 +322,56 @@ pub fn access_extension_digest(
     grant_batch_digest("enrollment-access-extension", identity, id, grants)
 }
 
+/// Passkey-approved limits for temporary loopback HTTP on available exact names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrustedHttpSpec {
+    pub zone: Hostname,
+    pub max_lifetime: u64,
+    pub quota: u32,
+    pub expires_at: u64,
+}
+
+impl TrustedHttpSpec {
+    fn grant(&self) -> GrantSpec {
+        GrantSpec {
+            scope: GrantScope::HttpDynamic(self.zone.clone()),
+            consent: Consent::Automatic,
+            private_network: false,
+            persistent: false,
+            max_lifetime: self.max_lifetime,
+            quota: self.quota,
+            expires_at: self.expires_at,
+        }
+    }
+
+    fn validate(&self, reserved: &Reserved, now: u64) -> Result<(), PolicyError> {
+        if reserved.trusted_http_zone() != Some(&self.zone) {
+            return Err(PolicyError::OutsideZone);
+        }
+        self.grant().validate_limits(now)
+    }
+}
+
+/// Subject of an enrollment approval or access extension with trusted HTTP.
+/// `base` is the existing approval or extension digest over the ordered exact grants.
+pub fn trusted_http_approval_digest(
+    base: ObjectDigest,
+    enrollment: &EnrollmentId,
+    terms: &TrustedHttpSpec,
+    extend_access: bool,
+) -> ObjectDigest {
+    let kind = if extend_access {
+        "enrollment-trusted-http-extension"
+    } else {
+        "enrollment-trusted-http"
+    };
+    let grant = terms.grant().creation_digest(enrollment);
+    let mut canonical = [0; 64];
+    canonical[..32].copy_from_slice(base.as_bytes());
+    canonical[32..].copy_from_slice(grant.as_bytes());
+    ObjectDigest::of(kind, &canonical)
+}
+
 fn grant_batch_digest(
     kind: &str,
     identity: ObjectDigest,
@@ -336,6 +387,11 @@ fn grant_batch_digest(
 
 impl GrantSpec {
     fn validate(&self, reserved: &Reserved, now: u64) -> Result<(), PolicyError> {
+        self.validate_limits(now)?;
+        reserved.check(&self.scope)
+    }
+
+    fn validate_limits(&self, now: u64) -> Result<(), PolicyError> {
         if !(1..=MAX_ROUTE_LIFETIME).contains(&self.max_lifetime) {
             return Err(PolicyError::InvalidLifetime);
         }
@@ -345,14 +401,20 @@ impl GrantSpec {
         if self.expires_at <= now || self.expires_at > now.saturating_add(MAX_GRANT_LIFETIME) {
             return Err(PolicyError::InvalidLifetime);
         }
-        reserved.check(&self.scope)
+        Ok(())
     }
 
     /// Canonical bytes shown for approval. Every field is present and delimited.
     fn canonical(&self, out: &mut Vec<u8>) {
-        push_bytes(out, self.scope.protocol().as_str().as_bytes());
+        let tag = match self.scope {
+            GrantScope::HttpDynamic(_) => "http-dynamic",
+            _ => self.scope.protocol().as_str(),
+        };
+        push_bytes(out, tag.as_bytes());
         match &self.scope {
-            GrantScope::Http(name) => push_bytes(out, name.as_str().as_bytes()),
+            GrantScope::Http(name) | GrantScope::HttpDynamic(name) => {
+                push_bytes(out, name.as_str().as_bytes());
+            }
             GrantScope::Tcp(r) | GrantScope::Udp(r) => {
                 let mut ports = [0; 4];
                 ports[..2].copy_from_slice(&r.low.get().to_be_bytes());
@@ -393,6 +455,7 @@ fn consent_str(consent: Consent) -> &'static str {
 pub struct Reserved {
     zone: Hostname,
     management: Hostname,
+    trusted_http_zone: Option<Hostname>,
     names: Vec<Hostname>,
     tcp: Vec<NonZeroU16>,
     udp: Vec<NonZeroU16>,
@@ -408,6 +471,7 @@ impl Reserved {
         Self {
             zone,
             management,
+            trusted_http_zone: None,
             names: Vec::new(),
             tcp,
             udp,
@@ -418,6 +482,33 @@ impl Reserved {
     pub fn reserve_name(mut self, name: Hostname) -> Self {
         self.names.push(name);
         self
+    }
+
+    /// Enable trusted HTTP in the site's own zone or one configured child zone.
+    pub fn with_trusted_http_zone(mut self, zone: Hostname) -> Self {
+        self.trusted_http_zone = Some(zone);
+        self
+    }
+
+    pub fn trusted_http_zone(&self) -> Option<&Hostname> {
+        let zone = self.trusted_http_zone.as_ref()?;
+        if zone == &self.zone {
+            return Some(zone);
+        }
+        let label = single_label_below(zone, &self.zone)?;
+        (self.check_name(zone).is_ok() && !protected_http_label(label)).then_some(zone)
+    }
+
+    fn check_trusted_http_name(&self, zone: &Hostname, name: &Hostname) -> Result<(), PolicyError> {
+        if self.trusted_http_zone() != Some(zone) {
+            return Err(PolicyError::OutsideZone);
+        }
+        self.check_name(name)?;
+        let label = single_label_below(name, zone).ok_or(PolicyError::OutsideZone)?;
+        if protected_http_label(label) {
+            return Err(PolicyError::Reserved);
+        }
+        Ok(())
     }
 
     fn check_name(&self, name: &Hostname) -> Result<(), PolicyError> {
@@ -437,6 +528,7 @@ impl Reserved {
     fn check(&self, scope: &GrantScope) -> Result<(), PolicyError> {
         let reserved = match scope {
             GrantScope::Http(name) => return self.check_name(name),
+            GrantScope::HttpDynamic(_) => return Err(PolicyError::WrongAction),
             GrantScope::Tcp(r) => self.tcp.iter().any(|p| r.contains(*p)),
             GrantScope::Udp(r) => self.udp.iter().any(|p| r.contains(*p)),
         };
@@ -453,6 +545,31 @@ impl Reserved {
             Protocol::Udp => self.udp.contains(&port),
         }
     }
+}
+
+fn single_label_below<'a>(name: &'a Hostname, zone: &Hostname) -> Option<&'a str> {
+    let label = name
+        .as_str()
+        .strip_suffix(zone.as_str())?
+        .strip_suffix('.')?;
+    (!label.is_empty() && !label.contains('.')).then_some(label)
+}
+
+fn protected_http_label(label: &str) -> bool {
+    matches!(
+        label,
+        "bunny-hole"
+            | "quic"
+            | "www"
+            | "mail"
+            | "webmail"
+            | "smtp"
+            | "imap"
+            | "pop"
+            | "autoconfig"
+            | "autodiscover"
+            | "mta-sts"
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

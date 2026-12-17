@@ -5,15 +5,11 @@ versioned intent to a separately deployed worker. The worker's provider credenti
 loaded by that worker's private runtime secret store. It is not part of the host API,
 connector configuration, CI, intent, result, database ledger, or logs.
 
-The current implementation is the worker state machine and provider contract in
-[`src/provision/mod.rs`](../src/provision/mod.rs), exercised with a fake provider by
-[`tests/provision.rs`](../tests/provision.rs). A Bunny REST adapter and queue transport
-are not implemented. Do not deploy this module as a live publisher until an adapter can
-prove resource ownership, enforce request timeouts, verify public DNS/HTTPS, and pass
-the same provider contract tests. The hosted provider observations in
-[`templates/bunny-deployment/PROVISIONING.md`](../templates/bunny-deployment/PROVISIONING.md)
-verify that the resource operations can work; they do not prove a safe ownership token
-or atomic idempotency interface for an adapter.
+The [standalone worker](provision-worker.md) polls the host for live routes.
+It publishes exact names through the [Bunny adapter](../src/provision/bunny.rs).
+The deployed protocol supports Ensure only. Stopping a tunnel removes dispatch
+authority and retains provider resources. Release below describes the ledger
+contract tested with a fake provider. It is unavailable through the host feed.
 
 ## Intent contract
 
@@ -73,9 +69,6 @@ The deployment template's worker key is scoped to one dedicated DNS zone and the
 application Pull Zone, separate from the host and Terraform workflow. Those provider
 scopes still grant broad writes within the selected zone and Pull Zone; see the
 template's residual-authority notes before assigning a key. The host can never select
-those resources. The current fake provider contract covers ownership, ambiguous
-outcomes, retries, stale authorization, and cleanup. Live API behavior, provider-side
-resource ownership markers, queue authentication/transport, public DNS and HTTPS probes,
-and persistent worker deployment remain unverified in this Rust implementation.
-
-No live checks, provider credentials, or deployment operations are part of local tests.
+those resources. The [adapter tests](../tests/bunny_provider.rs) use a fake CLI.
+Validate ownership, public probes and certificate issuance on isolated infrastructure
+before production use. Provider changes and host revocation are independent operations.
