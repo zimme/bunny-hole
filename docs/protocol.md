@@ -97,3 +97,13 @@ enrollment must also match. Viewer traffic cannot supply an origin address.
 UDP replies must come from the registered origin socket address.
 
 Use a matching host and connector. See [controller permissions](controllers.md#private-route-allowlist).
+
+## Renewal and recovery
+
+A renewal can return Busy before it touches the store. Only that explicit
+reply leaves the previous local lease intact for another attempt. The deadline
+does not move. A refusal, timeout or mismatched reply cancels local forwarding.
+On a running session the connector checks one inactive, previously started
+persistent route per maintenance tick, with at least five seconds between
+attempts for the same route. A fresh approved request and the original binding
+are required before attachment. A terminal host decision disables retries.

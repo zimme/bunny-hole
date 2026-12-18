@@ -1213,6 +1213,13 @@ sed 's/== Some(controllers::status::CONTROLLER_NAME)/!= None/' src/bin/bunny-hol
 require_failed_test tests::status_requires_our_class_and_only_patches_status --bin bunny-hole-controller
 cp src/bin/bunny-hole-controller.rs "$work/src/bin/bunny-hole-controller.rs"
 
+# Busy never grants more time. Only started persistent bindings may reattach.
+sed 's/Some(Reply::BusyV1) => {}/Some(Reply::BusyV1) => registry.forget(\&id),/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::busy_renewal_never_extends_a_lease_and_refusal_cancels_it --lib
+sed 's/r.resume \&\& r.retry_at <= now/r.retry_at <= now/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::restore_retries_only_inactive_started_routes_before_expiry --lib
+cp src/client/commands.rs "$work/src/client/commands.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
 [ "$rejected" -ge 225 ] && [ "$rejected" -eq "$declared" ] || {

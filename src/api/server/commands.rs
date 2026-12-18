@@ -95,13 +95,20 @@ pub(super) async fn serve<S: ReliableSession + 'static>(
                 }
                 Command::UdpV1 { .. } if session.datagrams().is_none() => Reply::RefusedV1,
                 Command::RenewV1 { request } => {
-                    let renewed = match RequestId::parse(&request) {
-                        Some(id) => routes.renew(&id, &runtime).await,
-                        None => None,
-                    };
-                    match renewed {
-                        Some(seconds) => Reply::RenewedV1 { request, seconds },
-                        None => Reply::RefusedV1,
+                    match (
+                        RequestId::parse(&request),
+                        site.route_jobs.clone().try_acquire_owned(),
+                    ) {
+                        (Some(id), Ok(permit)) => match routes.renew(&id, &runtime, permit).await {
+                            Some(seconds) => Reply::RenewedV1 { request, seconds },
+                            None => Reply::RefusedV1,
+                        },
+                        (Some(_), Err(tokio::sync::TryAcquireError::NoPermits))
+                            if handle.is_current() =>
+                        {
+                            Reply::BusyV1
+                        }
+                        _ => Reply::RefusedV1,
                     }
                 }
                 command => {

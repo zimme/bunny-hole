@@ -118,6 +118,7 @@ impl Routes {
         &self,
         id: &RequestId,
         runtime: &Runtime<S>,
+        permit: OwnedSemaphorePermit,
     ) -> Option<u64> {
         let route = self.0.get(id)?;
         let started = Instant::now();
@@ -126,7 +127,7 @@ impl Routes {
         }
         let auth = route.authorization.clone();
         let seconds = runtime
-            .check(move |store, handle, now| {
+            .check_with_permit(permit, move |store, handle, now| {
                 let reservation = store.renew_route(&auth, handle, now).ok()?;
                 Some(lease_seconds(&auth, &reservation, now))
             })

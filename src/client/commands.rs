@@ -370,6 +370,7 @@ struct LocalRoute {
     attach: Command,
     persistent: bool,
     resume: bool,
+    retry_at: Instant,
     until: Instant,
 }
 
@@ -479,6 +480,7 @@ impl LocalRoute {
             attach,
             persistent,
             resume: false,
+            retry_at: Instant::now(),
             until,
         })
     }
@@ -559,16 +561,29 @@ async fn attach(
     None
 }
 
-pub(crate) async fn restore(
+fn next_restore<'a>(
+    routes: &'a mut LocalRoutes,
+    registry: &super::relay::Registry,
+    now: Instant,
+) -> Option<(RequestId, &'a mut LocalRoute)> {
+    routes.0.retain(|_, r| r.until > now);
+    let (id, route) = routes
+        .0
+        .iter_mut()
+        .filter(|(id, r)| r.resume && r.retry_at <= now && !registry.is_active(id))
+        .min_by_key(|(_, r)| r.retry_at)?;
+    // Bound a failed restoration to one route per tick. Other routes, local
+    // calls and lease renewals must still make progress on this session.
+    route.retry_at = now + Duration::from_secs(5);
+    Some((*id, route))
+}
+
+async fn restore(
     session: &impl ReliableSession,
     registry: &super::relay::Registry,
     routes: &mut LocalRoutes,
 ) {
-    routes.0.retain(|_, route| route.until > Instant::now());
-    for (id, route) in &mut routes.0 {
-        if !route.resume {
-            continue;
-        }
+    if let Some((id, route)) = next_restore(routes, registry, Instant::now()) {
         let command = Command::QueryV1 {
             request: id.to_string(),
         };
@@ -577,17 +592,17 @@ pub(crate) async fn restore(
             binding,
             status,
         })) = timeout(Duration::from_secs(2), exchange(session, &command)).await
-            && RequestId::parse(&request) == Some(*id)
+            && RequestId::parse(&request) == Some(id)
             && route.matches_binding(&binding)
         {
             match status {
-                Decision::Approved => {
-                    let _ = attach(session, registry, *id, route).await;
+                Decision::Approved if route.until > Instant::now() => {
+                    let _ = attach(session, registry, id, route).await;
                 }
                 Decision::Expired | Decision::Revoked | Decision::Denied | Decision::Released => {
                     route.resume = false;
                 }
-                Decision::Awaiting => {}
+                Decision::Approved | Decision::Awaiting => {}
             }
         }
     }
@@ -599,16 +614,27 @@ async fn renew_due(session: &impl ReliableSession, registry: &super::relay::Regi
         let command = Command::RenewV1 {
             request: id.to_string(),
         };
-        match timeout(Duration::from_secs(2), exchange(session, &command)).await {
-            Ok(Ok(Reply::RenewedV1 { request, seconds }))
-                if RequestId::parse(&request) == Some(id) =>
-            {
-                if !registry.renew(&id, started, seconds) {
-                    registry.forget(&id);
-                }
-            }
-            _ => registry.forget(&id),
-        }
+        let reply = timeout(Duration::from_secs(2), exchange(session, &command))
+            .await
+            .ok()
+            .and_then(Result::ok);
+        finish_renewal(registry, id, started, reply);
+    }
+}
+
+fn finish_renewal(
+    registry: &super::relay::Registry,
+    id: RequestId,
+    started: Instant,
+    reply: Option<Reply>,
+) {
+    match reply {
+        // Busy is only emitted before the store operation. The existing
+        // deadline is unchanged and the next tick can try again.
+        Some(Reply::BusyV1) => {}
+        Some(Reply::RenewedV1 { request, seconds })
+            if RequestId::parse(&request) == Some(id) && registry.renew(&id, started, seconds) => {}
+        _ => registry.forget(&id),
     }
 }
 
@@ -750,13 +776,17 @@ pub(crate) async fn relay(
     management: &str,
     routes: &mut LocalRoutes,
 ) {
-    restore(session, &registry, routes).await;
+    for route in routes.0.values_mut() {
+        route.retry_at = Instant::now();
+    }
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
-            biased;
-            _ = tick.tick() => renew_due(session, &registry).await,
+            _ = tick.tick() => {
+                renew_due(session, &registry).await;
+                restore(session,&registry,routes).await;
+            },
             call = rx.recv() => {
                 let Some(call) = call else { return };
                 relay_call(session, &registry, management, routes, call).await;
@@ -953,6 +983,66 @@ pub async fn submit(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(start_paused = true)]
+    async fn busy_renewal_never_extends_a_lease_and_refusal_cancels_it() {
+        let registry = super::super::relay::Registry::default();
+        let id = RequestId::from_bytes([6; 16]);
+        let local = Port::new(3000).unwrap();
+        let public = Port::new(31000).unwrap();
+        for refusal in [true, false] {
+            let now = Instant::now();
+            assert!(registry.remember(id, local, public, None));
+            assert!(registry.renew(&id, now, 6));
+            tokio::time::advance(Duration::from_secs(3)).await;
+            finish_renewal(&registry, id, Instant::now(), Some(Reply::BusyV1));
+            assert!(registry.is_active(&id));
+            assert_eq!(registry.due(Instant::now()), [id]);
+            if refusal {
+                finish_renewal(&registry, id, Instant::now(), Some(Reply::RefusedV1));
+            } else {
+                tokio::time::advance(Duration::from_secs(3)).await;
+            }
+            assert!(!registry.is_active(&id));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restore_retries_only_inactive_started_routes_before_expiry() {
+        let mut routes = LocalRoutes::default();
+        let registry = super::super::relay::Registry::default();
+        let id = RequestId::from_bytes([7; 16]);
+        let cmd = Command::from_intent(
+            crate::cli::parse(&["tcp", "3000", "--public-port", "31000", "--persistent"]).unwrap(),
+        )
+        .unwrap();
+        let route = LocalRoute::new(
+            &cmd,
+            &id.to_string(),
+            "tcp/31000",
+            "https://bunny-hole.example.test",
+        )
+        .unwrap();
+        let until = route.until;
+        routes.0.insert(id, route);
+        let now = Instant::now();
+        assert!(next_restore(&mut routes, &registry, now).is_none());
+        routes.0.get_mut(&id).unwrap().resume = true;
+        assert!(next_restore(&mut routes, &registry, now).is_some());
+        assert!(next_restore(&mut routes, &registry, now).is_none());
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(registry.remember(
+            id,
+            Port::new(3000).unwrap(),
+            Port::new(31000).unwrap(),
+            None
+        ));
+        assert!(registry.renew(&id, Instant::now(), 60));
+        assert!(next_restore(&mut routes, &registry, Instant::now()).is_none());
+        registry.forget(&id);
+        assert!(next_restore(&mut routes, &registry, Instant::now()).is_some());
+        assert!(next_restore(&mut routes, &registry, until).is_none());
+    }
+
     #[test]
     fn only_a_matching_explicit_start_uses_a_saved_intent() {
         let id = RequestId::from_bytes([1; 16]);

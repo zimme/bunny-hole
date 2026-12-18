@@ -1,8 +1,33 @@
 # Coordinator handoff
 
-Updated 2026-12-17. Read this with the
+Updated 2026-12-18. Read this with the
 [queue](README.md). The queue rows carry the evidence links; this page carries what the
 rows do not: decisions, open risks, human steps and working practice.
+
+## RC 20 acceptance work
+
+[Connector recovery](https://github.com/zimme/bunny-hole/commit/b1e3b2c)
+persists only local loopback intent across process restarts. Busy renewals
+keep the current deadline. One dormant persistent route per tick can attempt
+fresh authorization. The [private backend path](https://github.com/zimme/bunny-hole/commit/4df72df)
+requires independent discovery opt-in, an exact controller allowlist and a host
+grant. It excludes private routes from connector process recovery until the
+controller reconciles again. The [controller process test](../development.md#private-controller-process-test)
+used the development container's private bridge address and synthetic discovery.
+Both Compose and Kubernetes controller executions reached the HTTP origin and
+withdrew the hostname on removal. This did not exercise a live Kubernetes API.
+[Conditional status writes](https://github.com/zimme/bunny-hole/commit/5454ff3)
+require live mode, explicit opt-in and a matching GatewayClass.
+
+Open acceptance work includes hosted restart with a matching release pair,
+a real cluster with scoped RBAC, independent Terraform provisioning and atomic
+replacement. The current reconciler rejects a binding change instead of
+releasing a working route before confirming the replacement. Honor the
+immutable request and reservation constraints in the [policy store](../../src/policy/store.rs)
+and [route store](../../src/routes.rs). A replacement must preserve the previous
+worker on denial, stale generation or failed commit. TCP and UDP require
+retaining the bound socket across a change of authorization. Never transfer
+a previous UDP peer association to a different backend.
 
 ## RC 19 hosted publication
 
