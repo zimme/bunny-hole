@@ -1,5 +1,7 @@
 //! Exact-host application routing. The session task owns each lease.
-use super::listener::{POLICY_CHECK_INTERVAL, PolicyWatch, Routes, Runtime, lease_seconds};
+use super::listener::{
+    POLICY_CHECK_INTERVAL, PolicyWatch, Routes, Runtime, lease_seconds, matches_attachment,
+};
 use crate::client::commands::Publication;
 use crate::{
     http_bridge::{self, HttpLimits, HttpRoute, OriginScheme},
@@ -12,6 +14,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     future::Future,
     io,
+    net::Ipv4Addr,
     num::NonZeroU16,
     pin::Pin,
     sync::{Arc, Mutex, Weak},
@@ -87,6 +90,7 @@ impl<S: ReliableSession + 'static> Runtime<S> {
         id: RequestId,
         hostname: String,
         local: NonZeroU16,
+        private_ip: Option<Ipv4Addr>,
         routes: &mut Routes,
     ) -> Option<u64> {
         if !self.site.application_enabled || !routes.can_attach(&id) {
@@ -103,7 +107,7 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                 };
                 if auth.enrollment() != h.enrollment()
                     || host.as_str() != hostname
-                    || auth.destination() != &Destination::local_http(local)
+                    || !matches_attachment(auth.destination(), Destination::Http, local, private_ip)
                 {
                     return None;
                 }

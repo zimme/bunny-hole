@@ -9,7 +9,7 @@ use crate::quic::CancelToken;
 use crate::stream::{ReliableStream, StreamError};
 use crate::transport::CloseReason;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, SocketAddrV4};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -31,9 +31,9 @@ impl std::fmt::Debug for TcpTarget {
 }
 
 impl TcpTarget {
-    pub(crate) fn from_connector_local_port(port: std::num::NonZeroU16) -> Self {
+    pub(crate) fn from_connector_registration(address: SocketAddrV4) -> Self {
         Self {
-            address: ([127, 0, 0, 1], port.get()).into(),
+            address: address.into(),
         }
     }
 

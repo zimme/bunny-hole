@@ -1,10 +1,18 @@
 use bunny_hole::{
     client::commands::{self, PersistentRoute, PersistentStatus},
     config::ConnectorConfig,
-    controllers::{self, Adapter, ApplyState, ControllerCommand, Executor, Reconciler, Snapshot},
+    controllers::{
+        self, Adapter, ApplyState, ControllerCommand, Executor, PrivateRoutes, Reconciler, Snapshot,
+    },
     policy::OperationId,
 };
-use std::{collections::BTreeSet, num::NonZeroU16, process::ExitCode, time::Duration};
+use std::{
+    collections::BTreeSet,
+    net::{IpAddr, Ipv4Addr},
+    num::NonZeroU16,
+    process::ExitCode,
+    time::Duration,
+};
 
 struct DaemonExecutor {
     config: ConnectorConfig,
@@ -27,6 +35,14 @@ impl DaemonExecutor {
 
     fn route(&self, command: &ControllerCommand) -> Result<PersistentRoute, ()> {
         let local = NonZeroU16::new(command.route.destination.port()).ok_or(())?;
+        let private_ip = match (
+            command.route.private_network,
+            command.route.destination.ip(),
+        ) {
+            (false, IpAddr::V4(ip)) if ip == Ipv4Addr::LOCALHOST => None,
+            (true, IpAddr::V4(ip)) if ip.is_private() => Some(ip),
+            _ => return Err(()),
+        };
         match &command.route.binding {
             controllers::Binding::Http { hostname } => {
                 let suffix = format!(".{}", self.zone);
@@ -38,28 +54,34 @@ impl DaemonExecutor {
                     local,
                     name: label.into(),
                     zone: self.zone.clone(),
+                    private_ip,
                 })
             }
             controllers::Binding::Udp {
                 public_port: Some(public),
             } => {
                 let public = NonZeroU16::new(*public).ok_or(())?;
-                Ok(PersistentRoute::Udp { local, public })
+                Ok(PersistentRoute::Udp {
+                    local,
+                    public,
+                    private_ip,
+                })
             }
             controllers::Binding::Tcp {
                 public_port: Some(public),
             } => {
                 let public = NonZeroU16::new(*public).ok_or(())?;
-                Ok(PersistentRoute::Tcp { local, public })
+                Ok(PersistentRoute::Tcp {
+                    local,
+                    public,
+                    private_ip,
+                })
             }
             _ => Err(()),
         }
     }
 
     fn ensure(&mut self, command: &ControllerCommand) -> Result<ApplyState, ()> {
-        if command.route.private_network || !command.route.destination.ip().is_loopback() {
-            return Ok(ApplyState::Denied);
-        }
         let route = self.route(command)?;
         let operation = OperationId::parse(&command.operation_id).ok_or(())?;
         let (request, status) = self
@@ -86,9 +108,6 @@ impl DaemonExecutor {
     }
 
     fn release(&mut self, command: &ControllerCommand) -> Result<(), ()> {
-        if command.route.private_network || !command.route.destination.ip().is_loopback() {
-            return Ok(());
-        }
         let route = self.route(command)?;
         let operation = OperationId::parse(&command.operation_id).ok_or(())?;
         let (request, status) = self
@@ -145,7 +164,12 @@ enum Mode {
     },
 }
 
-fn parse_args(args: &[String]) -> Result<Mode, &'static str> {
+struct Options {
+    mode: Mode,
+    private_routes_file: Option<std::path::PathBuf>,
+}
+
+fn parse_args(args: &[String]) -> Result<Options, &'static str> {
     let Some(kind) = args.first().map(String::as_str) else {
         return Err("expected compose or kubernetes mode");
     };
@@ -155,6 +179,7 @@ fn parse_args(args: &[String]) -> Result<Mode, &'static str> {
     let mut zone = None;
     let mut namespaces = BTreeSet::new();
     let mut snapshot_file = None;
+    let mut private_routes_file = None;
     let mut i = 1;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -170,12 +195,17 @@ fn parse_args(args: &[String]) -> Result<Mode, &'static str> {
             "--snapshot"
                 if std::path::Path::new(&value).is_absolute()
                     && snapshot_file
-                        .replace(std::path::PathBuf::from(value))
+                        .replace(std::path::PathBuf::from(&value))
+                        .is_none() => {}
+            "--private-routes"
+                if std::path::Path::new(&value).is_absolute()
+                    && private_routes_file
+                        .replace(std::path::PathBuf::from(&value))
                         .is_none() => {}
             _ => return Err("unknown or duplicate option"),
         }
     }
-    match kind {
+    let mode = match kind {
         "compose" if scope.is_none() && gateway_class.is_none() && namespaces.is_empty() => {
             Ok(Mode::Compose {
                 project: project.ok_or("--project is required")?,
@@ -191,7 +221,11 @@ fn parse_args(args: &[String]) -> Result<Mode, &'static str> {
             snapshot_file,
         }),
         _ => Err("invalid controller options"),
-    }
+    }?;
+    Ok(Options {
+        mode,
+        private_routes_file,
+    })
 }
 
 fn journal_path(state_dir: &std::path::Path, adapter: Adapter, scope: &str) -> std::path::PathBuf {
@@ -273,7 +307,12 @@ fn poll(mode: &Mode, state: &Reconciler) -> Snapshot<ControllerCommand> {
     }
 }
 
-fn run(mode: Mode) -> Result<(), &'static str> {
+fn run(
+    Options {
+        mode,
+        private_routes_file,
+    }: Options,
+) -> Result<(), &'static str> {
     let config = ConnectorConfig::from_lookup(|key| std::env::var(key).ok())
         .map_err(|_| "set a private absolute BUNNY_HOLE_STATE_DIR")?;
     let (adapter, scope, zone) = match &mode {
@@ -284,11 +323,20 @@ fn run(mode: Mode) -> Result<(), &'static str> {
     let _lock = controllers::lock_journal(&path)?;
     let mut state = controllers::load_journal(&path)?;
     validate_state(&state, adapter, scope)?;
+    let private_routes = match private_routes_file {
+        Some(file) => controllers::load_private_routes(&file, adapter, scope)?,
+        None => PrivateRoutes::new(),
+    };
+    if state.state().iter().any(|command| {
+        command.route.private_network && private_routes.get(&command.key) != Some(&command.route)
+    }) {
+        return Err("private route configuration no longer covers the controller journal");
+    }
     let mut executor = DaemonExecutor::new(config, zone)?;
     loop {
         let snapshot = poll(&mode, &state);
         let outcomes =
-            state.reconcile_durable(scope, snapshot, &BTreeSet::new(), &mut executor, &path);
+            state.reconcile_durable(scope, snapshot, &private_routes, &mut executor, &path);
         let degraded = outcomes
             .iter()
             .filter(|o| matches!(o.condition, controllers::Condition::Degraded))
@@ -321,7 +369,7 @@ fn main() -> ExitCode {
     };
     if args.as_slice() == ["--help"] {
         println!(
-            "Bunny Hole persistent route controller\n\nUsage\n  bunny-hole-controller compose --project <id> --zone <domain> [--snapshot <absolute-path>]\n  bunny-hole-controller kubernetes --scope <cluster-id> --gateway-class <name> --zone <domain> --namespace <name> [...] [--snapshot <absolute-path>]"
+            "Bunny Hole persistent route controller\n\nUsage\n  bunny-hole-controller compose --project <id> --zone <domain> [--snapshot <absolute-path>] [--private-routes <absolute-path>]\n  bunny-hole-controller kubernetes --scope <cluster-id> --gateway-class <name> --zone <domain> --namespace <name> [...] [--snapshot <absolute-path>] [--private-routes <absolute-path>]"
         );
         return ExitCode::SUCCESS;
     }
@@ -345,6 +393,69 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     #[test]
+    fn private_route_config_is_explicit_and_absolute() {
+        let mut args = "compose --project demo --zone example.test --private-routes relative"
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert!(parse_args(&args).is_err());
+        *args.last_mut().unwrap() = "/private/routes.json".into();
+        let options = parse_args(&args).unwrap();
+        assert_eq!(
+            options.private_routes_file.as_deref(),
+            Some(std::path::Path::new("/private/routes.json"))
+        );
+        args.extend(["--private-routes".into(), "/another".into()]);
+        assert!(parse_args(&args).is_err());
+    }
+
+    #[test]
+    fn private_destination_is_preserved_in_daemon_request() {
+        let executor = DaemonExecutor::new(
+            ConnectorConfig {
+                state_dir: "/unused".into(),
+                control_socket: "/unused/control.sock".into(),
+            },
+            "example.test".into(),
+        )
+        .unwrap();
+        let key = controllers::RouteKey {
+            adapter: Adapter::Compose,
+            scope_id: "demo".into(),
+            resource_uid: "demo/api".into(),
+            route_name: "api".into(),
+        };
+        let route = controllers::RouteDeclaration {
+            binding: controllers::Binding::Http {
+                hostname: "api.example.test".into(),
+            },
+            destination: "192.168.10.2:3000".parse().unwrap(),
+            private_network: true,
+            persistent: true,
+        };
+        let request = executor
+            .route(&ControllerCommand::new(key.clone(), 1, route.clone()))
+            .unwrap();
+        assert!(matches!(
+            request,
+            PersistentRoute::Http { local, private_ip: Some(ip), .. }
+                if local.get() == 3000 && ip == Ipv4Addr::new(192, 168, 10, 2)
+        ));
+        assert!(
+            executor
+                .route(&ControllerCommand::new(
+                    key,
+                    1,
+                    controllers::RouteDeclaration {
+                        private_network: false,
+                        ..route
+                    },
+                ))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn snapshot_is_explicit_absolute_and_never_falls_back_to_discovery() {
         let mut args = "compose --project demo --zone example.test --snapshot relative"
             .split_whitespace()
@@ -354,7 +465,7 @@ mod tests {
         *args.last_mut().unwrap() = "/dev/null/missing".into();
         let mode = parse_args(&args).unwrap();
         assert!(matches!(
-            poll(&mode, &Reconciler::default()),
+            poll(&mode.mode, &Reconciler::default()),
             Snapshot::Unavailable(_)
         ));
         args.extend(["--snapshot".into(), "/another".into()]);

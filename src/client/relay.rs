@@ -1,8 +1,8 @@
 //! Connector-side admitted HTTP and TCP relay (C03).
 //!
 //! Host stream preamble: `BHT1` or `BHH1` + 16 raw RequestId bytes + u16 big-endian public port.
-//! No host supplied bytes become a target address. The only origin is a loopback
-//! port remembered from the local route command that produced the same request ID.
+//! The origin is the address authorized by the local route command for that request ID.
+//! Host-supplied bytes select a registration and cannot supply its destination.
 use crate::{
     policy::RequestId,
     quic::CancelToken,
@@ -14,6 +14,7 @@ use crate::{
 use std::{
     collections::HashMap,
     io,
+    net::{Ipv4Addr, SocketAddrV4},
     num::NonZeroU16,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -34,7 +35,7 @@ const PREAMBLE_TIMEOUT: Duration = Duration::from_secs(3);
 const FORWARD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 struct Registration {
-    local: NonZeroU16,
+    local: SocketAddrV4,
     public: NonZeroU16,
     hostname: Option<String>,
     udp: bool,
@@ -53,11 +54,32 @@ impl Registry {
         public: NonZeroU16,
         hostname: Option<String>,
     ) -> bool {
-        self.remember_protocol(id, local, public, hostname, false)
+        self.remember_at(id, local, public, hostname, None)
+    }
+
+    pub fn remember_at(
+        &self,
+        id: RequestId,
+        local: NonZeroU16,
+        public: NonZeroU16,
+        hostname: Option<String>,
+        private_ip: Option<Ipv4Addr>,
+    ) -> bool {
+        self.remember_protocol(id, local, public, hostname, false, private_ip)
     }
 
     pub fn remember_udp(&self, id: RequestId, local: NonZeroU16, public: NonZeroU16) -> bool {
-        self.remember_protocol(id, local, public, None, true)
+        self.remember_udp_at(id, local, public, None)
+    }
+
+    pub fn remember_udp_at(
+        &self,
+        id: RequestId,
+        local: NonZeroU16,
+        public: NonZeroU16,
+        private_ip: Option<Ipv4Addr>,
+    ) -> bool {
+        self.remember_protocol(id, local, public, None, true, private_ip)
     }
 
     fn remember_protocol(
@@ -67,7 +89,12 @@ impl Registry {
         public: NonZeroU16,
         hostname: Option<String>,
         udp: bool,
+        private_ip: Option<Ipv4Addr>,
     ) -> bool {
+        if private_ip.is_some_and(|ip| !ip.is_private()) {
+            return false;
+        }
+        let local = SocketAddrV4::new(private_ip.unwrap_or(Ipv4Addr::LOCALHOST), local.get());
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         entries.retain(|_, r| *r.expires.borrow() > now);
@@ -146,7 +173,7 @@ impl Registry {
         now: Instant,
     ) -> Result<
         (
-            NonZeroU16,
+            SocketAddrV4,
             watch::Receiver<Instant>,
             CancelToken,
             Option<String>,
@@ -182,7 +209,7 @@ impl Registry {
         id: RequestId,
         public: NonZeroU16,
         now: Instant,
-    ) -> Option<(NonZeroU16, watch::Receiver<Instant>, CancelToken)> {
+    ) -> Option<(SocketAddrV4, watch::Receiver<Instant>, CancelToken)> {
         let entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = entries.get(&id)?;
         (entry.udp && entry.public == public && now < *entry.expires.borrow())
@@ -260,28 +287,29 @@ async fn dispatch<S: ReliableStream>(
             return;
         }
     };
-    // The timer bounds both connecting and forwarding. The separate
-    // constructor must hard-code IPv4 loopback; no host field can influence the address.
+    // The route timer bounds connecting and forwarding to the registered address.
     let token = route_cancel.clone();
     let forwarding = async move {
         if let Some(host) = hostname {
             use crate::http_bridge::{HttpRoute, OriginScheme, bridge_http1};
-            let Ok(route) = HttpRoute::new(&host, OriginScheme::Http, "127.0.0.1", local.get())
-            else {
+            let Ok(route) = HttpRoute::new(
+                &host,
+                OriginScheme::Http,
+                &local.ip().to_string(),
+                local.port(),
+            ) else {
                 return;
             };
             let _ = bridge_http1(
                 stream,
                 route.with_websocket(true),
-                move |_| {
-                    tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, local.get()))
-                },
+                move |_| tokio::net::TcpStream::connect(local),
                 Default::default(),
                 token,
             )
             .await;
         } else {
-            let target = TcpTarget::from_connector_local_port(local);
+            let target = TcpTarget::from_connector_registration(local);
             let _ = forward_tcp(stream, target, FORWARD_IDLE_TIMEOUT, token).await;
         }
     };
@@ -371,6 +399,68 @@ mod tests {
     }
 
     #[test]
+    fn connector_addresses_require_rfc1918_opt_in_for_every_protocol() {
+        let local = NonZeroU16::new(8080).unwrap();
+        let http = NonZeroU16::new(80).unwrap();
+        let transport = NonZeroU16::new(30001).unwrap();
+        let http_id = RequestId::from_bytes([1; 16]);
+        let tcp_id = RequestId::from_bytes([2; 16]);
+        let udp_id = RequestId::from_bytes([3; 16]);
+        let registry = Registry::default();
+        for address in [
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::BROADCAST,
+            Ipv4Addr::new(169, 254, 169, 254),
+            Ipv4Addr::new(100, 64, 0, 1),
+            Ipv4Addr::new(172, 15, 255, 255),
+            Ipv4Addr::new(172, 32, 0, 1),
+            Ipv4Addr::new(192, 169, 0, 1),
+        ] {
+            assert!(!registry.remember_at(
+                http_id,
+                local,
+                http,
+                Some("app.example.com".into()),
+                Some(address),
+            ));
+            assert!(!registry.remember_at(tcp_id, local, transport, None, Some(address)));
+            assert!(!registry.remember_udp_at(udp_id, local, transport, Some(address)));
+        }
+
+        let http_ip = Ipv4Addr::new(10, 0, 0, 2);
+        let tcp_ip = Ipv4Addr::new(172, 31, 255, 254);
+        let udp_ip = Ipv4Addr::new(192, 168, 0, 2);
+        assert!(registry.remember_at(
+            http_id,
+            local,
+            http,
+            Some("app.example.com".into()),
+            Some(http_ip),
+        ));
+        assert!(registry.remember_at(tcp_id, local, transport, None, Some(tcp_ip)));
+        assert!(registry.remember_udp_at(udp_id, local, transport, Some(udp_ip)));
+        assert!(!registry.remember_at(tcp_id, local, transport, None, Some(udp_ip)));
+
+        let now = Instant::now();
+        let (target, _, _, hostname) = registry.target(http_id, http, true, now).unwrap();
+        assert_eq!(hostname.as_deref(), Some("app.example.com"));
+        assert_eq!(target, SocketAddrV4::new(http_ip, local.get()));
+        assert_eq!(
+            registry.target(tcp_id, transport, false, now).unwrap().0,
+            SocketAddrV4::new(tcp_ip, local.get()),
+        );
+        let (target, _, cancel) = registry.udp_target(udp_id, transport, now).unwrap();
+        assert_eq!(target, SocketAddrV4::new(udp_ip, local.get()));
+        assert!(registry.udp_target(udp_id, local, now).is_none());
+        assert!(registry.udp_target(tcp_id, transport, now).is_none());
+        assert!(registry.target(udp_id, transport, false, now).is_err());
+        registry.forget(&udp_id);
+        assert!(cancel.is_cancelled());
+        assert!(registry.udp_target(udp_id, transport, now).is_none());
+    }
+
+    #[test]
     fn tcp_origin_is_fixed_by_the_local_request() {
         let registry = Registry::default();
         let id = RequestId::from_bytes([7; 16]);
@@ -380,7 +470,7 @@ mod tests {
         assert!(!registry.remember(id, public, local, None));
         let (target, expires, cancel, _) =
             registry.target(id, public, false, Instant::now()).unwrap();
-        assert_eq!(target, local);
+        assert_eq!(target, SocketAddrV4::new(Ipv4Addr::LOCALHOST, local.get()));
         assert!(registry.target(id, public, true, Instant::now()).is_err());
         assert!(registry.target(id, local, false, Instant::now()).is_err());
         assert!(

@@ -1,6 +1,6 @@
 use bunny_hole::controllers::{
-    Adapter, ApplyState, Binding, Condition, ControllerCommand, Executor, Reconciler,
-    RouteDeclaration, RouteKey, Snapshot, compose, kubernetes,
+    Adapter, ApplyState, Binding, Condition, ControllerCommand, Executor, PrivateRoutes,
+    Reconciler, RouteDeclaration, RouteKey, Snapshot, compose, kubernetes,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -129,12 +129,12 @@ fn kubernetes_maps_supported_route_and_requires_private_grant_at_reconcile() {
     let outcome = reconciler.reconcile(
         "cluster-a",
         Snapshot::Complete(routes.clone()),
-        &BTreeSet::new(),
+        &PrivateRoutes::new(),
         &mut executor,
     );
     assert!(outcome.iter().any(|o| o.condition == Condition::Denied));
     assert!(executor.applied.is_empty());
-    let grants = BTreeSet::from([command.key.clone()]);
+    let grants = PrivateRoutes::from([(command.key.clone(), command.route.clone())]);
     let outcome = reconciler.reconcile(
         "cluster-a",
         Snapshot::Complete(routes),
@@ -238,7 +238,7 @@ fn partial_and_unavailable_discovery_never_delete_and_complete_empty_does() {
     reconciler.reconcile(
         "project",
         Snapshot::Complete(vec![first.clone()]),
-        &BTreeSet::new(),
+        &PrivateRoutes::new(),
         &mut executor,
     );
     reconciler.reconcile(
@@ -247,20 +247,20 @@ fn partial_and_unavailable_discovery_never_delete_and_complete_empty_does() {
             items: vec![],
             errors: vec!["one list failed".into()],
         },
-        &BTreeSet::new(),
+        &PrivateRoutes::new(),
         &mut executor,
     );
     reconciler.reconcile(
         "project",
         Snapshot::Unavailable("daemon stopped".into()),
-        &BTreeSet::new(),
+        &PrivateRoutes::new(),
         &mut executor,
     );
     assert!(executor.removed.is_empty());
     reconciler.reconcile(
         "project",
         Snapshot::Complete(vec![]),
-        &BTreeSet::new(),
+        &PrivateRoutes::new(),
         &mut executor,
     );
     assert_eq!(executor.removed, vec![first]);
@@ -274,7 +274,7 @@ fn stale_revisions_same_revision_edits_duplicate_bindings_and_scope_mismatch_fai
     reconciler.reconcile(
         "project",
         Snapshot::Complete(vec![initial.clone()]),
-        &BTreeSet::new(),
+        &PrivateRoutes::new(),
         &mut executor,
     );
     let changed_same_revision = ControllerCommand::new(
@@ -302,7 +302,7 @@ fn stale_revisions_same_revision_edits_duplicate_bindings_and_scope_mismatch_fai
         outcome.extend(reconciler.reconcile(
             "project",
             Snapshot::Complete(vec![change, dup.clone()]),
-            &BTreeSet::new(),
+            &PrivateRoutes::new(),
             &mut executor,
         ));
     }
@@ -325,7 +325,7 @@ fn stale_revisions_same_revision_edits_duplicate_bindings_and_scope_mismatch_fai
             .reconcile(
                 "elsewhere",
                 Snapshot::Complete(vec![wrong]),
-                &BTreeSet::new(),
+                &PrivateRoutes::new(),
                 &mut executor
             )
             .iter()
@@ -374,7 +374,7 @@ fn journal_failure_blocks_retries_and_duplicate_identities_stay_denied() {
         reconciler.reconcile_durable(
             "project",
             Snapshot::Complete(vec![command.clone()]),
-            &BTreeSet::new(),
+            &PrivateRoutes::new(),
             &mut executor,
             std::path::Path::new("/dev/null/journal"),
         );
@@ -388,7 +388,7 @@ fn journal_failure_blocks_retries_and_duplicate_identities_stay_denied() {
     reconciler.reconcile(
         "project",
         Snapshot::Complete(vec![command.clone(), command, third]),
-        &BTreeSet::new(),
+        &PrivateRoutes::new(),
         &mut executor,
     );
     assert!(executor.applied.is_empty());
@@ -514,7 +514,7 @@ fn compose_invalid_service_and_replica_settings_are_never_authoritative() {
 fn unchanged_route_generation_keeps_operation_across_restart_and_fences_stale_input() {
     let first = loopback_command("service", "api", 1);
     let next = loopback_command("service", "api", 2);
-    let grants = BTreeSet::new();
+    let grants = PrivateRoutes::new();
     let mut executor = Recording::default();
     let mut reconciler = Reconciler::default();
     for command in [&first, &next] {
@@ -562,7 +562,7 @@ fn compose_reappearing_route_gets_a_new_operation_after_journal_reload() {
     ));
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let journal = dir.join("journal");
-    let grants = BTreeSet::new();
+    let grants = PrivateRoutes::new();
     let mut executor = Recording::default();
     let first = loopback_command("service", "api", 1);
     let mut reconciler = Reconciler::default();
@@ -603,7 +603,7 @@ fn unavailable_apply_does_not_remove_other_routes() {
     let outcomes = reconciler.reconcile(
         "project",
         Snapshot::Complete(vec![replacement]),
-        &BTreeSet::new(),
+        &PrivateRoutes::new(),
         &mut Offline,
     );
     assert!(
@@ -612,4 +612,133 @@ fn unavailable_apply_does_not_remove_other_routes() {
             .any(|outcome| outcome.condition == Condition::Degraded)
     );
     assert!(reconciler.state().contains(&existing));
+}
+
+#[test]
+fn private_allowlist_requires_exact_resource_protocol_endpoint_and_destination() {
+    let docs = k8s_docs();
+    let snapshot = kubernetes::parse_documents("cluster-a", "bunny", &namespaces(), &docs, vec![]);
+    let command = snapshot.items()[0].clone();
+    assert!(command.route.private_network);
+    let grants = PrivateRoutes::from([(command.key.clone(), command.route.clone())]);
+
+    let mut changed_key = command.key.clone();
+    changed_key.resource_uid = "replacement".into();
+    let mut changed_adapter = command.key.clone();
+    changed_adapter.adapter = Adapter::Compose;
+    let mut changed_scope = command.key.clone();
+    changed_scope.scope_id = "cluster-b".into();
+    let mut changed_name = command.key.clone();
+    changed_name.route_name.push_str("-other");
+
+    let mut changed_routes = Vec::new();
+    for destination in ["10.0.0.11:3000", "10.0.0.10:3001", "169.254.169.254:3000"] {
+        changed_routes.push(RouteDeclaration {
+            destination: destination.parse().unwrap(),
+            ..command.route.clone()
+        });
+    }
+    for binding in [
+        Binding::Http {
+            hostname: "other.example.test".into(),
+        },
+        Binding::Tcp {
+            public_port: Some(3000),
+        },
+    ] {
+        changed_routes.push(RouteDeclaration {
+            binding,
+            ..command.route.clone()
+        });
+    }
+    changed_routes.push(RouteDeclaration {
+        private_network: false,
+        ..command.route.clone()
+    });
+    let cases = changed_routes
+        .into_iter()
+        .map(|route| ControllerCommand::new(command.key.clone(), 1, route))
+        .chain(
+            [changed_key, changed_adapter, changed_scope, changed_name]
+                .into_iter()
+                .map(|key| ControllerCommand::new(key, 1, command.route.clone())),
+        );
+    for changed in cases {
+        let scope = changed.key.scope_id.clone();
+        let mut executor = Recording::default();
+        let outcomes = Reconciler::default().reconcile(
+            &scope,
+            Snapshot::Complete(vec![changed]),
+            &grants,
+            &mut executor,
+        );
+        assert!(
+            outcomes
+                .iter()
+                .any(|outcome| outcome.condition == Condition::Denied)
+        );
+        assert!(executor.applied.is_empty());
+    }
+}
+
+#[test]
+fn private_allowlist_file_requires_private_regular_file_and_exact_entries() {
+    use bunny_hole::controllers::load_private_routes;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "bunny-hole-private-routes-{:032x}",
+        u128::from_be_bytes(nonce)
+    ));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let file = dir.join("routes");
+    let link = dir.join("link");
+    let key = RouteKey {
+        adapter: Adapter::Compose,
+        scope_id: "project".into(),
+        resource_uid: "project/service".into(),
+        route_name: "api".into(),
+    };
+    let route = RouteDeclaration {
+        binding: Binding::Tcp {
+            public_port: Some(2222),
+        },
+        destination: "192.168.10.2:22".parse().unwrap(),
+        private_network: true,
+        persistent: true,
+    };
+    let entry = json!({"key": key, "route": route});
+    let write = |entries: Value| {
+        std::fs::write(&file, entries.to_string()).unwrap();
+    };
+    write(json!([entry]));
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        load_private_routes(&file, Adapter::Compose, "project").unwrap(),
+        PrivateRoutes::from([(key, route)])
+    );
+    assert!(load_private_routes(&file, Adapter::Compose, "other").is_err());
+    assert!(load_private_routes(&file, Adapter::Kubernetes, "project").is_err());
+    symlink(&file, &link).unwrap();
+    assert!(load_private_routes(&link, Adapter::Compose, "project").is_err());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(load_private_routes(&file, Adapter::Compose, "project").is_err());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(load_private_routes(&file, Adapter::Compose, "project").is_err());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    write(json!([entry, entry]));
+    assert!(load_private_routes(&file, Adapter::Compose, "project").is_err());
+    for destination in ["[fd00::2]:22", "169.254.169.254:22", "127.0.0.1:22"] {
+        let mut invalid = entry.clone();
+        invalid["route"]["destination"] = json!(destination);
+        write(json!([invalid]));
+        assert!(load_private_routes(&file, Adapter::Compose, "project").is_err());
+    }
+    let mut allocation = entry;
+    allocation["route"]["binding"]["public_port"] = Value::Null;
+    write(json!([allocation]));
+    assert!(load_private_routes(&file, Adapter::Compose, "project").is_err());
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -271,7 +271,11 @@ fn build_route(
         return Err(Error::InvalidRoute);
     }
     let destination = if let Some(address) = fields.get("target-address") {
-        let address: SocketAddr = address.parse().map_err(|_| Error::InvalidRoute)?;
+        let address: SocketAddr = address
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| SocketAddr::from((ip, local.get())))
+            .or_else(|_| address.parse())
+            .map_err(|_| Error::InvalidRoute)?;
         if address.port() != local.get() {
             return Err(Error::InvalidRoute);
         }

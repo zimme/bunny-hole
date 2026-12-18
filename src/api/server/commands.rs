@@ -36,10 +36,11 @@ pub(super) async fn serve<S: ReliableSession + 'static>(
                     request,
                     hostname,
                     local,
+                    private_ip,
                 } => {
                     if let Some(id) = RequestId::parse(&request)
                         && let Some(seconds) = runtime
-                            .attach_http(id, hostname.clone(), local, routes)
+                            .attach_http(id, hostname.clone(), local, private_ip, routes)
                             .await
                     {
                         Reply::ServingV1 {
@@ -56,9 +57,11 @@ pub(super) async fn serve<S: ReliableSession + 'static>(
                     request,
                     public,
                     local,
+                    private_ip,
                 } => {
                     if let Some(id) = RequestId::parse(&request)
-                        && let Some(seconds) = runtime.start(id, public, local, routes).await
+                        && let Some(seconds) =
+                            runtime.start(id, public, local, private_ip, routes).await
                     {
                         Reply::ListeningV1 {
                             request,
@@ -73,10 +76,13 @@ pub(super) async fn serve<S: ReliableSession + 'static>(
                     request,
                     public,
                     local,
+                    private_ip,
                 } => {
                     if session.datagrams().is_some()
                         && let Some(id) = RequestId::parse(&request)
-                        && let Some(seconds) = runtime.start_udp(id, public, local, routes).await
+                        && let Some(seconds) = runtime
+                            .start_udp(id, public, local, private_ip, routes)
+                            .await
                     {
                         Reply::DatagramV1 {
                             request,

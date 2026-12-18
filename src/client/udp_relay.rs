@@ -10,7 +10,10 @@ use crate::{
     },
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use std::{collections::HashMap, net::Ipv4Addr};
+use std::{
+    collections::HashMap,
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+};
 use tokio::{net::UdpSocket, sync::mpsc, time::Instant};
 
 pub(super) async fn serve(session: &impl ReliableSession, registry: Registry) {
@@ -47,8 +50,13 @@ pub(super) async fn serve(session: &impl ReliableSession, registry: Registry) {
                     let send=out.clone();
                     workers.push(async move {
                         let forward=async {
-                            let Ok(socket)=UdpSocket::bind((Ipv4Addr::LOCALHOST,0)).await else {return;};
-                            if socket.connect((Ipv4Addr::LOCALHOST,local.get())).await.is_err(){return;}
+                            let bind_ip = if local.ip().is_loopback() {
+                                Ipv4Addr::LOCALHOST
+                            } else {
+                                Ipv4Addr::UNSPECIFIED
+                            };
+                            let Ok(socket)=UdpSocket::bind((bind_ip,0)).await else {return;};
+                            if socket.connect(local).await.is_err(){return;}
                             let mut buf=[0;MAX-HEADER+1];
                             let mut deadline=Instant::now()+IDLE;
                             loop {
@@ -60,9 +68,12 @@ pub(super) async fn serve(session: &impl ReliableSession, registry: Registry) {
                                         if socket.send(&data).await.is_err(){return;}
                                         deadline=Instant::now()+IDLE;
                                     }
-                                    result=socket.recv(&mut buf)=>{
-                                        let Ok(size)=result else {return;};
-                                        if size<=MAX-HEADER {let _=send.try_send((key,buf[..size].to_vec()));}
+                                    result=socket.recv_from(&mut buf)=>{
+                                        let Ok((size,source))=result else {return;};
+                                        // A packet can be queued between bind and connect.
+                                        if origin_reply_matches(source, local, size) {
+                                            let _=send.try_send((key,buf[..size].to_vec()));
+                                        }
                                     }
                                 }
                             }
@@ -74,5 +85,25 @@ pub(super) async fn serve(session: &impl ReliableSession, registry: Registry) {
                 if let Some(tx)=peers.get(&key){let _=tx.try_send(bytes.to_vec());}
             }
         }
+    }
+}
+
+fn origin_reply_matches(source: SocketAddr, local: SocketAddrV4, size: usize) -> bool {
+    source == SocketAddr::V4(local) && size <= MAX - HEADER
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_replies_from_the_registered_udp_origin_are_forwarded() {
+        let local = SocketAddrV4::new(Ipv4Addr::new(192, 168, 0, 2), 30001);
+        let other_ip = SocketAddrV4::new(Ipv4Addr::new(192, 168, 0, 3), local.port());
+        let other_port = SocketAddrV4::new(*local.ip(), 30002);
+        assert!(origin_reply_matches(local.into(), local, MAX - HEADER));
+        assert!(!origin_reply_matches(other_ip.into(), local, 1));
+        assert!(!origin_reply_matches(other_port.into(), local, 1));
+        assert!(!origin_reply_matches(local.into(), local, MAX - HEADER + 1));
     }
 }

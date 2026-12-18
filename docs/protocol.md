@@ -85,3 +85,15 @@ Integrated publication adds an optional `publication` field to the internal
 HTTP attachment and status reply. Pending and Blocked leases never dispatch
 to a local origin. A matching request and session generation are required to
 clear the gate. Use the matching connector for integrated mode.
+
+## Private controller origins
+
+The controller can send an optional `private_ip` on HTTP, TCP or UDP prepare
+and attach commands. Omission selects IPv4 loopback. A present value requires
+an exact public endpoint, a persistent route and an RFC 1918 IPv4 address.
+The host records the protocol, IP, port and private-network consent in the
+route request and checks them again at attachment. The public endpoint and
+enrollment must also match. Viewer traffic cannot supply an origin address.
+UDP replies must come from the registered origin socket address.
+
+Use a matching host and connector. See [controller permissions](controllers.md#private-route-allowlist).

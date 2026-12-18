@@ -281,6 +281,26 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
                     scope: GrantScope::Http(Hostname::parse("persist.example.test").unwrap()),
                     consent: crate::Consent::Automatic,
                     persistent: true,
+                    ..spec.clone()
+                },
+            ),
+            (
+                6,
+                GrantSpec {
+                    scope: GrantScope::Http(Hostname::parse("compose.example.test").unwrap()),
+                    consent: crate::Consent::Automatic,
+                    persistent: true,
+                    private_network: true,
+                    ..spec.clone()
+                },
+            ),
+            (
+                7,
+                GrantSpec {
+                    scope: GrantScope::Http(Hostname::parse("cluster.example.test").unwrap()),
+                    consent: crate::Consent::Automatic,
+                    persistent: true,
+                    private_network: true,
                     ..spec
                 },
             ),
@@ -601,6 +621,11 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     .unwrap();
     let mut host = host;
     if transport == crate::identity::descriptor::Transport::Wss {
+        if let Ok(ip) = std::env::var("BH_TEST_PRIVATE_IP") {
+            for kube in [false, true] {
+                controller_probe(&local, app, ip.parse().unwrap(), kube).await;
+            }
+        }
         let local_port = origin.local_addr().unwrap().port().to_string();
         let prepared = submit(
             &local,
@@ -816,4 +841,115 @@ async fn wait_for_udp_release(direct: std::net::SocketAddr) {
     })
     .await
     .unwrap();
+}
+
+// Opt in only on the dedicated Compose bridge. The origin binds a single
+// container address and never publishes a host port.
+async fn controller_probe(
+    local: &crate::config::ConnectorConfig,
+    app: std::net::SocketAddr,
+    ip: std::net::Ipv4Addr,
+    kube: bool,
+) {
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    assert!(ip.is_private());
+    let origin = TcpListener::bind((ip, 0)).await.unwrap();
+    let dest = origin.local_addr().unwrap();
+    let port = dest.port();
+    let state = &local.state_dir;
+    let (kind, uid, key, name) = if kube {
+        ("kubernetes", "route-1", "app/app/gateway-1/web", "cluster")
+    } else {
+        ("compose", "demo/api", "api", "compose")
+    };
+    let hostname = format!("{name}.example.test");
+    let allow = json!([{"key":{"adapter":kind,"scope_id":"demo","resource_uid":uid,"route_name":key},
+        "route":{"binding":{"protocol":"http","hostname":hostname},"destination":dest.to_string(),"private_network":true,"persistent":true}}]);
+    let snapshot = if kube {
+        json!({
+          "gateways":{"items":[{"metadata":{"name":"edge","namespace":"app","uid":"gateway-1"},"spec":{"gatewayClassName":"bunny","listeners":[{"name":"web","port":443,"protocol":"HTTPS","allowedRoutes":{"namespaces":{"from":"Same"},"kinds":[{"kind":"HTTPRoute"}]}}]}}]},
+          "httproutes":{"items":[{"metadata":{"name":"api","namespace":"app","uid":"route-1","generation":3,"annotations":{"dev.bunny-hole/allow-private-network":"true"}},
+              "spec":{"parentRefs":[{"name":"edge","namespace":"app","sectionName":"web"}],"hostnames":[hostname],"rules":[{"backendRefs":[{"name":"api","port":port}]}]}}]},
+          "tcproutes":{"items":[]},"udproutes":{"items":[]},"referencegrants":{"items":[]},
+          "services":{"items":[{"metadata":{"name":"api","namespace":"app"},"spec":{"clusterIP":ip,"ports":[{"port":port}]}}]},
+          "namespaces":{"items":[{"metadata":{"name":"app","labels":{}}}]}
+        })
+    } else {
+        json!({"name":"demo","services":{"api":{"labels":{
+          "dev.bunny-hole.routes.api.protocol":"http","dev.bunny-hole.routes.api.name":name,
+          "dev.bunny-hole.routes.api.target-port":port.to_string(),"dev.bunny-hole.routes.api.target-address":ip.to_string(),
+          "dev.bunny-hole.routes.api.allow-private-network":"true"
+        }}}})
+    };
+    persist(
+        state,
+        "inventory",
+        &serde_json::to_vec(&snapshot).unwrap(),
+        true,
+    )
+    .unwrap();
+    persist(state, "allow", &serde_json::to_vec(&allow).unwrap(), true).unwrap();
+    struct Controller(std::process::Child);
+    impl Drop for Controller {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut cmd = std::process::Command::new(std::env::var_os("BH_TEST_CONTROLLER").unwrap());
+    cmd.env_clear()
+        .env("BUNNY_HOLE_STATE_DIR", state)
+        .env("BUNNY_HOLE_CONTROL_SOCKET", &local.control_socket)
+        .arg(kind);
+    if kube {
+        cmd.args([
+            "--scope",
+            "demo",
+            "--gateway-class",
+            "bunny",
+            "--namespace",
+            "app",
+        ]);
+    } else {
+        cmd.args(["--project", "demo"]);
+    }
+    let mut process = Controller(
+        cmd.args(["--zone", "example.test", "--snapshot"])
+            .arg(state.join("inventory"))
+            .arg("--private-routes")
+            .arg(state.join("allow"))
+            .spawn()
+            .unwrap(),
+    );
+    let request = format!("GET /proof HTTP/1.1\r\nHost: {hostname}\r\nConnection: close\r\n\r\n");
+    timeout(Duration::from_secs(14),async {
+        for active in [true,false]{
+            loop {
+                assert!(process.0.try_wait().unwrap().is_none());
+                let mut viewer=TcpStream::connect(app).await.unwrap();
+                viewer.write_all(request.as_bytes()).await.unwrap();
+                let mut reply=String::new();
+                tokio::select!{
+                    res=viewer.read_to_string(&mut reply)=>{res.unwrap();assert!(reply.starts_with("HTTP/1.1 404"),"{reply}");if !active{break}},
+                    accepted=origin.accept()=>{
+                        let (mut service,_)=accepted.unwrap();
+                        let mut head=Vec::new();
+                        while !head.ends_with(b"\r\n\r\n"){assert!(head.len()<8192);head.push(service.read_u8().await.unwrap());}
+                        assert!(head.starts_with(b"GET /proof "));
+                        service.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nmarker").await.unwrap();
+                        viewer.read_to_string(&mut reply).await.unwrap();
+                        assert!(reply.ends_with("marker"));
+                        if active {break}
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            if active {
+                let mut empty=snapshot.clone();
+                if kube {empty["httproutes"]["items"]=json!([]);}else{empty["services"]=json!({});}
+                persist(state,"inventory",&serde_json::to_vec(&empty).unwrap(),true).unwrap();
+            }
+        }
+    }).await.expect("controller did not publish and withdraw private origin");
 }

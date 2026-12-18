@@ -1,6 +1,7 @@
 //! One datagram reader per session, one bounded return queue per authorized port.
 use super::listener::{
     DispatchState, POLICY_CHECK_INTERVAL, PolicyWatch, Routes, Runtime, lease_seconds,
+    matches_attachment,
 };
 use crate::{
     policy::{Destination, PublicBinding, RequestId},
@@ -120,6 +121,7 @@ impl<S: ReliableSession + 'static> Runtime<S> {
         id: RequestId,
         port: NonZeroU16,
         local: NonZeroU16,
+        private_ip: Option<Ipv4Addr>,
         routes: &mut Routes,
     ) -> Option<u64> {
         self.session.datagrams()?;
@@ -131,8 +133,7 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                 let auth = store.authorization(&id, now).ok()?;
                 if auth.enrollment() != h.enrollment()
                     || auth.public() != &PublicBinding::Udp(port)
-                    || auth.destination()
-                        != &Destination::Udp((Ipv4Addr::LOCALHOST, local.get()).into())
+                    || !matches_attachment(auth.destination(), Destination::Udp, local, private_ip)
                 {
                     return None;
                 }

@@ -11,6 +11,7 @@ use crate::{
 };
 use std::{
     collections::HashMap,
+    net::{Ipv4Addr, SocketAddr},
     num::NonZeroU16,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -52,6 +53,20 @@ impl PolicyWatch {
             DispatchState::Denied => false,
         }
     }
+}
+
+pub(super) fn matches_attachment(
+    stored: &Destination,
+    request_destination: fn(SocketAddr) -> Destination,
+    local: NonZeroU16,
+    private_ip: Option<Ipv4Addr>,
+) -> bool {
+    let ip = match private_ip {
+        Some(ip) if ip.is_private() => ip,
+        Some(_) => return false,
+        None => Ipv4Addr::LOCALHOST,
+    };
+    *stored == request_destination(SocketAddr::from((ip, local.get())))
 }
 
 pub(super) fn lease_seconds(auth: &Authorization, reservation: &Reservation, now: u64) -> u64 {
@@ -221,6 +236,7 @@ impl<S: ReliableSession + 'static> Runtime<S> {
         id: RequestId,
         port: NonZeroU16,
         local: NonZeroU16,
+        private_ip: Option<Ipv4Addr>,
         routes: &mut Routes,
     ) -> Option<u64> {
         let ip = self.site.tcp_exposure.address(port.get())?;
@@ -232,7 +248,7 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                 let a = store.authorization(&id, now).ok()?;
                 if a.enrollment() != h.enrollment()
                     || a.public() != &PublicBinding::Tcp(port)
-                    || a.destination() != &Destination::Tcp(([127, 0, 0, 1], local.get()).into())
+                    || !matches_attachment(a.destination(), Destination::Tcp, local, private_ip)
                 {
                     return None;
                 }
@@ -368,6 +384,75 @@ impl<S: ReliableSession + 'static> Runtime<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachment_matches_the_exact_granted_address_port_and_protocol() {
+        let local = NonZeroU16::new(8080).unwrap();
+        let private = Ipv4Addr::new(10, 12, 0, 21);
+        let another = Ipv4Addr::new(10, 12, 0, 22);
+        let address = SocketAddr::from((private, local.get()));
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, local.get()));
+        for target in [
+            Destination::Http as fn(SocketAddr) -> Destination,
+            Destination::Tcp,
+            Destination::Udp,
+        ] {
+            assert!(matches_attachment(
+                &target(address),
+                target,
+                local,
+                Some(private)
+            ));
+            assert!(!matches_attachment(
+                &target(address),
+                target,
+                local,
+                Some(another)
+            ));
+            assert!(!matches_attachment(
+                &target(SocketAddr::from((private, 8081))),
+                target,
+                local,
+                Some(private)
+            ));
+            assert!(!matches_attachment(&target(address), target, local, None));
+            assert!(matches_attachment(&target(loopback), target, local, None));
+        }
+        assert!(!matches_attachment(
+            &Destination::Http(address),
+            Destination::Tcp,
+            local,
+            Some(private)
+        ));
+    }
+
+    #[test]
+    fn attachment_rejects_non_rfc1918_explicit_addresses_even_if_stored() {
+        let local = NonZeroU16::new(8080).unwrap();
+        for ip in [
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::new(127, 0, 0, 2),
+            Ipv4Addr::new(169, 254, 169, 254),
+            Ipv4Addr::new(100, 64, 0, 1),
+            Ipv4Addr::new(8, 8, 8, 8),
+            Ipv4Addr::UNSPECIFIED,
+        ] {
+            let stored = Destination::Http(SocketAddr::from((ip, local.get())));
+            assert!(!matches_attachment(
+                &stored,
+                Destination::Http,
+                local,
+                Some(ip)
+            ));
+        }
+        let other_loopback = Destination::Http("127.0.0.2:8080".parse().unwrap());
+        assert!(!matches_attachment(
+            &other_loopback,
+            Destination::Http,
+            local,
+            None
+        ));
+    }
 
     #[test]
     fn one_busy_policy_check_keeps_the_worker_and_a_fresh_check_resets_the_window() {

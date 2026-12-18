@@ -57,7 +57,10 @@ impl RouteDeclaration {
         }
         let loopback = self.destination.ip().is_loopback();
         if self.private_network {
-            if loopback || !private_granted || !private_ip(self.destination.ip()) {
+            if loopback
+                || !private_granted
+                || !matches!(self.destination.ip(), std::net::IpAddr::V4(ip) if ip.is_private())
+            {
                 return Err(Error::PrivateNetworkDenied);
             }
         } else if self.destination.ip() != std::net::Ipv4Addr::LOCALHOST {
@@ -84,13 +87,6 @@ fn valid_hostname(name: &str) -> bool {
         })
 }
 
-fn private_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => v4.is_private(),
-        std::net::IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RouteKey {
@@ -98,6 +94,76 @@ pub struct RouteKey {
     pub scope_id: String,
     pub resource_uid: String,
     pub route_name: String,
+}
+
+/// Operator-owned private network permission for a single exact route.
+pub type PrivateRoutes = BTreeMap<RouteKey, RouteDeclaration>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrivateRoute {
+    key: RouteKey,
+    route: RouteDeclaration,
+}
+
+pub fn load_private_routes(
+    path: &std::path::Path,
+    adapter: Adapter,
+    scope: &str,
+) -> Result<PrivateRoutes, &'static str> {
+    use std::{
+        io::Read,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    };
+
+    const LIMIT: u64 = 256 * 1024;
+    if !path.is_absolute() {
+        return Err("private route configuration path must be absolute");
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|_| "private route configuration unavailable")?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "private route configuration unavailable")?;
+    if !meta.is_file()
+        || meta.mode() & 0o7777 != 0o600
+        || Some(meta.uid()) != crate::identity::effective_uid()
+        || meta.len() > LIMIT
+    {
+        return Err("private route configuration permissions or size invalid");
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "private route configuration unavailable")?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("private route configuration exceeds size limit");
+    }
+    let entries: Vec<PrivateRoute> =
+        serde_json::from_slice(&bytes).map_err(|_| "private route configuration malformed")?;
+    let mut routes = BTreeMap::new();
+    for PrivateRoute { key, route } in entries {
+        if key.adapter != adapter
+            || key.scope_id != scope
+            || key.resource_uid.is_empty()
+            || key.route_name.is_empty()
+            || !route.private_network
+            || matches!(
+                route.binding,
+                Binding::Tcp { public_port: None } | Binding::Udp { public_port: None }
+            )
+            || route.validate(true).is_err()
+        {
+            return Err("private route configuration entry invalid");
+        }
+        if routes.insert(key, route).is_some() {
+            return Err("private route configuration has duplicate identity");
+        }
+    }
+    Ok(routes)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -250,7 +316,7 @@ impl Reconciler {
         &mut self,
         expected_scope: &str,
         snapshot: Snapshot<ControllerCommand>,
-        private_grants: &BTreeSet<RouteKey>,
+        private_grants: &PrivateRoutes,
         executor: &mut E,
     ) -> Vec<Outcome> {
         self.reconcile_inner(expected_scope, snapshot, private_grants, executor, None)
@@ -260,7 +326,7 @@ impl Reconciler {
         &mut self,
         expected_scope: &str,
         snapshot: Snapshot<ControllerCommand>,
-        private_grants: &BTreeSet<RouteKey>,
+        private_grants: &PrivateRoutes,
         executor: &mut E,
         journal_path: &std::path::Path,
     ) -> Vec<Outcome> {
@@ -277,7 +343,7 @@ impl Reconciler {
         &mut self,
         expected_scope: &str,
         snapshot: Snapshot<ControllerCommand>,
-        private_grants: &BTreeSet<RouteKey>,
+        private_grants: &PrivateRoutes,
         executor: &mut E,
         journal_path: Option<&std::path::Path>,
     ) -> Vec<Outcome> {
@@ -301,7 +367,7 @@ impl Reconciler {
                 Some((Condition::Denied, "invalid operation identity"))
             } else if command
                 .route
-                .validate(private_grants.contains(key))
+                .validate(private_grants.get(key) == Some(&command.route))
                 .is_err()
             {
                 Some((Condition::Denied, "route rejected by local policy"))

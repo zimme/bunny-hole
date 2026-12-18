@@ -4,8 +4,9 @@ The Rust controller adapters read Docker Compose's rendered JSON model and a bou
 Gateway API subset from separate `kubectl` JSON lists. They issue persistent route
 intents through the local connector daemon. All commands are scoped by the configured
 Compose project or Kubernetes cluster identity, carry a resource UID and revision, and
-use a stable host operation ID. A local grant lookup and the host remain authoritative;
-labels, annotations, Service ports and local ports never grant access.
+use a stable host operation ID. The controller checks a local allowlist for private
+destinations, and the host separately checks its grants. Labels, annotations and
+Service ports express a desired route.
 
 The adapters fail closed on unsupported input. Compose routes require one service
 replica. Kubernetes routes require one Gateway parent, a named listener, one rule and
@@ -32,8 +33,9 @@ Put labels on a Compose service. A route key can contain lowercase letters, digi
 hyphens. HTTP `name` is one sub-label under the configured host zone. TCP public ports
 may be omitted to request allocation within an existing grant. UDP requires an explicit
 public port. `target-port` always selects the local service. A private target additionally
-needs a numeric `target-address` and both the label opt-in and an explicit private-network
-grant for the exact route.
+needs an RFC 1918 IPv4 address such as `10.2.0.10` in `target-address` (an optional port must match `target-port`), the
+`allow-private-network: "true"` label, an exact local allowlist entry and a host
+grant that permits private persistent routes.
 
 ```yaml
 services:
@@ -62,9 +64,8 @@ The controller reads Gateways, HTTPRoutes, TCPRoutes, UDPRoutes, Services, Names
 and ReferenceGrants with separate namespaced `kubectl get ... -o json` calls. HTTPRoute
 supports one exact hostname, an optional single `/` `PathPrefix` match, no filters, and
 one Service backend. TCPRoute and UDPRoute require the listener port as the explicitly
-granted public port, with one Service backend. The Service's ClusterIP is a private
-destination; the route annotation records operator consent, and an independent exact
-host grant is still required. Cross-namespace Gateway and Service references require
+granted public port, with one Service backend. A private Service needs an RFC 1918 IPv4 ClusterIP, the opt-in annotation, an exact
+local allowlist entry and a host grant that permits private persistent routes. Cross-namespace Gateway and Service references require
 matching `ReferenceGrant` entries as well as an allowed listener namespace.
 The runner accepts up to 16 explicit namespaces, reads each Namespace by name,
 and requires list access only inside those namespaces. The combined JSON budget
@@ -150,8 +151,50 @@ Use an absolute regular file up to 8 MiB without group or world write access.
 A missing or invalid file never falls back to another discovery source.
 
 With no snapshot option a native installation calls Docker Compose or kubectl
-every three seconds. The runner currently forwards only 127.0.0.1 destinations
-and requires explicit TCP and UDP ports. Private Service backends, automatic
-binding replacement and writing Kubernetes status remain unavailable. Discovery
-and reconciliation tests use synthetic documents. Live cluster behavior remains
-unverified.
+every three seconds. The runner requires explicit TCP and UDP public ports.
+Automatic binding replacement and Kubernetes status writeback remain open.
+Discovery and reconciliation tests use synthetic documents. Live cluster behavior
+remains unverified.
+
+## Private route allowlist
+
+Pass `--private-routes /path/to/private-routes.json` in either mode. The controller
+reads the file at startup. After a connector restart, private routes need a fresh
+controller reconciliation. Only loopback requests resume from the connector journal. Use a regular file owned by the controller user with mode
+`0600`, at most 256 KiB. Each resource identity may appear once. Match the exact
+public hostname or protocol and port and the exact private IPv4 address and target
+port. The declaration must independently opt in to private networking. Keep the
+host grant scoped to the intended endpoint and allow private persistent routes
+only for the intended enrollment.
+
+```json
+[
+  {
+    "key": {
+      "adapter": "compose",
+      "scope_id": "demo",
+      "resource_uid": "demo/api",
+      "route_name": "api"
+    },
+    "route": {
+      "binding": {"protocol": "http", "hostname": "api.example.test"},
+      "destination": "10.2.0.10:3000",
+      "private_network": true,
+      "persistent": true
+    }
+  }
+]
+```
+
+For Compose, `resource_uid` is the project and service name joined by a slash,
+and `route_name` is the route label key. For Kubernetes use adapter `kubernetes`,
+the configured cluster scope ID, the Route object's UID as `resource_uid`, and
+`<route-namespace>/<gateway-namespace>/<gateway-uid>/<listener-name>` as `route_name`.
+A changed UID, Service address, port or hostname needs an updated allowlist entry
+and is subject to host approval policy.
+
+To retire a private route, remove its declaration and let the running controller
+reconcile a complete snapshot before removing its allowlist entry. Restart the
+controller to apply changes to the file. Startup requires coverage for all private
+journal entries so an existing route can still be cleaned up. Use host grant
+revocation to stop exposure immediately.

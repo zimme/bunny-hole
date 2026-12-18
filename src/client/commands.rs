@@ -21,15 +21,21 @@ pub(crate) enum Command {
         request: String,
         hostname: String,
         local: Port,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private_ip: Option<std::net::Ipv4Addr>,
     },
     AttachTcpV1 {
         request: String,
         public: Port,
         local: Port,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private_ip: Option<std::net::Ipv4Addr>,
     },
     HttpV1 {
         operation: String,
         local: Port,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private_ip: Option<std::net::Ipv4Addr>,
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_zone: Option<String>,
@@ -38,12 +44,16 @@ pub(crate) enum Command {
     TcpV1 {
         operation: String,
         local: Port,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private_ip: Option<std::net::Ipv4Addr>,
         public: Option<Port>,
         persistent: bool,
     },
     UdpV1 {
         operation: String,
         local: Port,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private_ip: Option<std::net::Ipv4Addr>,
         public: Option<Port>,
         persistent: bool,
     },
@@ -54,6 +64,8 @@ pub(crate) enum Command {
         request: String,
         public: Port,
         local: Port,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private_ip: Option<std::net::Ipv4Addr>,
     },
     ReleaseV1 {
         request: String,
@@ -129,6 +141,7 @@ impl Command {
                 Ok(match protocol {
                     Protocol::Http => Self::HttpV1 {
                         operation,
+                        private_ip: None,
                         local,
                         name,
                         expected_zone: None,
@@ -136,12 +149,14 @@ impl Command {
                     },
                     Protocol::Tcp => Self::TcpV1 {
                         operation,
+                        private_ip: None,
                         local,
                         public: public_port,
                         persistent,
                     },
                     Protocol::Udp => Self::UdpV1 {
                         operation,
+                        private_ip: None,
                         local,
                         public: public_port,
                         persistent,
@@ -161,10 +176,48 @@ impl Command {
         }
     }
 
+    fn checked_private_ip(&self) -> Option<Option<std::net::Ipv4Addr>> {
+        let (ip, persistent, exact) = match self {
+            Self::HttpV1 {
+                private_ip,
+                persistent,
+                name,
+                expected_zone,
+                ..
+            } => (
+                *private_ip,
+                *persistent,
+                name.is_some() && expected_zone.is_some(),
+            ),
+            Self::TcpV1 {
+                private_ip,
+                persistent,
+                public,
+                ..
+            }
+            | Self::UdpV1 {
+                private_ip,
+                persistent,
+                public,
+                ..
+            } => (*private_ip, *persistent, public.is_some()),
+            _ => return None,
+        };
+        if let Some(address) = ip
+            && (!address.is_private() || !persistent || !exact)
+        {
+            return None;
+        }
+        Some(ip)
+    }
+
     pub(crate) fn spec(self, zone: &str) -> Option<(OperationId, RouteSpec)> {
+        let private_ip = self.checked_private_ip()?;
+        let ip = private_ip.unwrap_or(std::net::Ipv4Addr::LOCALHOST);
         let (operation, public, destination, persistent) = match self {
             Self::HttpV1 {
                 operation,
+                private_ip: _,
                 local,
                 name,
                 persistent,
@@ -186,30 +239,32 @@ impl Command {
                 (
                     operation,
                     PublicRequest::Http(host),
-                    Destination::local_http(local),
+                    Destination::Http((ip, local.get()).into()),
                     persistent,
                 )
             }
             Self::TcpV1 {
                 operation,
+                private_ip: _,
                 local,
                 public,
                 persistent,
             } => (
                 operation,
                 PublicRequest::Tcp(public),
-                Destination::Tcp(([127, 0, 0, 1], local.get()).into()),
+                Destination::Tcp((ip, local.get()).into()),
                 persistent,
             ),
             Self::UdpV1 {
                 operation,
+                private_ip: _,
                 local,
                 public,
                 persistent,
             } => (
                 operation,
                 PublicRequest::Udp(public),
-                Destination::Udp(([127, 0, 0, 1], local.get()).into()),
+                Destination::Udp((ip, local.get()).into()),
                 persistent,
             ),
             _ => return None,
@@ -220,7 +275,7 @@ impl Command {
                 public,
                 destination,
                 persistent,
-                private_network: false,
+                private_network: private_ip.is_some(),
                 lifetime: 3600,
             },
         ))
@@ -339,6 +394,7 @@ impl LocalRoutes {
 
 impl LocalRoute {
     fn new(command: &Command, request: &str, binding: &str, management: &str) -> Option<Self> {
+        let private_ip = command.checked_private_ip()?;
         let (attach, persistent) = match command {
             Command::HttpV1 {
                 name,
@@ -368,6 +424,7 @@ impl LocalRoute {
                     Command::AttachHttpV1 {
                         request: request.into(),
                         hostname: hostname.into(),
+                        private_ip,
                         local: *local,
                     },
                     *persistent,
@@ -387,6 +444,7 @@ impl LocalRoute {
                     Command::AttachTcpV1 {
                         request: request.into(),
                         public: bound,
+                        private_ip,
                         local: *local,
                     },
                     *persistent,
@@ -406,6 +464,7 @@ impl LocalRoute {
                     Command::AttachUdpV1 {
                         request: request.into(),
                         public: bound,
+                        private_ip,
                         local: *local,
                     },
                     *persistent,
@@ -449,8 +508,16 @@ async fn attach(
         _ => return None,
     };
     let started = Instant::now();
+    let private_ip = route.source.checked_private_ip()?;
     let remembered = if udp {
-        session.datagrams().is_some() && registry.remember_udp(id, local, public)
+        session.datagrams().is_some()
+            && if private_ip.is_some() {
+                registry.remember_udp_at(id, local, public, private_ip)
+            } else {
+                registry.remember_udp(id, local, public)
+            }
+    } else if private_ip.is_some() {
+        registry.remember_at(id, local, public, hostname.clone(), private_ip)
     } else {
         registry.remember(id, local, public, hostname.clone())
     };
@@ -698,21 +765,24 @@ pub(crate) async fn relay(
     }
 }
 
-/// A declarative loopback route. The HTTP name is a single label in the
+/// A declarative route with an optional approved private IPv4 backend. The HTTP name is a single label in the
 /// paired host's zone.
 #[derive(Clone, Debug)]
 pub enum PersistentRoute {
     Http {
         local: Port,
+        private_ip: Option<std::net::Ipv4Addr>,
         name: String,
         zone: String,
     },
     Tcp {
         local: Port,
+        private_ip: Option<std::net::Ipv4Addr>,
         public: Port,
     },
     Udp {
         local: Port,
+        private_ip: Option<std::net::Ipv4Addr>,
         public: Port,
     },
 }
@@ -764,26 +834,45 @@ pub async fn prepare_persistent(
 ) -> Result<(RequestId, PersistentStatus), &'static str> {
     let operation = operation.to_string();
     let command = match route {
-        PersistentRoute::Http { local, name, zone } => Command::HttpV1 {
+        PersistentRoute::Http {
+            private_ip,
+            local,
+            name,
+            zone,
+        } => Command::HttpV1 {
             expected_zone: Some(zone),
+            private_ip,
             operation,
             local,
             name: Some(name),
             persistent: true,
         },
-        PersistentRoute::Udp { local, public } => Command::UdpV1 {
+        PersistentRoute::Udp {
+            private_ip,
+            local,
+            public,
+        } => Command::UdpV1 {
+            private_ip,
             operation,
             local,
             public: Some(public),
             persistent: true,
         },
-        PersistentRoute::Tcp { local, public } => Command::TcpV1 {
+        PersistentRoute::Tcp {
+            private_ip,
+            local,
+            public,
+        } => Command::TcpV1 {
+            private_ip,
             operation,
             local,
             public: Some(public),
             persistent: true,
         },
     };
+    command
+        .checked_private_ip()
+        .ok_or("invalid private route")?;
     persistent_status(super::ipc::call(config, command).await?)
 }
 
@@ -982,6 +1071,7 @@ mod tests {
     #[test]
     fn controller_zone_must_match_the_actual_host() {
         let request = || Command::HttpV1 {
+            private_ip: None,
             operation: OperationId::from_bytes([1; 16]).to_string(),
             local: Port::new(80).unwrap(),
             name: Some("api".into()),
@@ -990,6 +1080,57 @@ mod tests {
         };
         assert!(request().spec("other.test").is_none());
         assert!(request().spec("example.test").is_some());
+    }
+    #[test]
+    fn private_commands_require_exact_persistent_rfc1918_routes() {
+        let request = |addr: &str, persistent, public| Command::TcpV1 {
+            private_ip: Some(addr.parse().unwrap()),
+            persistent,
+            public,
+            local: Port::new(3000).unwrap(),
+            operation: OperationId::from_bytes([1; 16]).to_string(),
+        };
+        let public = Port::new(30100);
+        for address in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "203.0.113.1",
+            "224.0.0.1",
+        ] {
+            assert!(
+                request(address, true, public)
+                    .spec("example.test")
+                    .is_none()
+            );
+        }
+        assert!(
+            request("10.0.0.1", false, public)
+                .spec("example.test")
+                .is_none()
+        );
+        assert!(
+            request("10.0.0.1", true, None)
+                .spec("example.test")
+                .is_none()
+        );
+        let command = request("10.0.0.1", true, public);
+        let (_, spec) = command.clone().spec("example.test").unwrap();
+        assert!(spec.private_network);
+        assert_eq!(
+            spec.destination,
+            Destination::Tcp("10.0.0.1:3000".parse().unwrap())
+        );
+        let route = LocalRoute::new(
+            &command,
+            "id",
+            "tcp/30100",
+            "https://bunny-hole.example.test",
+        )
+        .unwrap();
+        assert!(
+            matches!(route.attach,Command::AttachTcpV1{private_ip:Some(ip),..} if ip.octets()==[10,0,0,1])
+        );
     }
     #[test]
     fn scoped_requests_never_take_an_origin_or_identity() {
@@ -1012,6 +1153,7 @@ mod tests {
         }
         let op = OperationId::from_bytes([1; 16]).to_string();
         let nested = Command::HttpV1 {
+            private_ip: None,
             operation: op,
             local: Port::new(80).unwrap(),
             name: Some("other.zone".into()),

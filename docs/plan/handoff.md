@@ -26,7 +26,7 @@ routes. Older connectors have no journal, so their in-memory requests cannot
 be recovered. [Controller tests](../../tests/controllers.rs) cover partial
 discovery and operation identity after restart. Previously deleted Compose
 entries have no historical revision in old journals. Verify hosted restart,
-private Service authorization and controller replacement before stable release.
+private Service forwarding in a real cluster and controller replacement before stable release.
 
 ## Local integration after RC 10
 

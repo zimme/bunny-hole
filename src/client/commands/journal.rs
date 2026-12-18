@@ -81,7 +81,11 @@ impl LocalRoutes {
                     let mut route =
                         LocalRoute::new(&row.command, &row.request, &row.binding, management)
                             .ok_or(STATE)?;
-                    if remaining > 3600 || !route.persistent || routes.contains_key(&id) {
+                    if row.command.checked_private_ip() != Some(None)
+                        || remaining > 3600
+                        || !route.persistent
+                        || routes.contains_key(&id)
+                    {
                         return Err(STATE);
                     }
                     route.resume = row.resume;
@@ -99,7 +103,11 @@ impl LocalRoutes {
         let entries = self
             .0
             .iter()
-            .filter(|(_, r)| r.persistent && r.until > instant)
+            // A controller must re-check its own allowlist and discovery after
+            // process restart. The connector journal only restores loopback.
+            .filter(|(_, r)| {
+                r.persistent && r.until > instant && r.source.checked_private_ip() == Some(None)
+            })
             .map(|(id, r)| Entry {
                 request: id.to_string(),
                 command: r.source.clone(),
@@ -131,8 +139,17 @@ fn journal_requires_matching_pairing_private_file_and_explicit_start() {
     let open = |owner: &str| LocalRoutes::open(&dir, management, owner.to_string());
     let mut saved = open("first").unwrap();
     let id = RequestId::from_bytes([1; 16]);
-    for (id, persistent) in [(id, true), (RequestId::from_bytes([2; 16]), false)] {
+    for (id, persistent, private_ip) in [
+        (id, true, None),
+        (RequestId::from_bytes([2; 16]), false, None),
+        (
+            RequestId::from_bytes([3; 16]),
+            true,
+            Some("10.2.0.5".parse().unwrap()),
+        ),
+    ] {
         let command = Command::TcpV1 {
+            private_ip,
             local: Port::new(3000).unwrap(),
             public: Port::new(31001),
             persistent,

@@ -985,7 +985,7 @@ require_failed_test client::ipc::tests::private_socket_ownership_survives_replac
 cp src/client/ipc.rs "$work/src/client/ipc.rs"
 sed 's/if body.len() > 4096 {/if false {/' src/client/commands.rs > "$work/src/client/commands.rs"
 require_failed_test client::commands::tests::enforces_stream_limit_before_decode --lib
-sed 's/private_network: false,/private_network: true,/' src/client/commands.rs > "$work/src/client/commands.rs"
+sed 's/private_network: private_ip.is_some(),/private_network: true,/' src/client/commands.rs > "$work/src/client/commands.rs"
 require_failed_test client::commands::tests::scoped_requests_never_take_an_origin_or_identity --lib
 cp src/client/commands.rs "$work/src/client/commands.rs"
 
@@ -1100,7 +1100,7 @@ require_failed_test tests::identity_read_rejects_non_private_linked_and_malforme
 cp src/bin/bunny-hole-provision.rs "$work/src/bin/bunny-hole-provision.rs"
 
 # Discovery cannot authorize private access or prune on a failed listing.
-sed 's/!private_granted || //g' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
+sed 's/!private_granted/false/g' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
 require_failed_test private_route_requires_both_consent_and_external_grant --test controllers
 sed 's/let mut prune_safe = snapshot.authoritative();/let mut prune_safe = true;/' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
 require_failed_test partial_and_unavailable_discovery_never_delete_and_complete_empty_does --test controllers
@@ -1177,6 +1177,33 @@ cp src/client/commands/journal.rs "$work/src/client/commands/journal.rs"
 sed 's/now.duration_since(self.0) < POLICY_FRESHNESS/true/' src/api/server/listener.rs > "$work/src/api/server/listener.rs"
 require_failed_test api::server::listener::tests::sustained_contention_or_confirmed_denial_ends_the_route --lib
 cp src/api/server/listener.rs "$work/src/api/server/listener.rs"
+
+# Private controller origins require independent local and host checks.
+sed 's/private_grants.get(key) == Some(&command.route)/private_grants.contains_key(key)/' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
+require_failed_test private_allowlist_requires_exact_resource_protocol_endpoint_and_destination --test controllers
+cp src/controllers/mod.rs "$work/src/controllers/mod.rs"
+sed 's/Some(ip) if ip.is_private() => ip,/Some(ip) if true => ip,/' src/api/server/listener.rs > "$work/src/api/server/listener.rs"
+require_failed_test api::server::listener::tests::attachment_rejects_non_rfc1918_explicit_addresses_even_if_stored --lib
+cp src/api/server/listener.rs "$work/src/api/server/listener.rs"
+sed 's/[*]stored == request_destination(SocketAddr::from((ip, local.get())))/stored.address().port() == request_destination(SocketAddr::from((ip, local.get()))).address().port()/' src/api/server/listener.rs > "$work/src/api/server/listener.rs"
+require_failed_test api::server::listener::tests::attachment_matches_the_exact_granted_address_port_and_protocol --lib
+cp src/api/server/listener.rs "$work/src/api/server/listener.rs"
+sed 's/if private_ip.is_some_and(|ip| !ip.is_private()) {/if false {/' src/client/relay.rs > "$work/src/client/relay.rs"
+require_failed_test client::relay::tests::connector_addresses_require_rfc1918_opt_in_for_every_protocol --lib
+cp src/client/relay.rs "$work/src/client/relay.rs"
+sed 's/source == SocketAddr::V4(local) && size <= MAX - HEADER/size <= MAX - HEADER/' src/client/udp_relay.rs > "$work/src/client/udp_relay.rs"
+require_failed_test client::udp_relay::tests::only_replies_from_the_registered_udp_origin_are_forwarded --lib
+cp src/client/udp_relay.rs "$work/src/client/udp_relay.rs"
+sed 's/!address.is_private() || !persistent || !exact/!address.is_private() || !persistent/' src/client/commands.rs > "$work/src/client/commands.rs"
+require_failed_test client::commands::tests::private_commands_require_exact_persistent_rfc1918_routes --lib
+cp src/client/commands.rs "$work/src/client/commands.rs"
+
+sed 's/ \&\& r.source.checked_private_ip() == Some(None)//' src/client/commands/journal.rs > "$work/src/client/commands/journal.rs"
+require_failed_test client::commands::journal::journal_requires_matching_pairing_private_file_and_explicit_start --lib
+cp src/client/commands/journal.rs "$work/src/client/commands/journal.rs"
+sed 's/meta.mode() \& 0o7777 != 0o600/false/' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
+require_failed_test private_allowlist_file_requires_private_regular_file_and_exact_entries --test controllers
+cp src/controllers/mod.rs "$work/src/controllers/mod.rs"
 
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")

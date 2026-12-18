@@ -22,3 +22,13 @@
 - Bound reads, queues and lifetimes. Fence replaced sessions and expired leases.
   Verify revocation, disconnect and cleanup under concurrency. A single host is a
   deliberate availability limit. Protect offline backups like signing keys.
+
+The connector's OS account and local control socket are trusted to choose
+origins. Keep untrusted discovery data separate from the operator-owned
+private allowlist. The allowlist constrains the controller, not other programs
+running as the connector user. A private host grant lets that device request
+RFC 1918 destinations for its assigned public endpoint. Choose confirmation
+on each request when the owner must review the exact backend. Revoke the
+host grant to stop an existing route immediately. Editing the local file alone
+does not cancel active forwarding. After a connector process restart, private
+routes need a new controller reconciliation and host authorization.

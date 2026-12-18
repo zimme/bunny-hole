@@ -341,7 +341,7 @@ Neither check provisions DNS or a public Anycast listener.
 
 For a persistent grant, add `--persistent` when requesting the route. Wait for
 approval and issue `bunny-hole start <request-id>`. Keep the connector state directory on a private durable volume.
-The connector records persistent requests in `persistent-v1.json` there.
+The connector records persistent loopback requests in `persistent-v1.json` there.
 Only a started route can resume. On restart the connector checks the paired
 host, device, enrollment and exact binding, then requests fresh attachment.
 Restart never extends the original one-hour request lifetime. A prepared
@@ -350,3 +350,22 @@ requesting release. If a stop fails, check the host and retry the release.
 Temporary requests are never restored. A corrupt, exposed or foreign journal
 prevents startup. Preserve the file for diagnosis and reconcile reservations
 with the owner before replacing it or changing the pairing.
+
+### Private controller process test
+
+Inside the isolated Linux development service, run the following with a
+private IPv4 address assigned to its bridge. Do not select a public interface.
+
+```sh
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+cargo build --locked --bin bunny-hole-controller
+BH_TEST_PRIVATE_IP="$(hostname -i | cut -d' ' -f1)" \
+BH_TEST_CONTROLLER="$CARGO_TARGET_DIR/debug/bunny-hole-controller" \
+cargo test --locked --lib paired_device_uses_signed_ephemeral_bundle_for_wss_sessions
+```
+
+This starts the controller binary once for a rendered Compose snapshot and
+once for a Gateway API snapshot. Each forwards a request to an ephemeral
+HTTP service on the private bridge IP and verifies withdrawal after a complete
+empty route inventory. The snapshots are synthetic. No Docker socket, Kubernetes
+credentials or public network endpoint is required.
