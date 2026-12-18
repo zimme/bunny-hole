@@ -97,7 +97,11 @@ async fn main() -> ExitCode {
                 eprintln!("bunny-hole: connector requires a private absolute BUNNY_HOLE_STATE_DIR");
                 return ExitCode::from(78);
             };
-            let ready = || println!("Connector authenticated. No routes are published.");
+            let ready = || {
+                println!(
+                    "Connector authenticated. Check individual routes with bunny-hole status <request-id>."
+                )
+            };
             let result = match args.as_slice() {
                 ["connector", "--trust-cert", path] => {
                     bunny_hole::client::connector::run(&config, std::path::Path::new(path), ready)

@@ -9,7 +9,9 @@ verified HTTPS, SSE, a WebSocket echo on an opted-in hostname, and TCP and UDP
 echoes on specific Anycast mappings. [RC 19](docs/plan/handoff.md#rc-19-hosted-publication)
 also published a fresh hostname through Bunny DNS and managed HTTPS.
 Provisioning requires scoped credentials. These observations cover one deployment.
-Connector process recovery and declarative controllers have local tests only.
+[RC 20](docs/plan/handoff.md#rc-20-hosted-recovery) restored a persistent HTTP
+route after connector recreation and host restart. Declarative controllers
+have local process tests with synthetic discovery data.
 See [local checks](docs/development.md),
 [controllers](docs/controllers.md), [operations](docs/operations.md) and
 [provisioning limits](docs/provisioning.md).

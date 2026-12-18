@@ -4,6 +4,30 @@ Updated 2026-12-18. Read this with the
 [queue](README.md). The queue rows carry the evidence links; this page carries what the
 rows do not: decisions, open risks, human steps and working practice.
 
+## RC 20 hosted recovery
+
+[Release](https://github.com/zimme/bunny-hole/actions/runs/50245281536) from
+[validated main](https://github.com/zimme/bunny-hole/actions/runs/50241883103)
+ran on one DE instance. Verified both image digests, provenance, SPDX
+attestations, Linux binaries, deployment archive and the existing discovery
+identity. The approved connector used the released Linux amd64 executable
+and a private Docker volume. A macOS bind mount failed to create a usable
+control socket in this test. Use a Linux volume for writable connector state.
+
+The host refused persistence on `api.test.fridlund.dev`. A temporary route
+returned the expected marker with 200 and 404 after release. For the existing
+`lol.test.fridlund.dev` grant, an approved persistent request returned 404
+before start and served the marker after start. Stopping the connector gave
+404. Recreating it from the same volume restored the original request and
+marker without a new start. A Bunny app restart interrupted access while
+the instance changed. The new instance retained the discovery identity and
+served the same request automatically. After explicit stop and another
+connector recreation the request remained Released and HTTPS returned 404.
+The local containers and volume were removed. The host was healthy with
+automatic provisioning still disabled. This exercise covered a single HTTP
+route within its original grant lifetime. It did not establish zero downtime
+or test persistent TCP and UDP recovery.
+
 ## RC 20 acceptance work
 
 [Connector recovery](https://github.com/zimme/bunny-hole/commit/b1e3b2c)
@@ -19,8 +43,7 @@ withdrew the hostname on removal. This did not exercise a live Kubernetes API.
 [Conditional status writes](https://github.com/zimme/bunny-hole/commit/5454ff3)
 require live mode, explicit opt-in and a matching GatewayClass.
 
-Open acceptance work includes hosted restart with a matching release pair,
-a real cluster with scoped RBAC, independent Terraform provisioning and atomic
+Open acceptance work includes a real cluster with scoped RBAC, independent Terraform provisioning and atomic
 replacement. The current reconciler rejects a binding change instead of
 releasing a working route before confirming the replacement. Honor the
 immutable request and reservation constraints in the [policy store](../../src/policy/store.rs)
