@@ -1205,6 +1205,14 @@ sed 's/meta.mode() \& 0o7777 != 0o600/false/' src/controllers/mod.rs > "$work/sr
 require_failed_test private_allowlist_file_requires_private_regular_file_and_exact_entries --test controllers
 cp src/controllers/mod.rs "$work/src/controllers/mod.rs"
 
+# Kubernetes status updates cannot target a stale resource version or a foreign class.
+sed '/"op":"test","path":"\/metadata\/resourceVersion","value":version/d' src/controllers/status.rs > "$work/src/controllers/status.rs"
+require_failed_test controllers::status::tests::pins_status_write_to_observed_route_and_preserves_other_parents --lib
+cp src/controllers/status.rs "$work/src/controllers/status.rs"
+sed 's/== Some(controllers::status::CONTROLLER_NAME)/!= None/' src/bin/bunny-hole-controller.rs > "$work/src/bin/bunny-hole-controller.rs"
+require_failed_test tests::status_requires_our_class_and_only_patches_status --bin bunny-hole-controller
+cp src/bin/bunny-hole-controller.rs "$work/src/bin/bunny-hole-controller.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
 [ "$rejected" -ge 225 ] && [ "$rejected" -eq "$declared" ] || {

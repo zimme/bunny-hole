@@ -165,6 +165,7 @@ enum Mode {
 }
 
 struct Options {
+    write_status: bool,
     mode: Mode,
     private_routes_file: Option<std::path::PathBuf>,
 }
@@ -180,10 +181,15 @@ fn parse_args(args: &[String]) -> Result<Options, &'static str> {
     let mut namespaces = BTreeSet::new();
     let mut snapshot_file = None;
     let mut private_routes_file = None;
+    let mut write_status = false;
     let mut i = 1;
     while i < args.len() {
         let flag = args[i].as_str();
         i += 1;
+        if flag == "--write-status" && !write_status {
+            write_status = true;
+            continue;
+        }
         let value = args.get(i).ok_or("missing option value")?.clone();
         i += 1;
         match flag {
@@ -222,7 +228,19 @@ fn parse_args(args: &[String]) -> Result<Options, &'static str> {
         }),
         _ => Err("invalid controller options"),
     }?;
+    if write_status
+        && !matches!(
+            &mode,
+            Mode::Kubernetes {
+                snapshot_file: None,
+                ..
+            }
+        )
+    {
+        return Err("--write-status requires live Kubernetes discovery");
+    }
     Ok(Options {
+        write_status,
         mode,
         private_routes_file,
     })
@@ -307,8 +325,66 @@ fn poll(mode: &Mode, state: &Reconciler) -> Snapshot<ControllerCommand> {
     }
 }
 
+fn owns_class(
+    class: &str,
+    read: impl FnOnce(&[&str]) -> Result<serde_json::Value, String>,
+) -> bool {
+    if class.is_empty()
+        || class.len() > 253
+        || class.starts_with('-')
+        || !class
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+    {
+        return false;
+    }
+    read(&[
+        "get",
+        "gatewayclasses.gateway.networking.k8s.io",
+        class,
+        "-o",
+        "json",
+    ])
+    .is_ok_and(|doc| {
+        doc.pointer("/metadata/name")
+            .and_then(serde_json::Value::as_str)
+            == Some(class)
+            && doc
+                .pointer("/spec/controllerName")
+                .and_then(serde_json::Value::as_str)
+                == Some(controllers::status::CONTROLLER_NAME)
+            && doc.pointer("/metadata/deletionTimestamp").is_none()
+    })
+}
+
+fn send_status(
+    patch: &controllers::status::RouteStatusPatch,
+    write: impl FnOnce(&[&str]) -> Result<serde_json::Value, String>,
+) -> bool {
+    let json = patch.patch.to_string();
+    if json.len() > 32 * 1024 {
+        return false;
+    }
+    write(&[
+        "patch",
+        patch.resource,
+        &patch.name,
+        "--namespace",
+        &patch.namespace,
+        "--subresource=status",
+        "--type=json",
+        "--patch",
+        &json,
+        "--request-timeout=5s",
+        "-o",
+        "json",
+    ])
+    .is_ok()
+}
+
 fn run(
     Options {
+        write_status,
         mode,
         private_routes_file,
     }: Options,
@@ -334,9 +410,52 @@ fn run(
     }
     let mut executor = DaemonExecutor::new(config, zone)?;
     loop {
-        let snapshot = poll(&mode, &state);
+        let (snapshot, inventory) = if let Mode::Kubernetes {
+            gateway_class,
+            namespaces,
+            snapshot_file: None,
+            ..
+        } = &mode
+            && write_status
+        {
+            if !owns_class(gateway_class, |args| {
+                controllers::run_json_command("kubectl", args)
+            }) {
+                eprintln!("bunny-hole-controller: cannot verify GatewayClass ownership");
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            }
+            controllers::kubernetes::discover_for_status(scope, gateway_class, namespaces)
+        } else {
+            (poll(&mode, &state), Default::default())
+        };
+        let observed = (!inventory.is_empty()).then(|| snapshot.clone());
         let outcomes =
             state.reconcile_durable(scope, snapshot, &private_routes, &mut executor, &path);
+        if let Some(snapshot) = observed {
+            let now = time::OffsetDateTime::now_utc();
+            let stamp = format!(
+                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                now.year(),
+                now.month() as u8,
+                now.day(),
+                now.hour(),
+                now.minute(),
+                now.second()
+            );
+            let patches =
+                controllers::status::plan_patches(&inventory, &snapshot, &outcomes, &stamp);
+            for patch in patches {
+                if !send_status(&patch, |args| {
+                    controllers::run_json_command("kubectl", args)
+                }) {
+                    eprintln!(
+                        "bunny-hole-controller: status update failed, waiting for fresh inventory"
+                    );
+                    break;
+                }
+            }
+        }
         let degraded = outcomes
             .iter()
             .filter(|o| matches!(o.condition, controllers::Condition::Degraded))
@@ -369,7 +488,7 @@ fn main() -> ExitCode {
     };
     if args.as_slice() == ["--help"] {
         println!(
-            "Bunny Hole persistent route controller\n\nUsage\n  bunny-hole-controller compose --project <id> --zone <domain> [--snapshot <absolute-path>] [--private-routes <absolute-path>]\n  bunny-hole-controller kubernetes --scope <cluster-id> --gateway-class <name> --zone <domain> --namespace <name> [...] [--snapshot <absolute-path>] [--private-routes <absolute-path>]"
+            "Bunny Hole persistent route controller\n\nUsage\n  bunny-hole-controller compose --project <id> --zone <domain> [--snapshot <absolute-path>] [--private-routes <absolute-path>]\n  bunny-hole-controller kubernetes --scope <cluster-id> --gateway-class <name> --zone <domain> --namespace <name> [...] [--snapshot <absolute-path> | --write-status] [--private-routes <absolute-path>]"
         );
         return ExitCode::SUCCESS;
     }
@@ -392,6 +511,69 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_live_kubernetes_can_opt_into_status_writes() {
+        let options = |args: &str| {
+            parse_args(
+                &args
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let live =
+            "kubernetes --scope demo --zone example.test --gateway-class bunny --namespace app";
+        assert!(!options(live).unwrap().write_status);
+        assert!(
+            options(&format!("{live} --write-status"))
+                .unwrap()
+                .write_status
+        );
+        for invalid in [
+            "--write-status --write-status",
+            "--write-status --snapshot /fixture",
+            "--snapshot /fixture --write-status",
+        ] {
+            assert!(options(&format!("{live} {invalid}")).is_err());
+        }
+        assert!(options("compose --project demo --zone example.test --write-status").is_err());
+    }
+    #[test]
+    fn status_requires_our_class_and_only_patches_status() {
+        let class = |name: &str| {
+            Ok(serde_json::json!({"metadata":{"name":"bunny"},"spec":{"controllerName":name}}))
+        };
+        assert!(owns_class("bunny", |_| class(
+            controllers::status::CONTROLLER_NAME
+        )));
+        assert!(!owns_class("bunny", |_| class("other.example/gateway")));
+        assert!(!owns_class("different", |_| class(
+            controllers::status::CONTROLLER_NAME
+        )));
+        assert!(!owns_class("--help", |_| panic!()));
+        let patch = controllers::status::RouteStatusPatch {
+            resource: "httproutes.gateway.networking.k8s.io",
+            namespace: "app".into(),
+            name: "api".into(),
+            patch: serde_json::json!([]),
+        };
+        assert!(!send_status(&patch, |args| {
+            assert_eq!(
+                &args[..7],
+                &[
+                    "patch",
+                    patch.resource,
+                    "api",
+                    "--namespace",
+                    "app",
+                    "--subresource=status",
+                    "--type=json"
+                ]
+            );
+            Err("conflict".to_owned())
+        }));
+    }
+
     #[test]
     fn private_route_config_is_explicit_and_absolute() {
         let mut args = "compose --project demo --zone example.test --private-routes relative"

@@ -152,7 +152,7 @@ A missing or invalid file never falls back to another discovery source.
 
 With no snapshot option a native installation calls Docker Compose or kubectl
 every three seconds. The runner requires explicit TCP and UDP public ports.
-Automatic binding replacement and Kubernetes status writeback remain open.
+Automatic binding replacement remains open.
 Discovery and reconciliation tests use synthetic documents. Live cluster behavior
 remains unverified.
 
@@ -198,3 +198,33 @@ reconcile a complete snapshot before removing its allowlist entry. Restart the
 controller to apply changes to the file. Startup requires coverage for all private
 journal entries so an existing route can still be cleaned up. Use host grant
 revocation to stop exposure immediately.
+
+## Optional Kubernetes Route status
+
+Pass `--write-status` to a native Kubernetes controller with live kubectl
+discovery. By default the controller performs no cluster writes. Snapshot
+and Compose modes reject this flag. Configure the selected GatewayClass
+with `spec.controllerName: dev.bunny-hole/gateway-controller`. When the
+class cannot be verified, reconciliation pauses and existing routes remain
+subject to host policy and lease expiry.
+
+In addition to discovery access, allow `get` on that GatewayClass by name.
+Use a Role in each watched namespace for these Gateway API permissions.
+
+```yaml
+- apiGroups: ["gateway.networking.k8s.io"]
+  resources: ["httproutes", "tcproutes", "udproutes"]
+  verbs: ["get"]
+- apiGroups: ["gateway.networking.k8s.io"]
+  resources: ["httproutes/status", "tcproutes/status", "udproutes/status"]
+  verbs: ["patch"]
+```
+
+Only complete inventories can produce writes. Each JSON Patch checks the
+observed UID, generation and resource version. A conflict requires another
+discovery cycle. The controller adds or updates its own parent entry, leaves
+other controllers' entries untouched and preserves transition times for
+unchanged conditions. Look for Accepted, ResolvedRefs and Programmed. A
+pending owner decision reports PendingApproval. Invalid or unsupported
+objects that prevent complete discovery receive no write. Programmed
+reflects host activation and does not guarantee public network reachability.

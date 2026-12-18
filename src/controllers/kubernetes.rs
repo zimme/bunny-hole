@@ -32,7 +32,43 @@ fn discover_with(
     scope: &str,
     gateway_class: &str,
     allowed_namespaces: &BTreeSet<String>,
+    read: impl FnMut(&[&str]) -> Result<Value, String>,
+) -> Snapshot<ControllerCommand> {
+    discover_inventory(
+        scope,
+        gateway_class,
+        allowed_namespaces,
+        read,
+        &mut BTreeMap::new(),
+    )
+}
+
+pub type Inventory = BTreeMap<&'static str, Value>;
+
+/// Return the exact inventory used for this reconciliation. Never re-list
+/// objects before patching as that could misattribute outcomes to a new UID.
+pub fn discover_for_status(
+    scope: &str,
+    gateway_class: &str,
+    allowed_namespaces: &BTreeSet<String>,
+) -> (Snapshot<ControllerCommand>, Inventory) {
+    let mut docs = Inventory::new();
+    let snapshot = discover_inventory(
+        scope,
+        gateway_class,
+        allowed_namespaces,
+        |args| run_json_command("kubectl", args),
+        &mut docs,
+    );
+    (snapshot, docs)
+}
+
+fn discover_inventory(
+    scope: &str,
+    gateway_class: &str,
+    allowed_namespaces: &BTreeSet<String>,
     mut read: impl FnMut(&[&str]) -> Result<Value, String>,
+    inventory: &mut Inventory,
 ) -> Snapshot<ControllerCommand> {
     if !valid_namespace_scope(allowed_namespaces) {
         return Snapshot::Unavailable("invalid namespace scope".into());
@@ -87,7 +123,11 @@ fn discover_with(
         }
         docs.insert(kind, json!({"items":items}));
     }
-    parse_documents(scope, gateway_class, allowed_namespaces, &docs, Vec::new())
+    let snapshot = parse_documents(scope, gateway_class, allowed_namespaces, &docs, Vec::new());
+    if snapshot.authoritative() {
+        *inventory = docs;
+    }
+    snapshot
 }
 
 fn valid_namespace_scope(namespaces: &BTreeSet<String>) -> bool {

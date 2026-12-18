@@ -13,6 +13,7 @@ use std::{
 
 pub mod compose;
 pub mod kubernetes;
+pub mod status;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
