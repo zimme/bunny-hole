@@ -99,6 +99,10 @@ cp src/client/commands.rs "$work/src/client/commands.rs"
 
 sed 's/\&\& record.comment.as_deref() == Some(\&marker)/\&\& true/' src/provision/bunny.rs > "$work/src/provision/bunny.rs"
 require_failed_test dns_requires_exact_comment_target_and_ledger_id --test bunny_provider
+sed 's/includeCertificate=true/includeCertificate=false/' src/provision/bunny.rs > "$work/src/provision/bunny.rs"
+require_failed_test base64_certificate_from_pullzone_enables_verified_cleanup_and_force_ssl --test bunny_provider
+sed 's/"ForceSSL": true/"ForceSSL": false/g' src/provision/bunny.rs > "$work/src/provision/bunny.rs"
+require_failed_test base64_certificate_from_pullzone_enables_verified_cleanup_and_force_ssl --test bunny_provider
 cp src/provision/bunny.rs "$work/src/provision/bunny.rs"
 
 sed 's/if grants.is_empty() {/if true {/' src/policy/mod.rs > "$work/src/policy/mod.rs"

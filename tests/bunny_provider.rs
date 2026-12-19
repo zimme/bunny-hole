@@ -220,12 +220,8 @@ fn uncertain_hostname_and_preexisting_certificate_are_never_adopted() {
         &fake.calls[1].1[..3],
         ["api", "POST", "/pullzone/27/addHostname"]
     );
-    assert!(
-        fake.calls
-            .iter()
-            .enumerate()
-            .all(|(i, call)| i == 1 || call.1[1] == "GET" && call.1[2] == "/pullzone/27")
-    );
+    assert!(fake.calls.iter().enumerate().all(|(i, call)| i == 1
+        || call.1[1] == "GET" && call.1[2] == "/pullzone/27?includeCertificate=true"));
 }
 
 #[test]
@@ -346,6 +342,7 @@ fn certificate_deletion_requires_the_exact_hostname_id_and_certificate_fingerpri
     runner.json(pending);
     runner.output(0, "");
     runner.json(installed.clone());
+    runner.output(0, "");
     assert_eq!(
         provider.observe_id(ResourceKind::Hostname, &config, &intent, "41"),
         Ok(Observation::Owned("41".to_owned()))
@@ -377,7 +374,11 @@ fn certificate_deletion_requires_the_exact_hostname_id_and_certificate_fingerpri
     );
     let fake = runner.0.borrow();
     assert_eq!(
-        &fake.calls[7].1[..3],
+        &fake.calls[4].1[..3],
+        ["api", "POST", "/pullzone/27/setForceSSL"]
+    );
+    assert_eq!(
+        &fake.calls[8].1[..3],
         ["api", "DELETE", "/pullzone/27/removeCertificate"]
     );
     assert_eq!(
@@ -479,6 +480,8 @@ fn exercise_publication(delayed: bool) {
     assert_eq!(provider.preconfigured(&config, &intent), Ok(None));
     let pending = pull(Some((41, false, None)));
     let issued = pull(Some((41, true, None)));
+    let mut issued_forced = issued.clone();
+    issued_forced["Hostnames"][1]["ForceSSL"] = json!(true);
     runner.json(dns(&[]));
     runner.json(dns(&[]));
     runner.json(pull(None));
@@ -494,16 +497,18 @@ fn exercise_publication(delayed: bool) {
         runner.timeout();
         runner.json(issued.clone());
         runner.json(issued.clone());
+        runner.output(0, "");
         runner.output(0, CNAME);
         runner.timeout();
         runner.json(dns(&[record(&intent)]));
-        runner.json(issued.clone());
-        runner.json(issued.clone());
+        runner.json(issued_forced.clone());
+        runner.json(issued_forced.clone());
     } else {
         runner.output(0, "");
         runner.json(issued.clone());
+        runner.output(0, "");
     }
-    runner.json(issued);
+    runner.json(issued_forced);
     runner.output(0, CNAME);
     runner.output(0, "404");
     let key = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
@@ -552,7 +557,8 @@ fn exercise_publication(delayed: bool) {
         [
             "/dnszone/11/records",
             "/pullzone/27/addHostname",
-            "/pullzone/loadFreeCertificate?hostname=app.tunnel.example.com"
+            "/pullzone/loadFreeCertificate?hostname=app.tunnel.example.com",
+            "/pullzone/27/setForceSSL",
         ]
     );
 }
@@ -601,5 +607,73 @@ fn observed_certificate_requires_unchanged_hostname_and_cannot_authorize_deletio
             .calls
             .iter()
             .all(|(_, args)| args[1] == "GET")
+    );
+}
+
+#[test]
+fn base64_certificate_from_pullzone_enables_verified_cleanup_and_force_ssl() {
+    use base64::Engine;
+    let encoded_cert = base64::engine::general_purpose::STANDARD.encode(CERT);
+    let expected_hash: String = Sha256::digest(CERT.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let expected_id = format!("41-{expected_hash}");
+
+    let (mut provider, runner, config, mut intent) = fixture();
+    let pending = pull(Some((41, false, None)));
+    let installed_b64 = pull(Some((41, true, Some(&encoded_cert))));
+    let bogus_b64 = pull(Some((
+        41,
+        true,
+        Some(&base64::engine::general_purpose::STANDARD.encode("not-a-pem-cert")),
+    )));
+
+    runner.json(pending.clone());
+    runner.json(pending);
+    runner.output(0, "");
+    runner.json(installed_b64.clone());
+    runner.output(0, "");
+    assert_eq!(
+        provider.observe_id(ResourceKind::Hostname, &config, &intent, "41"),
+        Ok(Observation::Owned("41".to_owned()))
+    );
+    let tls = provider
+        .ensure(ResourceKind::Tls, &config, &intent)
+        .unwrap();
+    assert_eq!(tls, expected_id);
+
+    // Non-PEM base64 must never authorize deletion.
+    intent.operation = Operation::Release;
+    runner.json(bogus_b64);
+    assert_eq!(
+        provider.delete(ResourceKind::Tls, &config, &intent, &tls),
+        Err(ProviderError::InvalidResponse)
+    );
+
+    // Real base64-encoded PEM authorizes exact certificate deletion.
+    runner.json(installed_b64);
+    runner.output(0, "");
+    assert_eq!(
+        provider.delete(ResourceKind::Tls, &config, &intent, &tls),
+        Ok(())
+    );
+
+    let fake = runner.0.borrow();
+    assert_eq!(
+        &fake.calls[0].1[..3],
+        ["api", "GET", "/pullzone/27?includeCertificate=true"]
+    );
+    assert_eq!(
+        &fake.calls[4].1[..3],
+        ["api", "POST", "/pullzone/27/setForceSSL"]
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&fake.calls[4].1[8]).unwrap(),
+        json!({ "Hostname": HOST, "ForceSSL": true })
+    );
+    assert_eq!(
+        &fake.calls[7].1[..3],
+        ["api", "DELETE", "/pullzone/27/removeCertificate"]
     );
 }

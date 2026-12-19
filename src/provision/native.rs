@@ -287,6 +287,12 @@ fn allowed_endpoint(method: &str, path: &str, has_body: bool) -> bool {
     if let Some(hostname) = path.strip_prefix("/pullzone/loadFreeCertificate?hostname=") {
         return method == "GET" && !has_body && public_hostname(hostname);
     }
+    if let Some(id) = path
+        .strip_prefix("/pullzone/")
+        .and_then(|rest| rest.strip_suffix("?includeCertificate=true"))
+    {
+        return method == "GET" && !has_body && positive_id(id);
+    }
     let mut segments = path.strip_prefix('/').unwrap_or("").split('/');
     let family = segments.next();
     if !segments.next().is_some_and(positive_id) {
@@ -300,7 +306,7 @@ fn allowed_endpoint(method: &str, path: &str, has_body: bool) -> bool {
     match (family, method, action, record_id, has_body) {
         (Some("dnszone" | "pullzone"), "GET", None, None, false)
         | (Some("dnszone"), "PUT", Some("records"), None, true)
-        | (Some("pullzone"), "POST", Some("addHostname"), None, true)
+        | (Some("pullzone"), "POST", Some("addHostname" | "setForceSSL"), None, true)
         | (Some("pullzone"), "DELETE", Some("removeHostname" | "removeCertificate"), None, true) => {
             true
         }
@@ -631,8 +637,10 @@ mod tests {
         for (method, path, body) in [
             ("GET", "/dnszone/11", None),
             ("GET", "/pullzone/27", None),
+            ("GET", "/pullzone/27?includeCertificate=true", None),
             ("PUT", "/dnszone/11/records", Some("{}")),
             ("POST", "/pullzone/27/addHostname", Some("{}")),
+            ("POST", "/pullzone/27/setForceSSL", Some("{}")),
             ("DELETE", "/dnszone/11/records/31", None),
             ("DELETE", "/pullzone/27/removeHostname", Some("{}")),
             ("DELETE", "/pullzone/27/removeCertificate", Some("{}")),
@@ -658,6 +666,11 @@ mod tests {
             ("GET", "/dnszone/01", None),
             ("GET", "/pullzone/27/addHostname", None),
             ("POST", "/pullzone/27/addHostname", None),
+            ("GET", "/pullzone/27/setForceSSL", None),
+            ("POST", "/pullzone/27/setForceSSL", None),
+            ("GET", "/pullzone/27?includeCertificate=false", None),
+            ("GET", "/pullzone/27?includeCertificate=true&extra=1", None),
+            ("POST", "/pullzone/27?includeCertificate=true", Some("{}")),
             (
                 "GET",
                 "/pullzone/loadFreeCertificate?hostname=example.com&other=1",

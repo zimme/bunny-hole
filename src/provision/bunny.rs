@@ -2,6 +2,7 @@
 //! profile supplies authentication. No request accepts an API URL or credential.
 
 use super::{Intent, Observation, Provider, ProviderError, ResourceKind, WorkerConfig};
+use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -84,6 +85,8 @@ struct PullHostname {
     is_system_hostname: bool,
     is_managed_hostname: bool,
     has_certificate: bool,
+    #[serde(rename = "ForceSSL", default)]
+    force_ssl: bool,
     certificate: Option<String>,
 }
 
@@ -93,15 +96,25 @@ impl PullHostname {
     }
 
     fn tls_id(&self) -> Option<String> {
-        let certificate = self.certificate.as_deref()?;
-        let certificate = certificate.trim();
-        if !self.has_certificate || !certificate.starts_with("-----BEGIN CERTIFICATE-----") {
+        if !self.has_certificate {
             return None;
         }
+        let raw = self.certificate.as_deref()?.trim();
+        let pem = if raw.starts_with("-----BEGIN CERTIFICATE-----") {
+            raw.as_bytes().to_vec()
+        } else {
+            // Live Bunny GET /pullzone/{id}?includeCertificate=true returns base64-encoded PEM.
+            let decoded = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
+            let text = std::str::from_utf8(&decoded).ok()?.trim();
+            if !text.starts_with("-----BEGIN CERTIFICATE-----") {
+                return None;
+            }
+            text.as_bytes().to_vec()
+        };
         Some(format!(
             "{}-{}",
             self.id,
-            crate::identity::hex(&Sha256::digest(certificate))
+            crate::identity::hex(&Sha256::digest(&pem))
         ))
     }
 }
@@ -247,7 +260,11 @@ impl<R: Runner> BunnyProvider<R> {
     }
 
     fn pull_zone(&mut self, zone_id: u64, target: &str) -> Result<PullZone, ProviderError> {
-        let zone: PullZone = decode(&self.api("GET", &format!("/pullzone/{zone_id}"), None)?)?;
+        let zone: PullZone = decode(&self.api(
+            "GET",
+            &format!("/pullzone/{zone_id}?includeCertificate=true"),
+            None,
+        )?)?;
         let mut targets = zone
             .hostnames
             .iter()
@@ -470,6 +487,13 @@ impl<R: Runner> Provider for BunnyProvider<R> {
                 let receipt = format!("{}-issued", host.id);
                 match self.pull_hostname(zone, config, hostname) {
                     Ok(Ok(current)) if current.id == host.id => {
+                        if current.has_certificate && !current.force_ssl {
+                            let _ = self.api(
+                                "POST",
+                                &format!("/pullzone/{zone}/setForceSSL"),
+                                Some(json!({ "Hostname": hostname, "ForceSSL": true })),
+                            );
+                        }
                         Ok(current.tls_id().unwrap_or(receipt))
                     }
                     Ok(Ok(_)) | Ok(Err(Observation::Foreign | Observation::Ambiguous)) => {
@@ -540,6 +564,17 @@ impl<R: Runner> Provider for BunnyProvider<R> {
                 })
             {
                 return Ok(false);
+            }
+            if !host.force_ssl
+                && self.hostname_receipt.as_ref().is_some_and(|receipt| {
+                    receipt.zone_id == zone && receipt.hostname == hostname && receipt.id == host.id
+                })
+            {
+                self.api(
+                    "POST",
+                    &format!("/pullzone/{zone}/setForceSSL"),
+                    Some(json!({ "Hostname": hostname, "ForceSSL": true })),
+                )?;
             }
         }
         let fqdn = format!("{hostname}.");
