@@ -28,6 +28,7 @@ use zeroize::Zeroizing;
 
 const API_HOST: &str = "api.bunny.net";
 const HTTPS_DEADLINE: Duration = Duration::from_secs(7);
+const CERT_DEADLINE: Duration = Duration::from_secs(35);
 const CONNECT_DEADLINE: Duration = Duration::from_secs(4);
 const DNS_DEADLINE: Duration = Duration::from_secs(2);
 const DNS_ATTEMPT: Duration = Duration::from_millis(650);
@@ -93,8 +94,13 @@ impl NativeRunner {
         request: Request<Full<Bytes>>,
         api: bool,
     ) -> Result<ProcessOutput, ProviderError> {
+        let deadline = if api && request.uri().path() == "/pullzone/loadFreeCertificate" {
+            CERT_DEADLINE
+        } else {
+            HTTPS_DEADLINE
+        };
         self.runtime
-            .block_on(async { timeout(HTTPS_DEADLINE, self.https(host, request, api)).await })
+            .block_on(async { timeout(deadline, self.https(host, request, api)).await })
             .map_err(|_| ProviderError::Transient)?
     }
 

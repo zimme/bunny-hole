@@ -677,3 +677,55 @@ fn base64_certificate_from_pullzone_enables_verified_cleanup_and_force_ssl() {
         ["api", "DELETE", "/pullzone/27/removeCertificate"]
     );
 }
+
+#[test]
+fn rotated_certificate_on_owned_hostname_updates_digest_on_ensure_but_blocks_stale_release() {
+    use base64::Engine;
+    let cert_a = base64::engine::general_purpose::STANDARD.encode(CERT);
+    let cert_b_pem = "-----BEGIN CERTIFICATE-----\nrotated\n-----END CERTIFICATE-----";
+    let cert_b = base64::engine::general_purpose::STANDARD.encode(cert_b_pem);
+    let expected_b_hash: String = Sha256::digest(cert_b_pem.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let expected_b_id = format!("41-{expected_b_hash}");
+
+    let (mut provider, runner, config, mut intent) = fixture();
+    let pending = pull(Some((41, false, None)));
+    let installed_a = pull(Some((41, true, Some(&cert_a))));
+    let installed_b = pull(Some((41, true, Some(&cert_b))));
+
+    runner.json(pending.clone());
+    runner.json(pending);
+    runner.output(0, "");
+    runner.json(installed_a);
+    runner.output(0, "");
+    assert_eq!(
+        provider.observe_id(ResourceKind::Hostname, &config, &intent, "41"),
+        Ok(Observation::Owned("41".to_owned()))
+    );
+    let tls_a = provider
+        .ensure(ResourceKind::Tls, &config, &intent)
+        .unwrap();
+
+    // On Ensure with a verified hostname receipt, a rotated cert updates the digest.
+    runner.json(installed_b.clone());
+    assert_eq!(
+        provider.observe_id(ResourceKind::Tls, &config, &intent, &tls_a),
+        Ok(Observation::Owned(expected_b_id.clone()))
+    );
+
+    // On Release, stale digest tls_a must still be rejected as Foreign, while updated digest deletes cleanly.
+    intent.operation = Operation::Release;
+    runner.json(installed_b.clone());
+    assert_eq!(
+        provider.observe_id(ResourceKind::Tls, &config, &intent, &tls_a),
+        Ok(Observation::Foreign)
+    );
+    runner.json(installed_b);
+    runner.output(0, "");
+    assert_eq!(
+        provider.delete(ResourceKind::Tls, &config, &intent, &expected_b_id),
+        Ok(())
+    );
+}

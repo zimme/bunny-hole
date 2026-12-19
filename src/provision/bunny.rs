@@ -390,6 +390,23 @@ impl<R: Runner> Provider for BunnyProvider<R> {
             ResourceKind::Tls if host.tls_id().as_deref() == Some(id) => {
                 Ok(Observation::Owned(id.to_owned()))
             }
+            // Bunny can finalize or renew a free certificate on an owned hostname
+            // verified in this pass. Update the recorded digest during Ensure, while
+            // Release continues to require an exact digest match.
+            ResourceKind::Tls
+                if intent.operation == super::Operation::Ensure
+                    && id.starts_with(&format!("{}-", host.id))
+                    && self.hostname_receipt.as_ref().is_some_and(|receipt| {
+                        receipt.route_id == intent.route_id
+                            && receipt.zone_id == zone
+                            && receipt.hostname == intent.hostname
+                            && receipt.id == host.id
+                    }) =>
+            {
+                Ok(host
+                    .tls_id()
+                    .map_or(Observation::Foreign, Observation::Owned))
+            }
             _ => Ok(Observation::Foreign),
         }
     }
