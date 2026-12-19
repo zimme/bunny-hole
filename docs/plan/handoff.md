@@ -489,12 +489,25 @@ See the [completed repeat](#rc-19-hosted-publication).
   example in [controllers.md](../controllers.md) to include `get` alongside `patch`,
   and replaced Linux `/proc/self` UID lookup in [keyfile.rs](../../src/identity/keyfile.rs)
   with `rustix::process::geteuid()`.
-- **Offline Terraform deployment template acceptance (RC 20):** Verified GitHub
-  artifact attestation on `bunny-hole-deployment.tar.gz` (`refs/tags/1.0.0-rc.20`)
-  and passed `terraform fmt -check`, `terraform init -backend=false -lockfile=readonly`,
-  `terraform validate`, `terraform test` (30/30), `check_contract.py`,
-  `test_contract.py` (31/31), and `test_workflows.py` (19/19). Live independent
-  Terraform apply/destroy remains a separate cloud deployment step.
+- **Independent live Terraform deployment acceptance (RC 20 + fixes):**
+  Verified GitHub artifact attestation on `bunny-hole-deployment.tar.gz`
+  (`refs/tags/1.0.0-rc.20`), ran offline checks (`terraform test` 30/30,
+  `check_contract.py`, `test_contract.py` 31/31, `test_workflows.py` 19/19),
+  and ran a full independent live deployment on Bunny (`DE`, `test.fridlund.dev`):
+  targeted bootstrap → Pull Zone import/adoption → policy & Bunny DNS convergence
+  → Bunny-managed TLS convergence → zero-drift `terraform plan -detailed-exitcode`
+  → 9 live HTTPS probes (management `/healthz`, `/readyz`, `/.well-known/bunny-hole`,
+  `/.well-known/bunny-hole/quic`, `/`, `/api/v1/owner/overview` 401; application
+  `/`, `/.well-known/bunny-hole`, `/api/v1/owner/overview` 404; `Cache-Control: no-store`,
+  `cdn-cache: MISS`) → verified `prevent_destroy` → clean `terraform destroy`
+  of all 8 resources. Live testing caught and fixed two bugs: (1) Bunny Magic
+  Containers HTTP `/healthz` probes send a pod-IP `Host` header, fixed in
+  [server.rs](../../src/api/server.rs) by allowing IP-literal/`localhost` `Host`
+  on `/healthz` and `/livez` for local/private management peers only, and
+  (2) `BunnyWay/bunnynet` `0.18.2` returns `"b-cdn.net"` for `cdn_domain`,
+  normalized to `"<name>.b-cdn.net"` in [locals.tf](../../templates/bunny-deployment/terraform/locals.tf),
+  [main.tf](../../templates/bunny-deployment/terraform/main.tf), and
+  [outputs.tf](../../templates/bunny-deployment/terraform/outputs.tf).
 - **Atomic persistent HTTP route replacement (schema v8):** Implemented 2-stage
   zero-downtime replacement for persistent HTTP routes keeping the same exact
   hostname under an active automatic exact-HTTP grant, with transactional

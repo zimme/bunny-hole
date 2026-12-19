@@ -119,6 +119,48 @@ impl<T: Send + 'static> Database<T> {
     }
 }
 
+/// Platform container probes (e.g. Bunny Magic Containers / kubelet) send
+/// `GET /healthz` or `/livez` directly to the management socket with an IP
+/// literal or `localhost` `Host` header. Restrict strictly to those static
+/// liveness paths on local/private peers; all other management routes still
+/// require exact `site.host`.
+fn is_local_health_probe(req: &Request<Incoming>, peer: std::net::IpAddr) -> bool {
+    if req.method() != Method::GET
+        || !matches!(req.uri().path(), "/healthz" | "/livez")
+        || req.uri().query().is_some()
+        || req.uri().authority().is_some()
+        || req.headers().contains_key(header::TRANSFER_ENCODING)
+        || req.headers().contains_key(header::CONTENT_LENGTH)
+    {
+        return false;
+    }
+    let local_peer = match peer {
+        std::net::IpAddr::V4(ip) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64)
+        }
+        std::net::IpAddr::V6(ip) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+    };
+    if !local_peer {
+        return false;
+    }
+    let mut hosts = req.headers().get_all(header::HOST).iter();
+    let Some(host) = hosts.next().and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    if hosts.next().is_some() {
+        return false;
+    }
+    host.parse::<std::net::IpAddr>().is_ok()
+        || host.parse::<std::net::SocketAddr>().is_ok()
+        || host == "localhost"
+        || host
+            .strip_prefix("localhost:")
+            .is_some_and(|port| port.parse::<std::num::NonZeroU16>().is_ok())
+}
+
 async fn handle(
     peer: std::net::IpAddr,
     mut req: Request<Incoming>,
@@ -140,6 +182,9 @@ async fn handle(
     let Some(site) = management else {
         return missing();
     };
+    if is_local_health_probe(&req, peer) {
+        return reply(StatusCode::OK, "text/plain", Bytes::from_static(b"ok\n"));
+    }
     let mut hosts = req.headers().get_all(header::HOST).iter();
     if hosts.next().map(|h| h.as_bytes()) != Some(site.host.as_bytes())
         || hosts.next().is_some()

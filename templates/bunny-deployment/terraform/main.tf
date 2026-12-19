@@ -184,7 +184,7 @@ resource "bunnynet_compute_container_app" "host" {
         var.provision_public_key == null &&
         var.dns_zone_id != null &&
         var.dns_zone_domain == local.site_domain &&
-        var.bunny_provision_dns_target == try(data.bunnynet_pullzone.application_adopted[0].cdn_domain, null) &&
+        var.bunny_provision_dns_target == local.application_adopted_cdn_domain &&
         local.pullzone_adoption_handoff_complete &&
         can(regex("^[1-9][0-9]*$", var.application_pullzone_id))
       )

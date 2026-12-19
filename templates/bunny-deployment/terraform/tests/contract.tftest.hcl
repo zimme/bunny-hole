@@ -237,6 +237,38 @@ run "integrated_provisioning_configures_only_safe_public_values_and_private_file
   }
 }
 
+run "integrated_provisioning_accepts_provider_suffix_cdn_domain" {
+  command = plan
+
+  plan_options {
+    target = [bunnynet_compute_container_app.host]
+  }
+
+  override_data {
+    target = data.bunnynet_pullzone.application_adopted[0]
+    values = {
+      id         = 102
+      name       = "application-generated"
+      cdn_domain = "b-cdn.net"
+    }
+  }
+
+  variables {
+    management_pullzone_id     = "101"
+    management_pullzone_name   = "management-generated"
+    application_pullzone_id    = "102"
+    application_pullzone_name  = "application-generated"
+    dns_zone_domain            = "hole.example"
+    dns_zone_id                = 47
+    bunny_provision_dns_target = "application-generated.b-cdn.net"
+  }
+
+  assert {
+    condition     = local.application_adopted_cdn_domain == "application-generated.b-cdn.net"
+    error_message = "Bunny provider 0.18.2 suffix cdn_domain ('b-cdn.net') must normalize to '<name>.b-cdn.net'."
+  }
+}
+
 run "integrated_provisioning_rejects_partial_bootstrap_configuration" {
   command = plan
 

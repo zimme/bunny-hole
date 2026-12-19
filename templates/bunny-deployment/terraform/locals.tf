@@ -29,6 +29,25 @@ locals {
     var.application_pullzone_name != local.bootstrap_pullzone_sentinels.application_name
   )
 
+  # BunnyWay/bunnynet 0.18.2 reports cdn_domain as the CDN suffix ("b-cdn.net")
+  # rather than the full Pull Zone hostname ("<name>.b-cdn.net"). Normalize both forms.
+  management_cdn_domain = (
+    startswith(bunnynet_pullzone.management.cdn_domain, "${bunnynet_pullzone.management.name}.")
+    ? bunnynet_pullzone.management.cdn_domain
+    : "${bunnynet_pullzone.management.name}.${bunnynet_pullzone.management.cdn_domain}"
+  )
+  application_cdn_domain = (
+    startswith(bunnynet_pullzone.application.cdn_domain, "${bunnynet_pullzone.application.name}.")
+    ? bunnynet_pullzone.application.cdn_domain
+    : "${bunnynet_pullzone.application.name}.${bunnynet_pullzone.application.cdn_domain}"
+  )
+  application_adopted_cdn_domain = try(
+    startswith(data.bunnynet_pullzone.application_adopted[0].cdn_domain, "${data.bunnynet_pullzone.application_adopted[0].name}.")
+    ? data.bunnynet_pullzone.application_adopted[0].cdn_domain
+    : "${data.bunnynet_pullzone.application_adopted[0].name}.${data.bunnynet_pullzone.application_adopted[0].cdn_domain}",
+    null,
+  )
+
   management_hostnames = toset([var.management_hostname])
   all_hostnames        = setunion(local.management_hostnames, var.application_hostnames)
 

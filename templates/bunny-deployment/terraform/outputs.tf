@@ -50,12 +50,12 @@ output "bootstrap_application_pullzone_id" {
 
 output "management_cdn_domain" {
   description = "Bunny CDN domain for the adopted management Pull Zone."
-  value       = bunnynet_pullzone.management.cdn_domain
+  value       = local.management_cdn_domain
 }
 
 output "application_cdn_domain" {
   description = "Bunny CDN domain for the adopted application Pull Zone."
-  value       = bunnynet_pullzone.application.cdn_domain
+  value       = local.application_cdn_domain
 }
 
 output "management_url" {
@@ -100,8 +100,8 @@ output "bootstrap_handoff" {
         public     = bunnynet_pullzone.application.name
       }
       cdnDomains = {
-        management = bunnynet_pullzone.management.cdn_domain
-        public     = bunnynet_pullzone.application.cdn_domain
+        management = local.management_cdn_domain
+        public     = local.application_cdn_domain
       }
     }
     edge = {
@@ -146,8 +146,8 @@ output "deployment_handoff" {
         public     = bunnynet_pullzone.application.name
       }
       cdnDomains = {
-        management = bunnynet_pullzone.management.cdn_domain
-        public     = bunnynet_pullzone.application.cdn_domain
+        management = local.management_cdn_domain
+        public     = local.application_cdn_domain
       }
     }
     edge = {

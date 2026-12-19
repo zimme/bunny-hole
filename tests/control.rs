@@ -83,7 +83,11 @@ fn discovery_is_signed_persistent_and_management_only() {
             (application, name, "/healthz"),
             (application, name, "/livez"),
             (application, name, "/readyz"),
+            (application, "127.0.0.1:8081", "/healthz"),
+            (management, "example.com", "/healthz"),
             (management, "example.com", "/readyz"),
+            (management, "127.0.0.1:8080", "/readyz"),
+            (management, "127.0.0.1:8080", path),
             (management, "example.com", path),
             (
                 management,
@@ -108,6 +112,8 @@ fn discovery_is_signed_persistent_and_management_only() {
         assert!(request(management, name, "/readyz").ends_with(br#"{"ready":true}"#));
         assert!(request(management, name, "/livez").ends_with(b"ok\n"));
         assert!(request(management, name, "/healthz").ends_with(b"ok\n"));
+        assert!(request(management, "127.0.0.1:8080", "/healthz").ends_with(b"ok\n"));
+        assert!(request(management, "127.0.0.1:8080", "/livez").ends_with(b"ok\n"));
         assert!(
             Command::new("sh")
                 .args([
