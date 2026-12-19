@@ -473,3 +473,33 @@ after HTTPS propagated. The timeout is a reproducer, not a confirmed trace
 of the individual remote calls. RC 19 adds bounded read-only recovery for
 the same grant and recorded hostname. See the [provider tests](../../tests/bunny_provider.rs).
 See the [completed repeat](#rc-19-hosted-publication).
+
+## Pre-1.0.0 stabilization
+
+- **Hosted persistent TCP/UDP recovery (RC 20):** Persistent Anycast TCP (`31001`)
+  and UDP (`31002`) routes resumed after connector recreation and host container
+  replacement on the test host, then stayed closed after explicit release and
+  another restart.
+- **Kubernetes controller withdrawal, status clearing, and macOS identity:**
+  Verified against a real Kind Kubernetes 1.35 cluster with Gateway API 1.6.
+  The controller forwarded HTTP through a `ClusterIP` Service, reported
+  `Programmed=True`, stopped forwarding on Gateway listener withdrawal via
+  `Snapshot::Restricted`, and cleared the route's published status to
+  `Accepted=False` / `Programmed=False` (`PolicyDenied`). Fixed the RBAC status
+  example in [controllers.md](../controllers.md) to include `get` alongside `patch`,
+  and replaced Linux `/proc/self` UID lookup in [keyfile.rs](../../src/identity/keyfile.rs)
+  with `rustix::process::geteuid()`.
+- **Offline Terraform deployment template acceptance (RC 20):** Verified GitHub
+  artifact attestation on `bunny-hole-deployment.tar.gz` (`refs/tags/1.0.0-rc.20`)
+  and passed `terraform fmt -check`, `terraform init -backend=false -lockfile=readonly`,
+  `terraform validate`, `terraform test` (30/30), `check_contract.py`,
+  `test_contract.py` (31/31), and `test_workflows.py` (19/19). Live independent
+  Terraform apply/destroy remains a separate cloud deployment step.
+- **Atomic persistent HTTP route replacement (schema v8):** Implemented 2-stage
+  zero-downtime replacement for persistent HTTP routes keeping the same exact
+  hostname under an active automatic exact-HTTP grant, with transactional
+  `route_reservations` ownership transfer ([v8.sql](../../src/store/v8.sql)),
+  live registry swap, controller integration, behavior tests
+  ([sessions.rs](../../tests/sessions.rs), [grants.rs](../../tests/grants.rs),
+  [controllers.rs](../../tests/controllers.rs), [client/tests.rs](../../src/client/tests.rs)),
+  and mutation witnesses in [check-rust.sh](../../scripts/check-rust.sh).

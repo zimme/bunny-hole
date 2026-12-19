@@ -2116,7 +2116,7 @@ fn policy_survives_restart() {
     host.revoke_grant(&device, &ssh, NOW);
 
     host.restart();
-    assert_eq!(host.store().schema_version(), Ok(7));
+    assert_eq!(host.store().schema_version(), Ok(8));
     // Unchanged except for the enrollment revision it was read at.
     let reread = host.authorization(&web.id, NOW + 1).unwrap();
     assert_eq!(reread.policy_revision(), 4);
@@ -2181,7 +2181,7 @@ fn a_version_two_database_upgrades_with_zero_revisions() {
         .unwrap();
     }
     let store = Store::open(&path, &host, BUSY).unwrap();
-    assert_eq!(store.schema_version(), Ok(7));
+    assert_eq!(store.schema_version(), Ok(8));
     drop(store);
     let revision: i64 = raw(&path)
         .query_row("SELECT revision FROM enrollments", [], |r| r.get(0))
@@ -3728,5 +3728,110 @@ fn trusted_http_approval_digest_matches_the_dashboard_vectors() {
     assert_eq!(
         hex(active),
         "b6f50e1eebb2900317b6a4eebbee232114386c43744e98a9378e53eabd0c96df"
+    );
+}
+
+#[test]
+fn schema_v8_blocks_unauthorized_reservation_transfers() {
+    let mut host = Host::new("schema-v8-transfer");
+    let device = host.active_device(41);
+    host.grant(
+        &device,
+        &GrantSpec {
+            scope: GrantScope::Http(name("swap.example.com")),
+            consent: Consent::Automatic,
+            private_network: false,
+            persistent: true,
+            max_lifetime: 3600,
+            quota: 2,
+            expires_at: NOW + DAY,
+        },
+    )
+    .unwrap();
+    host.grant(
+        &device,
+        &GrantSpec {
+            scope: GrantScope::Tcp(PortRange::new(2245, 2245).unwrap()),
+            consent: Consent::Automatic,
+            private_network: false,
+            persistent: true,
+            max_lifetime: 3600,
+            quota: 2,
+            expires_at: NOW + DAY,
+        },
+    )
+    .unwrap();
+    let http_first = host
+        .request(
+            &device,
+            101,
+            RouteSpec {
+                public: PublicRequest::Http(Some(name("swap.example.com"))),
+                destination: Destination::Http(addr("127.0.0.1:4000")),
+                private_network: false,
+                persistent: true,
+                lifetime: 3600,
+            },
+            NOW,
+        )
+        .unwrap();
+    let tcp_first = host
+        .request(
+            &device,
+            102,
+            RouteSpec {
+                public: PublicRequest::Tcp(Some(port(2245))),
+                destination: Destination::Tcp(addr("127.0.0.1:4001")),
+                private_network: false,
+                persistent: true,
+                lifetime: 3600,
+            },
+            NOW,
+        )
+        .unwrap();
+    host.state = None;
+    let conn = raw(&host.database());
+    conn.execute(
+        "INSERT INTO route_reservations (request, protocol, hostname, persistent, state,
+             session_generation, local_bound, ingress_verified)
+         VALUES (?1, 'http', 'swap.example.com', 1, 'ready', 1, 1, 1)",
+        [http_first.id.as_bytes().as_slice()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO route_reservations (request, protocol, public_port, persistent, state,
+             session_generation, local_bound, ingress_verified)
+         VALUES (?1, 'tcp', 2245, 1, 'ready', 1, 1, 1)",
+        [tcp_first.id.as_bytes().as_slice()],
+    )
+    .unwrap();
+    // Direct binding mutation remains forbidden.
+    rejected(
+        conn.execute(
+            "UPDATE route_reservations SET hostname = 'other.example.com' WHERE request = ?1",
+            [http_first.id.as_bytes().as_slice()],
+        ),
+        "route reservation binding is immutable",
+    );
+    // Transferring TCP or an unreleased HTTP reservation or changing generation is rejected.
+    rejected(
+        conn.execute(
+            "UPDATE route_reservations SET request = ?1 WHERE request = ?2",
+            [
+                tcp_first.id.as_bytes().as_slice(),
+                http_first.id.as_bytes().as_slice(),
+            ],
+        ),
+        "route reservation transfer requires matching active persistent HTTP replacement",
+    );
+    rejected(
+        conn.execute(
+            "UPDATE route_reservations SET request = ?1 WHERE request = ?2",
+            [
+                http_first.id.as_bytes().as_slice(),
+                tcp_first.id.as_bytes().as_slice(),
+            ],
+        ),
+        "route reservation transfer requires matching active persistent HTTP replacement",
     );
 }

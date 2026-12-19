@@ -107,3 +107,18 @@ On a running session the connector checks one inactive, previously started
 persistent route per maintenance tick, with at least five seconds between
 attempts for the same route. A fresh approved request and the original binding
 are required before attachment. A terminal host decision disables retries.
+
+## Atomic persistent HTTP replacement
+
+An active persistent HTTP route using an existing automatic exact-hostname grant
+may replace its origin destination without releasing or quarantining the public
+hostname. The connector stages the replacement with `StageReplaceHttpV1` (read-only
+validation plus a short-lived single-use staged ID), registers the candidate target
+locally before commit, and sends `CommitReplaceHttpV1`. The host revalidates the
+enrollment, current session generation, predecessor readiness, grant terms, and
+operation uniqueness in one store transaction (schema v8), releases the predecessor,
+inserts the approved replacement, transfers the `route_reservations` row in place,
+and swaps the live HTTP registry entry before stopping the predecessor worker. Any
+refusal, timeout, confirmation-grant mismatch, or policy error rolls back cleanly
+and leaves the predecessor serving. Direct `StageReplaceHttpV1` and
+`CommitReplaceHttpV1` commands are rejected on local IPC.

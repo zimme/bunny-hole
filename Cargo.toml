@@ -21,6 +21,7 @@ path = "src/bin/bunny-hole-host.rs"
 # inventory in docs/development.md. Git, path and wildcard requirements are
 # rejected by scripts/check-delivery.sh.
 [dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["process"] }
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
 webpki-roots = { version = "1.0.4", default-features = false }
 serde = { version = "1.0.228", default-features = false, features = ["derive", "std"] }

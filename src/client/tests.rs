@@ -724,8 +724,140 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         })
         .await
         .unwrap();
+        let old_id = crate::policy::RequestId::parse(request).unwrap();
+        let origin_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_b = std::num::NonZeroU16::new(origin_b.local_addr().unwrap().port()).unwrap();
+        async fn probe_http(
+            app: std::net::SocketAddr,
+            listener: &TcpListener,
+            body: &'static [u8],
+        ) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let fetch = async {
+                let mut viewer = TcpStream::connect(app).await.unwrap();
+                viewer
+                    .write_all(
+                        b"GET /swap HTTP/1.1\r\nHost: persist.example.test\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                let mut reply = String::new();
+                viewer.read_to_string(&mut reply).await.unwrap();
+                reply
+            };
+            let serve = async {
+                let (mut service, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    assert!(head.len() < 8192);
+                    head.push(service.read_u8().await.unwrap());
+                }
+                assert!(head.starts_with(b"GET /swap "));
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                service.write_all(header.as_bytes()).await.unwrap();
+                service.write_all(body).await.unwrap();
+            };
+            let (reply, ()) = tokio::join!(fetch, serve);
+            assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+            assert!(
+                reply.ends_with(std::str::from_utf8(body).unwrap()),
+                "{reply}"
+            );
+        }
+        // Predecessor serves origin A before replacement.
+        timeout(
+            Duration::from_secs(5),
+            probe_http(app, &origin, b"origin-a"),
+        )
+        .await
+        .unwrap();
+        // Direct wire-only replacement commands over local IPC are rejected.
         assert!(
-            submit(&local, crate::cli::parse(&["stop", request]).unwrap())
+            super::ipc::call(
+                &local,
+                super::commands::Command::StageReplaceHttpV1 {
+                    predecessor: request.into(),
+                    operation: crate::policy::OperationId::from_bytes([0xaa; 16]).to_string(),
+                    local: port_b,
+                    private_ip: None,
+                    name: "persist".into(),
+                    expected_zone: "example.test".into(),
+                }
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            super::ipc::call(
+                &local,
+                super::commands::Command::CommitReplaceHttpV1 {
+                    predecessor: request.into(),
+                    request: crate::policy::RequestId::from_bytes([0xbb; 16]).to_string(),
+                    operation: crate::policy::OperationId::from_bytes([0xaa; 16]).to_string(),
+                    hostname: "persist.example.test".into(),
+                    local: port_b,
+                    private_ip: None,
+                }
+            )
+            .await
+            .is_err()
+        );
+        // Denied replacement (private IP without private grant) leaves origin A serving.
+        assert!(
+            super::commands::replace_persistent_http(
+                &local,
+                old_id,
+                crate::policy::OperationId::from_bytes([0xc1; 16]),
+                super::commands::PersistentRoute::Http {
+                    local: port_b,
+                    private_ip: Some(std::net::Ipv4Addr::new(10, 0, 0, 9)),
+                    name: "persist".into(),
+                    zone: "example.test".into(),
+                },
+            )
+            .await
+            .is_err()
+        );
+        timeout(
+            Duration::from_secs(5),
+            probe_http(app, &origin, b"origin-a"),
+        )
+        .await
+        .unwrap();
+        // Eligible atomic replacement switches live traffic immediately to origin B.
+        let (new_id, swap_status) = super::commands::replace_persistent_http(
+            &local,
+            old_id,
+            crate::policy::OperationId::from_bytes([0xc2; 16]),
+            super::commands::PersistentRoute::Http {
+                local: port_b,
+                private_ip: None,
+                name: "persist".into(),
+                zone: "example.test".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_ne!(new_id, old_id);
+        assert_eq!(swap_status, super::commands::PersistentStatus::Active);
+        timeout(
+            Duration::from_secs(5),
+            probe_http(app, &origin_b, b"origin-b"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            submit(&local, status())
+                .await
+                .unwrap()
+                .ends_with(" Released")
+        );
+        let new_request = new_id.to_string();
+        assert!(
+            submit(&local, crate::cli::parse(&["stop", &new_request]).unwrap())
                 .await
                 .unwrap()
                 .ends_with(" Released")

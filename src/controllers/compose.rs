@@ -183,6 +183,7 @@ pub fn assign_revisions(
             items: update(items),
             errors,
         },
+        Snapshot::Restricted { .. } => Snapshot::Unavailable("invalid Compose snapshot".into()),
         Snapshot::Unavailable(error) => Snapshot::Unavailable(error),
     }
 }

@@ -137,6 +137,89 @@ impl DaemonExecutor {
             }
         }
     }
+    fn replace_http(
+        &mut self,
+        old: &ControllerCommand,
+        new: &ControllerCommand,
+    ) -> Result<ApplyState, ()> {
+        let old_route = self.route(old)?;
+        let new_route = self.route(new)?;
+        let old_op = OperationId::parse(&old.operation_id).ok_or(())?;
+        let new_op = OperationId::parse(&new.operation_id).ok_or(())?;
+        let (old_request, old_status) = self
+            .runtime
+            .block_on(commands::prepare_persistent(
+                &self.config,
+                old_op,
+                old_route,
+            ))
+            .map_err(|_| ())?;
+        match old_status {
+            PersistentStatus::Released => {
+                // Crash-recovery path: host already committed the swap before the
+                // controller journal updated; verify the replacement operation exists.
+                let (new_request, new_status) = self
+                    .runtime
+                    .block_on(commands::prepare_persistent(
+                        &self.config,
+                        new_op,
+                        new_route,
+                    ))
+                    .map_err(|_| ())?;
+                match new_status {
+                    PersistentStatus::Active => Ok(ApplyState::Active),
+                    PersistentStatus::Approved => match self
+                        .runtime
+                        .block_on(commands::start_persistent(&self.config, new_request))
+                        .map_err(|_| ())?
+                    {
+                        PersistentStatus::Active => Ok(ApplyState::Active),
+                        PersistentStatus::Awaiting | PersistentStatus::Approved => {
+                            Ok(ApplyState::Pending)
+                        }
+                        _ => Ok(ApplyState::Denied),
+                    },
+                    _ => Ok(ApplyState::Denied),
+                }
+            }
+            PersistentStatus::Approved => {
+                let started = self
+                    .runtime
+                    .block_on(commands::start_persistent(&self.config, old_request))
+                    .map_err(|_| ())?;
+                if started != PersistentStatus::Active {
+                    return Ok(ApplyState::Denied);
+                }
+                self.submit_replace(old_request, new_op, new_route)
+            }
+            PersistentStatus::Active => self.submit_replace(old_request, new_op, new_route),
+            PersistentStatus::Awaiting
+            | PersistentStatus::Denied
+            | PersistentStatus::Expired
+            | PersistentStatus::Revoked => Ok(ApplyState::Denied),
+        }
+    }
+
+    fn submit_replace(
+        &mut self,
+        predecessor: bunny_hole::policy::RequestId,
+        operation: OperationId,
+        route: PersistentRoute,
+    ) -> Result<ApplyState, ()> {
+        match self.runtime.block_on(commands::replace_persistent_http(
+            &self.config,
+            predecessor,
+            operation,
+            route,
+        )) {
+            Ok((_, PersistentStatus::Active)) => Ok(ApplyState::Active),
+            Ok((_, PersistentStatus::Awaiting | PersistentStatus::Approved)) => {
+                Ok(ApplyState::Pending)
+            }
+            Ok((_, _)) | Err("route request refused") => Ok(ApplyState::Denied),
+            Err(_) => Err(()),
+        }
+    }
 }
 
 impl Executor for DaemonExecutor {
@@ -146,6 +229,13 @@ impl Executor for DaemonExecutor {
     }
     fn remove(&mut self, command: &ControllerCommand) -> Result<(), Self::Failure> {
         self.release(command)
+    }
+    fn replace(
+        &mut self,
+        old: &ControllerCommand,
+        new: &ControllerCommand,
+    ) -> Option<Result<ApplyState, Self::Failure>> {
+        Some(self.replace_http(old, new))
     }
 }
 

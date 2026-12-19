@@ -222,14 +222,25 @@ impl ControllerCommand {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Snapshot<T> {
     Complete(Vec<T>),
-    Partial { items: Vec<T>, errors: Vec<String> },
+    /// Complete lists prove these specific policy withdrawals. Never infer
+    /// that an unrelated absent command should be pruned from this variant.
+    Restricted {
+        items: Vec<T>,
+        withdrawn: BTreeMap<RouteKey, u64>,
+    },
+    Partial {
+        items: Vec<T>,
+        errors: Vec<String>,
+    },
     Unavailable(String),
 }
 
 impl<T> Snapshot<T> {
     pub fn items(&self) -> &[T] {
         match self {
-            Self::Complete(items) | Self::Partial { items, .. } => items,
+            Self::Complete(items)
+            | Self::Restricted { items, .. }
+            | Self::Partial { items, .. } => items,
             Self::Unavailable(_) => &[],
         }
     }
@@ -249,6 +260,13 @@ pub trait Executor {
     type Failure;
     fn apply(&mut self, command: &ControllerCommand) -> Result<ApplyState, Self::Failure>;
     fn remove(&mut self, command: &ControllerCommand) -> Result<(), Self::Failure>;
+    fn replace(
+        &mut self,
+        _old: &ControllerCommand,
+        _new: &ControllerCommand,
+    ) -> Option<Result<ApplyState, Self::Failure>> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -433,6 +451,72 @@ impl Reconciler {
                     continue;
                 }
                 if command.revision > old.revision && command.route != old.route {
+                    let same_http_binding = old.route.persistent
+                        && command.route.persistent
+                        && matches!(
+                            (&old.route.binding, &command.route.binding),
+                            (
+                                Binding::Http { hostname: old_host },
+                                Binding::Http { hostname: new_host }
+                            ) if old_host == new_host
+                        );
+                    if same_http_binding && let Some(result) = executor.replace(old, &command) {
+                        match result {
+                            Ok(ApplyState::Active) => {
+                                let previous = self.applied.insert(key.clone(), command.clone());
+                                let previous_revision = self.compose_revision;
+                                if key.adapter == Adapter::Compose {
+                                    self.compose_revision =
+                                        self.compose_revision.max(command.revision);
+                                }
+                                if journal_path
+                                    .is_some_and(|path| save_journal(path, self).is_err())
+                                {
+                                    self.compose_revision = previous_revision;
+                                    if let Some(old) = previous {
+                                        self.applied.insert(key.clone(), old);
+                                    }
+                                    prune_safe = false;
+                                    outcomes.push(Outcome {
+                                        key: key.clone(),
+                                        condition: Condition::Degraded,
+                                        message: "controller journal unavailable",
+                                    });
+                                } else {
+                                    outcomes.push(Outcome {
+                                        key: key.clone(),
+                                        condition: Condition::Programmed,
+                                        message: "route replaced atomically",
+                                    });
+                                }
+                            }
+                            Ok(ApplyState::Pending) => {
+                                prune_safe = false;
+                                outcomes.push(Outcome {
+                                    key: key.clone(),
+                                    condition: Condition::PendingApproval,
+                                    message: "awaiting owner approval",
+                                });
+                            }
+                            Ok(ApplyState::Denied) => {
+                                prune_safe = false;
+                                outcomes.push(Outcome {
+                                    key: key.clone(),
+                                    condition: Condition::Denied,
+                                    message: "route replacement denied by host policy",
+                                });
+                            }
+                            Err(_) => {
+                                prune_safe = false;
+                                outcomes.push(Outcome {
+                                    key: key.clone(),
+                                    condition: Condition::Degraded,
+                                    message: "route replacement unavailable",
+                                });
+                            }
+                        }
+                        continue;
+                    }
                     outcomes.push(Outcome {
                         key: key.clone(),
                         condition: Condition::Denied,
@@ -500,11 +584,20 @@ impl Reconciler {
             }
         }
         // Partial results may update or add observed desired routes, but never prune.
-        if prune_safe {
+        let revoked = |key: &RouteKey| {
+            matches!(&snapshot, Snapshot::Restricted{withdrawn,..}
+            if key.adapter==Adapter::Kubernetes && withdrawn.get(key).is_some_and(|generation|
+                self.applied.get(key).is_some_and(|old| *generation >= old.revision)))
+        };
+        if prune_safe || matches!(&snapshot, Snapshot::Restricted { .. }) {
             let absent: Vec<_> = self
                 .applied
                 .keys()
-                .filter(|key| key.scope_id == expected_scope && !seen.contains_key(*key))
+                .filter(|key| {
+                    key.scope_id == expected_scope
+                        && !seen.contains_key(*key)
+                        && (prune_safe || revoked(key))
+                })
                 .cloned()
                 .collect();
             for key in absent {
@@ -542,6 +635,23 @@ impl Reconciler {
                 condition: Condition::Degraded,
                 message: "discovery incomplete; retained existing routes",
             });
+        }
+        if let Snapshot::Restricted { withdrawn, .. } = &snapshot {
+            for (key, generation) in withdrawn {
+                if key.scope_id == expected_scope
+                    && key.adapter == Adapter::Kubernetes
+                    && !self.applied.contains_key(key)
+                    && !seen.contains_key(key)
+                    && *generation > 0
+                    && !outcomes.iter().any(|o| o.key == *key)
+                {
+                    outcomes.push(Outcome {
+                        key: key.clone(),
+                        condition: Condition::Denied,
+                        message: "Gateway policy withdrawn",
+                    });
+                }
+            }
         }
         outcomes
     }

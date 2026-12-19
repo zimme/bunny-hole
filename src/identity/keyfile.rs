@@ -132,10 +132,24 @@ fn remove_abandoned(dir: &Path) -> Result<(), IdentityError> {
     Ok(())
 }
 
-/// Effective user ID, read without unsafe code: Linux gives `/proc/self` the
-/// process's effective owner.
+/// Use the effective UID even on systems without procfs.
 pub(crate) fn effective_uid() -> Option<u32> {
-    fs::metadata("/proc/self").ok().map(|m| m.uid())
+    Some(rustix::process::geteuid().as_raw())
+}
+
+#[test]
+fn effective_identity_matches_the_kernel_file_owner() {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).unwrap();
+    let path = std::env::temp_dir().join(crate::identity::hex(&random));
+    let file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    fs::remove_file(path).unwrap();
+    assert_eq!(effective_uid(), Some(file.metadata().unwrap().uid()));
 }
 
 fn write_private(path: &Path, seed: &[u8; 32]) -> std::io::Result<()> {

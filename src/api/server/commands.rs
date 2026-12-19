@@ -53,6 +53,70 @@ pub(super) async fn serve<S: ReliableSession + 'static>(
                         Reply::RefusedV1
                     }
                 }
+                Command::StageReplaceHttpV1 {
+                    predecessor,
+                    operation,
+                    local,
+                    private_ip,
+                    name,
+                    expected_zone,
+                } => {
+                    if let Some(pred) = RequestId::parse(&predecessor)
+                        && let Some(op) = crate::policy::OperationId::parse(&operation)
+                        && let Some((new_id, hostname)) = runtime
+                            .stage_replace_http(
+                                pred,
+                                op,
+                                name,
+                                expected_zone,
+                                local,
+                                private_ip,
+                                routes,
+                            )
+                            .await
+                    {
+                        Reply::RequestV1 {
+                            request: new_id.to_string(),
+                            binding: format!("https://{hostname}"),
+                            status: Decision::Approved,
+                        }
+                    } else {
+                        Reply::RefusedV1
+                    }
+                }
+                Command::CommitReplaceHttpV1 {
+                    predecessor,
+                    request,
+                    operation,
+                    hostname,
+                    local,
+                    private_ip,
+                } => {
+                    if let Some(pred) = RequestId::parse(&predecessor)
+                        && let Some(new_id) = RequestId::parse(&request)
+                        && let Some(op) = crate::policy::OperationId::parse(&operation)
+                        && let Some(seconds) = runtime
+                            .replace_http(
+                                pred,
+                                new_id,
+                                op,
+                                hostname.clone(),
+                                local,
+                                private_ip,
+                                routes,
+                            )
+                            .await
+                    {
+                        Reply::ServingV1 {
+                            publication: site.application.publication(&hostname),
+                            request,
+                            hostname,
+                            seconds,
+                        }
+                    } else {
+                        Reply::RefusedV1
+                    }
+                }
                 Command::AttachTcpV1 {
                     request,
                     public,

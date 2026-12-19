@@ -363,7 +363,10 @@ pub(crate) fn sweep_reservations(conn: &Connection, now: i64) -> Result<(), Poli
     Ok(())
 }
 
-fn load_reservation(conn: &Connection, request: &RequestId) -> Result<Reservation, PolicyError> {
+pub(crate) fn load_reservation(
+    conn: &Connection,
+    request: &RequestId,
+) -> Result<Reservation, PolicyError> {
     let row = conn
         .query_row(
             "SELECT protocol, hostname, public_port, persistent, state, session_generation,

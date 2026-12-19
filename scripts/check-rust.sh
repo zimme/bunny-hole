@@ -1220,10 +1220,38 @@ sed 's/r.resume \&\& r.retry_at <= now/r.retry_at <= now/' src/client/commands.r
 require_failed_test client::commands::tests::restore_retries_only_inactive_started_routes_before_expiry --lib
 cp src/client/commands.rs "$work/src/client/commands.rs"
 
+# Kubernetes policy withdrawal stops only current withdrawn routes and clears status.
+sed 's/\*generation >= old\.revision/true/' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
+require_failed_test authoritative_policy_withdrawal_stops_only_the_current_route --test controllers
+sed 's/\&\& (prune_safe || revoked(key))/\&\& prune_safe/' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
+require_failed_test authoritative_policy_withdrawal_stops_only_the_current_route --test controllers
+sed 's/if old_host == new_host/if true/' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
+require_failed_test controller_replaces_persistent_http_route_atomically_and_retains_on_refusal --test controllers
+cp src/controllers/mod.rs "$work/src/controllers/mod.rs"
+sed 's/for (key, revision) in withdrawn {/for (key, revision) in withdrawn.iter().take(0) {/' src/controllers/status.rs > "$work/src/controllers/status.rs"
+require_failed_test controllers::status::tests::withdrawal_replaces_programmed_status_only_after_removal --lib
+cp src/controllers/status.rs "$work/src/controllers/status.rs"
+sed 's/rustix::process::geteuid().as_raw()/u32::MAX/' src/identity/keyfile.rs > "$work/src/identity/keyfile.rs"
+require_failed_test identity::keyfile::effective_identity_matches_the_kernel_file_owner --lib
+cp src/identity/keyfile.rs "$work/src/identity/keyfile.rs"
+
+# Atomic persistent HTTP route replacement requires schema v8, automatic grant, and exact staged target.
+sed 's/WHEN NEW.request <> OLD.request AND NOT (/WHEN 0 AND NOT (/' src/store/v8.sql > "$work/src/store/v8.sql"
+require_failed_test schema_v8_blocks_unauthorized_reservation_transfers --test grants
+cp src/store/v8.sql "$work/src/store/v8.sql"
+sed 's/if grant.spec.consent != Consent::Automatic {/if false {/' src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test atomic_http_route_replacement_swaps_reservation_and_preserves_old_route_on_refusal --test sessions
+sed 's/if spec.private_network \&\& !grant.spec.private_network {/if false {/' src/policy/store.rs > "$work/src/policy/store.rs"
+require_failed_test atomic_http_route_replacement_swaps_reservation_and_preserves_old_route_on_refusal --test sessions
+cp src/policy/store.rs "$work/src/policy/store.rs"
+sed 's/\&\& entry.local == local/\&\& true/' src/api/server/listener.rs > "$work/src/api/server/listener.rs"
+require_failed_test api::server::listener::tests::staged_replacement_is_single_use_exact_and_bounded --lib
+cp src/api/server/listener.rs "$work/src/api/server/listener.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 225 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 225), ran $rejected" >&2
+[ "$rejected" -ge 234 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 234), ran $rejected" >&2
   exit 1
 }
 

@@ -151,6 +151,176 @@ impl<S: ReliableSession + 'static> Runtime<S> {
             })
             .await?;
         let auth = registration.0.auth.clone();
+        self.install_http_worker(registration, trigger, auth, started, seconds, routes);
+        Some(seconds)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn stage_replace_http(
+        &self,
+        predecessor: RequestId,
+        operation: crate::policy::OperationId,
+        name: String,
+        expected_zone: String,
+        local: NonZeroU16,
+        private_ip: Option<Ipv4Addr>,
+        routes: &mut Routes,
+    ) -> Option<(RequestId, String)> {
+        if !self.site.application_enabled
+            || !routes.is_active_route(&predecessor)
+            || expected_zone != self.site.zone
+            || name.contains('.')
+            || private_ip.is_some_and(|ip| !ip.is_private())
+        {
+            return None;
+        }
+        let host = crate::policy::Hostname::parse(&format!("{name}.{expected_zone}")).ok()?;
+        let hostname = host.as_str().to_owned();
+        let ip = private_ip.unwrap_or(Ipv4Addr::LOCALHOST);
+        let spec = crate::policy::RouteSpec {
+            public: crate::policy::PublicRequest::Http(Some(host)),
+            destination: Destination::Http((ip, local.get()).into()),
+            persistent: true,
+            private_network: private_ip.is_some(),
+            lifetime: 3600,
+        };
+        let reserved = self.site.reserved.clone();
+        let verified = self
+            .check(move |store, h, now| {
+                store
+                    .validate_http_replacement(
+                        h.device(),
+                        h,
+                        &predecessor,
+                        &operation,
+                        spec,
+                        &reserved,
+                        now,
+                    )
+                    .ok()
+            })
+            .await?;
+        if verified.as_str() != hostname {
+            return None;
+        }
+        let new_id = RequestId::random(&mut crate::identity::OsEntropy).ok()?;
+        if new_id == predecessor
+            || !routes.stage_replacement(
+                new_id,
+                predecessor,
+                operation,
+                hostname.clone(),
+                local,
+                private_ip,
+            )
+        {
+            return None;
+        }
+        Some((new_id, hostname))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn replace_http(
+        &self,
+        predecessor: RequestId,
+        new_id: RequestId,
+        operation: crate::policy::OperationId,
+        hostname: String,
+        local: NonZeroU16,
+        private_ip: Option<Ipv4Addr>,
+        routes: &mut Routes,
+    ) -> Option<u64> {
+        if !self.site.application_enabled
+            || !routes.is_active_route(&predecessor)
+            || private_ip.is_some_and(|ip| !ip.is_private())
+            || !routes.take_replacement(
+                &new_id,
+                &predecessor,
+                &operation,
+                &hostname,
+                local,
+                private_ip,
+            )
+        {
+            return None;
+        }
+        let host = crate::policy::Hostname::parse(&hostname).ok()?;
+        let ip = private_ip.unwrap_or(Ipv4Addr::LOCALHOST);
+        let spec = crate::policy::RouteSpec {
+            public: crate::policy::PublicRequest::Http(Some(host)),
+            destination: Destination::Http((ip, local.get()).into()),
+            persistent: true,
+            private_network: private_ip.is_some(),
+            lifetime: 3600,
+        };
+        let runtime = Arc::new(self.clone());
+        let started = Instant::now();
+        let (trigger, cancel) = cancel_pair();
+        let (registration, seconds) = self
+            .check(move |store, h, now| {
+                let site = runtime.site.clone();
+                {
+                    let map = site.application.0.lock().ok()?;
+                    let current_owner = map
+                        .get(&hostname)
+                        .and_then(Weak::upgrade)
+                        .is_some_and(|entry| entry.auth.request() == &predecessor);
+                    if !current_owner || !h.is_current() {
+                        return None;
+                    }
+                }
+                let (auth, reservation) = store
+                    .replace_http_route_with_id(
+                        h.device(),
+                        h,
+                        &predecessor,
+                        &operation,
+                        spec,
+                        &site.reserved,
+                        now,
+                        &mut crate::identity::OsEntropy,
+                        Some(new_id),
+                    )
+                    .ok()?;
+                let seconds = lease_seconds(&auth, &reservation, now);
+                if seconds == 0 || !h.is_current() {
+                    return None;
+                }
+                let lease = Arc::new(Lease {
+                    gate: Gate {
+                        id: super::provision::publication_id(
+                            new_id.as_bytes(),
+                            h.generation().get(),
+                        ),
+                        state: Mutex::new(None),
+                    },
+                    runtime: runtime.clone(),
+                    auth,
+                    cancel,
+                    dynamic_http: false,
+                });
+                {
+                    let mut map = site.application.0.lock().ok()?;
+                    map.insert(hostname.clone(), Arc::downgrade(&lease));
+                }
+                Some((Registration(lease, site, hostname), seconds))
+            })
+            .await?;
+        let auth = registration.0.auth.clone();
+        self.install_http_worker(registration, trigger, auth, started, seconds, routes);
+        routes.stop(&predecessor).await;
+        Some(seconds)
+    }
+
+    fn install_http_worker(
+        &self,
+        registration: Registration,
+        trigger: crate::quic::CancelTrigger,
+        auth: Authorization,
+        started: Instant,
+        seconds: u64,
+        routes: &mut Routes,
+    ) {
         let mut cancel = registration.0.cancel.clone();
         let (deadline, expires) = watch::channel(started + Duration::from_secs(seconds));
         let trigger = Arc::new(trigger);
@@ -183,7 +353,6 @@ impl<S: ReliableSession + 'static> Runtime<S> {
             drop(registration);
         });
         routes.install(auth, trigger, deadline, task);
-        Some(seconds)
     }
 }
 fn viewer_route(

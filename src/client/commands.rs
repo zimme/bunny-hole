@@ -24,6 +24,33 @@ pub(crate) enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         private_ip: Option<std::net::Ipv4Addr>,
     },
+    ReplaceHttpV1 {
+        predecessor: String,
+        operation: String,
+        local: Port,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private_ip: Option<std::net::Ipv4Addr>,
+        name: String,
+        expected_zone: String,
+    },
+    StageReplaceHttpV1 {
+        predecessor: String,
+        operation: String,
+        local: Port,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private_ip: Option<std::net::Ipv4Addr>,
+        name: String,
+        expected_zone: String,
+    },
+    CommitReplaceHttpV1 {
+        predecessor: String,
+        request: String,
+        operation: String,
+        hostname: String,
+        local: Port,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private_ip: Option<std::net::Ipv4Addr>,
+    },
     AttachTcpV1 {
         request: String,
         public: Port,
@@ -189,6 +216,8 @@ impl Command {
                 *persistent,
                 name.is_some() && expected_zone.is_some(),
             ),
+            Self::ReplaceHttpV1 { private_ip, .. }
+            | Self::StageReplaceHttpV1 { private_ip, .. } => (*private_ip, true, true),
             Self::TcpV1 {
                 private_ip,
                 persistent,
@@ -651,9 +680,36 @@ async fn relay_call(
             Command::AttachHttpV1 { .. }
                 | Command::AttachTcpV1 { .. }
                 | Command::AttachUdpV1 { .. }
+                | Command::StageReplaceHttpV1 { .. }
+                | Command::CommitReplaceHttpV1 { .. }
                 | Command::RenewV1 { .. }
         )
     {
+        return;
+    }
+    if let Command::ReplaceHttpV1 {
+        predecessor,
+        operation,
+        local,
+        private_ip,
+        name,
+        expected_zone,
+    } = call.command
+    {
+        let reply = replace_http_call(
+            session,
+            registry,
+            management,
+            routes,
+            predecessor,
+            operation,
+            local,
+            private_ip,
+            name,
+            expected_zone,
+        )
+        .await;
+        let _ = call.reply.send(reply);
         return;
     }
     if matches!(call.command, Command::UdpV1 { .. }) && session.datagrams().is_none() {
@@ -767,6 +823,150 @@ async fn relay_call(
         }
     }
     let _ = call.reply.send(reply);
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn replace_http_call(
+    session: &impl ReliableSession,
+    registry: &super::relay::Registry,
+    management: &str,
+    routes: &mut LocalRoutes,
+    predecessor: String,
+    operation: String,
+    local: Port,
+    private_ip: Option<std::net::Ipv4Addr>,
+    name: String,
+    expected_zone: String,
+) -> Reply {
+    routes.0.retain(|_, route| route.until > Instant::now());
+    let Some(pred_id) = RequestId::parse(&predecessor) else {
+        return Reply::RefusedV1;
+    };
+    if OperationId::parse(&operation).is_none()
+        || private_ip.is_some_and(|ip| !ip.is_private())
+        || name.contains('.')
+    {
+        return Reply::RefusedV1;
+    }
+    let Some(origin) = management.parse::<http::Uri>().ok() else {
+        return Reply::RefusedV1;
+    };
+    let Some(zone) = origin.host().and_then(|h| h.strip_prefix("bunny-hole.")) else {
+        return Reply::RefusedV1;
+    };
+    if expected_zone != zone {
+        return Reply::RefusedV1;
+    }
+    let Ok(host) = Hostname::parse(&format!("{name}.{expected_zone}")) else {
+        return Reply::RefusedV1;
+    };
+    let hostname = host.as_str().to_owned();
+    let expected_binding = format!("https://{hostname}");
+    if !registry.is_active(&pred_id)
+        || !routes
+            .0
+            .get(&pred_id)
+            .is_some_and(|route| route.persistent && route.matches_binding(&expected_binding))
+    {
+        return Reply::RefusedV1;
+    }
+    let stage = Command::StageReplaceHttpV1 {
+        predecessor: predecessor.clone(),
+        operation: operation.clone(),
+        local,
+        private_ip,
+        name: name.clone(),
+        expected_zone: expected_zone.clone(),
+    };
+    let stage_reply = timeout(Duration::from_secs(2), exchange(session, &stage)).await;
+    let (new_req, new_id) = match stage_reply {
+        Ok(Ok(Reply::RequestV1 {
+            request,
+            binding,
+            status: Decision::Approved,
+        })) if binding == expected_binding => match RequestId::parse(&request) {
+            Some(id) if id != pred_id => (request, id),
+            _ => return Reply::RefusedV1,
+        },
+        Ok(Ok(Reply::BusyV1)) => return Reply::BusyV1,
+        _ => return Reply::RefusedV1,
+    };
+    let Some(http_port) = Port::new(80) else {
+        return Reply::RefusedV1;
+    };
+    // Stage the candidate origin before committing on the host so streams using
+    // the new request ID are accepted immediately on swap with zero gap.
+    let remembered = if private_ip.is_some() {
+        registry.remember_at(new_id, local, http_port, Some(hostname.clone()), private_ip)
+    } else {
+        registry.remember(new_id, local, http_port, Some(hostname.clone()))
+    };
+    if !remembered {
+        return Reply::RefusedV1;
+    }
+    let commit = Command::CommitReplaceHttpV1 {
+        predecessor,
+        request: new_req.clone(),
+        operation: operation.clone(),
+        hostname: hostname.clone(),
+        local,
+        private_ip,
+    };
+    let started = Instant::now();
+    let commit_reply = timeout(Duration::from_secs(2), exchange(session, &commit)).await;
+    match commit_reply {
+        Ok(Ok(Reply::ServingV1 {
+            publication,
+            request,
+            hostname: bound,
+            seconds,
+        })) if RequestId::parse(&request) == Some(new_id)
+            && bound == hostname
+            && registry.renew(&new_id, started, seconds) =>
+        {
+            let source = Command::HttpV1 {
+                operation,
+                local,
+                private_ip,
+                name: Some(name),
+                expected_zone: Some(expected_zone),
+                persistent: true,
+            };
+            let Some(mut replacement) =
+                LocalRoute::new(&source, &new_req, &expected_binding, management)
+            else {
+                registry.forget(&new_id);
+                registry.forget(&pred_id);
+                routes.0.remove(&pred_id);
+                let _ = routes.save();
+                return Reply::RefusedV1;
+            };
+            replacement.resume = true;
+            routes.0.remove(&pred_id);
+            routes.0.insert(new_id, replacement);
+            if routes.save().is_err() {
+                registry.forget(&new_id);
+                registry.forget(&pred_id);
+                routes.0.remove(&new_id);
+                return Reply::RefusedV1;
+            }
+            registry.forget(&pred_id);
+            Reply::ServingV1 {
+                publication,
+                request,
+                hostname: bound,
+                seconds,
+            }
+        }
+        Ok(Ok(Reply::BusyV1)) => {
+            registry.forget(&new_id);
+            Reply::BusyV1
+        }
+        _ => {
+            registry.forget(&new_id);
+            Reply::RefusedV1
+        }
+    }
 }
 
 pub(crate) async fn relay(
@@ -930,6 +1130,41 @@ pub async fn stop_persistent(
     (returned == request)
         .then_some(status)
         .ok_or("invalid route response")
+}
+
+/// Atomically replace an active persistent HTTP route keeping the same exact hostname.
+/// On refusal or error, the predecessor remains active.
+pub async fn replace_persistent_http(
+    config: &crate::config::ConnectorConfig,
+    predecessor: RequestId,
+    operation: OperationId,
+    route: PersistentRoute,
+) -> Result<(RequestId, PersistentStatus), &'static str> {
+    let PersistentRoute::Http {
+        local,
+        private_ip,
+        name,
+        zone,
+    } = route
+    else {
+        return Err("atomic replacement supports persistent HTTP routes only");
+    };
+    let command = Command::ReplaceHttpV1 {
+        predecessor: predecessor.to_string(),
+        operation: operation.to_string(),
+        local,
+        private_ip,
+        name,
+        expected_zone: zone,
+    };
+    command
+        .checked_private_ip()
+        .ok_or("invalid private route")?;
+    let (returned, status) = persistent_status(super::ipc::call(config, command).await?)?;
+    if returned == predecessor {
+        return Err("invalid route response");
+    }
+    Ok((returned, status))
 }
 
 pub async fn submit(

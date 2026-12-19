@@ -217,7 +217,7 @@ Use a Role in each watched namespace for these Gateway API permissions.
   verbs: ["get"]
 - apiGroups: ["gateway.networking.k8s.io"]
   resources: ["httproutes/status", "tcproutes/status", "udproutes/status"]
-  verbs: ["patch"]
+  verbs: ["get", "patch"]
 ```
 
 Only complete inventories can produce writes. Each JSON Patch checks the
@@ -225,6 +225,15 @@ observed UID, generation and resource version. A conflict requires another
 discovery cycle. The controller adds or updates its own parent entry, leaves
 other controllers' entries untouched and preserves transition times for
 unchanged conditions. Look for Accepted, ResolvedRefs and Programmed. A
-pending owner decision reports PendingApproval. Invalid or unsupported
-objects that prevent complete discovery receive no write. Programmed
-reflects host activation and does not guarantee public network reachability.
+pending owner decision reports PendingApproval. Authoritative Gateway listener,
+ReferenceGrant, or private-network consent withdrawals stop only the withdrawn
+route and report `Accepted=False` and `Programmed=False` (`PolicyDenied`) once
+removal completes. Invalid or unsupported objects that prevent complete discovery
+receive no write. Programmed reflects host activation and does not guarantee
+public network reachability.
+
+When a persistent HTTP route changes destination on a newer revision while keeping
+the exact same public hostname, the controller requests an atomic host swap so
+live forwarding continues uninterrupted if the replacement is denied or unavailable.
+Changing the public hostname or replacing a TCP/UDP route remains rejected until
+explicit removal.

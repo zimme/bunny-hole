@@ -771,6 +771,193 @@ impl Store {
         })
     }
 
+    /// Read-only preflight for staging an atomic persistent HTTP route replacement.
+    /// Does not modify policy state; commit revalidates everything in one transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn validate_http_replacement(
+        &self,
+        device: &PublicKey,
+        session: &crate::session::SessionHandle,
+        predecessor: &RequestId,
+        operation: &OperationId,
+        spec: RouteSpec,
+        reserved: &Reserved,
+        now: u64,
+    ) -> Result<Hostname, PolicyError> {
+        let conn = self.reader();
+        let high: Option<i64> = conn
+            .query_row(
+                "SELECT high_water FROM policy_clock WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let effective_now = match high {
+            Some(value) => from_sql(value)?.max(now),
+            None => now,
+        };
+        let (host, _, _, _, _) = check_http_replacement(
+            conn,
+            device,
+            session,
+            predecessor,
+            operation,
+            spec,
+            reserved,
+            effective_now,
+        )?;
+        Ok(host)
+    }
+
+    /// Atomically replace an active persistent HTTP route keeping the exact same
+    /// public hostname under the same enrollment and automatic exact-HTTP grant.
+    /// Any policy, identity, or reservation failure rolls back completely and leaves
+    /// the predecessor active.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace_http_route(
+        &mut self,
+        device: &PublicKey,
+        session: &crate::session::SessionHandle,
+        predecessor: &RequestId,
+        operation: &OperationId,
+        spec: RouteSpec,
+        reserved: &Reserved,
+        now: u64,
+        ids: &mut dyn Entropy,
+    ) -> Result<(Authorization, crate::routes::Reservation), PolicyError> {
+        self.replace_http_route_with_id(
+            device,
+            session,
+            predecessor,
+            operation,
+            spec,
+            reserved,
+            now,
+            ids,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn replace_http_route_with_id(
+        &mut self,
+        device: &PublicKey,
+        session: &crate::session::SessionHandle,
+        predecessor: &RequestId,
+        operation: &OperationId,
+        spec: RouteSpec,
+        reserved: &Reserved,
+        now: u64,
+        ids: &mut dyn Entropy,
+        assigned_id: Option<RequestId>,
+    ) -> Result<(Authorization, crate::routes::Reservation), PolicyError> {
+        let now_sql = sql_time(now)?;
+        let session_generation = session.generation().get();
+        if session_generation == 0 || !session.is_current() || session.device() != device {
+            return Err(PolicyError::NotActive);
+        }
+        let generation = sql_count(session_generation)?;
+        self.transaction(|tx| {
+            let conn = tx.connection();
+            begin(conn, now_sql)?;
+            let high: i64 = conn.query_row(
+                "SELECT high_water FROM policy_clock WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )?;
+            let effective_now = from_sql(high)?.max(now);
+            let (host, spec, intent, e, grant) = check_http_replacement(
+                conn,
+                device,
+                session,
+                predecessor,
+                operation,
+                spec,
+                reserved,
+                effective_now,
+            )?;
+            let expires_at = effective_now
+                .checked_add(spec.lifetime)
+                .ok_or(PolicyError::InvalidTime)?
+                .min(grant.spec.expires_at);
+            if expires_at <= effective_now {
+                return Err(PolicyError::Expired);
+            }
+            let id = match assigned_id {
+                Some(id) => id,
+                None => RequestId::random(ids).map_err(|_| PolicyError::EntropyUnavailable)?,
+            };
+            if id == *predecessor {
+                return Err(PolicyError::IdCollision);
+            }
+            let mut view = RouteRequestView {
+                id,
+                digest: ObjectDigest([0; 32]),
+                enrollment: e.id,
+                grant: grant.id,
+                operation: *operation,
+                policy_revision: e.revision,
+                public: PublicBinding::Http(host),
+                destination: spec.destination,
+                private_network: spec.private_network,
+                persistent: true,
+                lifetime: spec.lifetime,
+                status: RequestStatus::Approved,
+                created_at: effective_now,
+                confirm_by: None,
+                expires_at,
+            };
+            view.digest = view.compute_digest();
+            let released = conn.execute(
+                "UPDATE route_requests SET status = 'released'
+                 WHERE id = ?1 AND enrollment = ?2 AND status = 'approved'",
+                params![
+                    predecessor.as_bytes().as_slice(),
+                    e.id.as_bytes().as_slice()
+                ],
+            )?;
+            if released != 1 {
+                return Err(PolicyError::NotActive);
+            }
+            conn.execute(
+                PRUNE_ENDED_REQUESTS,
+                params![e.id.as_bytes().as_slice(), MAX_RETAINED_REQUESTS],
+            )?;
+            insert_request(conn, &view, &intent)?;
+            let transferred = conn.execute(
+                "UPDATE route_reservations
+                 SET request = ?1, session_generation = ?2, local_bound = 1,
+                     ingress_verified = 1, lease_expires_at = NULL
+                 WHERE request = ?3 AND protocol = 'http' AND persistent = 1
+                   AND state = 'ready' AND session_generation = ?2
+                   AND quarantine_until IS NULL",
+                params![
+                    id.as_bytes().as_slice(),
+                    generation,
+                    predecessor.as_bytes().as_slice()
+                ],
+            )?;
+            if transferred != 1 {
+                return Err(PolicyError::NotActive);
+            }
+            conn.execute(
+                "DELETE FROM policy_work WHERE kind = 'cleanup' AND request = ?1",
+                [predecessor.as_bytes().as_slice()],
+            )?;
+            device_audit(
+                conn,
+                effective_now,
+                "route-replaced",
+                &e.id,
+                Some(&view.digest),
+                e.revision,
+            )?;
+            let auth = current_authorization(conn, &id, effective_now)?;
+            let reservation = crate::routes::load_reservation(conn, &id)?;
+            Ok((auth, reservation))
+        })
+    }
+
     /// The device ends one of its own requests. Approved routes queue cleanup.
     pub fn release_route(
         &mut self,
@@ -1841,6 +2028,111 @@ fn sql_count(n: u64) -> Result<i64, PolicyError> {
 
 fn from_sql(t: i64) -> Result<u64, PolicyError> {
     u64::try_from(t).map_err(|_| corrupt())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_http_replacement(
+    conn: &Connection,
+    device: &PublicKey,
+    session: &crate::session::SessionHandle,
+    predecessor: &RequestId,
+    operation: &OperationId,
+    spec: RouteSpec,
+    reserved: &Reserved,
+    now: u64,
+) -> Result<(Hostname, RouteSpec, ObjectDigest, Enrollment, GrantView), PolicyError> {
+    let session_generation = session.generation().get();
+    if session_generation == 0 || !session.is_current() || session.device() != device {
+        return Err(PolicyError::NotActive);
+    }
+    let spec = spec.validate()?;
+    if !spec.persistent {
+        return Err(PolicyError::PersistentNotGranted);
+    }
+    let host = match (&spec.public, &spec.destination) {
+        (PublicRequest::Http(Some(host)), Destination::Http(_)) => host.clone(),
+        _ => return Err(PolicyError::ProtocolMismatch),
+    };
+    reserved.check_name(&host)?;
+    let intent = spec.intent();
+    let enrollment = session.enrollment();
+    let e = device_enrollment(conn, device, enrollment)?;
+    match e.status.as_str() {
+        "active" => {}
+        "revoked" => return Err(PolicyError::Revoked),
+        _ => return Err(PolicyError::NotActive),
+    }
+    let existing = conn
+        .query_row(
+            &format!(
+                "SELECT {REQUEST_COLUMNS} FROM route_requests r
+                 WHERE r.enrollment = ?1 AND r.operation = ?2"
+            ),
+            params![
+                enrollment.as_bytes().as_slice(),
+                operation.as_bytes().as_slice()
+            ],
+            RawRequest::read,
+        )
+        .optional()?;
+    if let Some(raw) = existing {
+        if raw.intent != *intent.as_bytes() {
+            return Err(PolicyError::Conflict);
+        }
+        return Err(PolicyError::AlreadyDecided);
+    }
+    let prev = current_authorization(conn, predecessor, now)?;
+    if prev.enrollment() != enrollment {
+        return Err(PolicyError::NotFound);
+    }
+    if !prev.persistent() {
+        return Err(PolicyError::NotActive);
+    }
+    if prev.public() != &PublicBinding::Http(host.clone()) {
+        return Err(PolicyError::ProtocolMismatch);
+    }
+    let reservation = crate::routes::load_reservation(conn, predecessor)?;
+    if reservation.state != crate::routes::ReservationState::Ready
+        || !reservation.persistent
+        || reservation.quarantine_until.is_some()
+        || reservation.session_generation != Some(session_generation)
+        || reservation.public != PublicBinding::Http(host.clone())
+    {
+        return Err(PolicyError::NotActive);
+    }
+    let grant = load_grant(conn, prev.grant())?;
+    if grant.enrollment != *enrollment {
+        return Err(PolicyError::NoGrant);
+    }
+    match grant.status {
+        GrantStatus::Active if now < grant.spec.expires_at => {}
+        GrantStatus::Revoked => return Err(PolicyError::Revoked),
+        _ => return Err(PolicyError::Expired),
+    }
+    if grant.spec.scope != GrantScope::Http(host.clone()) {
+        return Err(PolicyError::NoGrant);
+    }
+    if grant.spec.consent != Consent::Automatic {
+        return Err(PolicyError::NotActive);
+    }
+    if !grant.spec.persistent {
+        return Err(PolicyError::PersistentNotGranted);
+    }
+    if spec.private_network && !grant.spec.private_network {
+        return Err(PolicyError::PrivateNetworkNotGranted);
+    }
+    if spec.lifetime > grant.spec.max_lifetime {
+        return Err(PolicyError::InvalidLifetime);
+    }
+    let backlog: i64 = conn.query_row(
+        "SELECT count(*) FROM policy_work WHERE enrollment = ?1 AND kind = 'cleanup'",
+        [enrollment.as_bytes().as_slice()],
+        |r| r.get(0),
+    )?;
+    if backlog >= MAX_PENDING_CLEANUP {
+        return Err(PolicyError::QuotaExceeded);
+    }
+    Ok((host, spec, intent, e, grant))
 }
 
 fn corrupt() -> PolicyError {

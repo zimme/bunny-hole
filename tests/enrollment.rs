@@ -140,7 +140,7 @@ fn first_start_creates_private_identity_and_restart_reuses_it() {
     assert_eq!(mode(&state_dir), 0o700);
     assert_eq!(mode(&state_dir.join(KEY_FILE)), 0o600);
     assert_eq!(mode(&state_dir.join(DATABASE_FILE)), 0o600);
-    assert_eq!(first.store.schema_version(), Ok(7));
+    assert_eq!(first.store.schema_version(), Ok(8));
     assert_eq!(first.store.host_key(), &key);
     let bytes = fs::read(state_dir.join(KEY_FILE)).unwrap();
     drop(first);

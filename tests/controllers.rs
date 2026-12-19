@@ -742,3 +742,149 @@ fn private_allowlist_file_requires_private_regular_file_and_exact_entries() {
     assert!(load_private_routes(&file, Adapter::Compose, "project").is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn authoritative_policy_withdrawal_stops_only_the_current_route() {
+    for case in ["grant", "listener", "consent"] {
+        let mut docs = k8s_docs();
+        let mut scope = namespaces();
+        if case == "grant" {
+            scope.insert("backend".into());
+            docs.get_mut("namespaces").unwrap()["items"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"metadata":{"name":"backend"}}));
+            docs.get_mut("services").unwrap()["items"][0]["metadata"]["namespace"] =
+                json!("backend");
+            docs.get_mut("httproutes").unwrap()["items"][0]["spec"]["rules"][0]["backendRefs"][0]
+                ["namespace"] = json!("backend");
+            docs.get_mut("referencegrants").unwrap()["items"] = json!([{"metadata":{"namespace":"backend","name":"permit"},"spec":{"from":[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","namespace":"app"}],"to":[{"group":"","kind":"Service","name":"api"}]}}]);
+        }
+        let parse = |docs: &BTreeMap<&str, Value>| {
+            kubernetes::parse_documents("demo", "bunny", &scope, docs, vec![])
+        };
+        let original = parse(&docs).items()[0].clone();
+        let grants = PrivateRoutes::from([(original.key.clone(), original.route.clone())]);
+        let mut state = Reconciler::default();
+        let mut exec = Recording::default();
+        state.reconcile("demo", parse(&docs), &grants, &mut exec);
+        assert_eq!(exec.applied.len(), 1);
+        match case {
+            "grant" => docs.get_mut("referencegrants").unwrap()["items"] = json!([]),
+            "listener" => {
+                docs.get_mut("gateways").unwrap()["items"][0]["spec"]["listeners"][0]["allowedRoutes"]
+                    ["kinds"] = json!([{"kind":"UDPRoute"}])
+            }
+            _ => {
+                docs.get_mut("httproutes").unwrap()["items"][0]["metadata"]["annotations"] =
+                    json!({})
+            }
+        }
+        let mut partial = docs.clone();
+        partial.remove("referencegrants");
+        state.reconcile("demo", parse(&partial), &grants, &mut exec);
+        assert!(exec.removed.is_empty());
+        let mut stale = docs.clone();
+        stale.get_mut("httproutes").unwrap()["items"][0]["metadata"]["generation"] = json!(2);
+        state.reconcile("demo", parse(&stale), &grants, &mut exec);
+        assert!(exec.removed.is_empty());
+        state.reconcile("demo", parse(&docs), &grants, &mut exec);
+        assert_eq!(exec.removed, [original], "{case}");
+    }
+}
+
+#[test]
+fn controller_replaces_persistent_http_route_atomically_and_retains_on_refusal() {
+    struct Swapping {
+        applied: Vec<ControllerCommand>,
+        replaced: Vec<(ControllerCommand, ControllerCommand)>,
+        removed: Vec<ControllerCommand>,
+        next_replace: Result<ApplyState, ()>,
+    }
+    impl Executor for Swapping {
+        type Failure = ();
+        fn apply(&mut self, command: &ControllerCommand) -> Result<ApplyState, ()> {
+            self.applied.push(command.clone());
+            Ok(ApplyState::Active)
+        }
+        fn remove(&mut self, command: &ControllerCommand) -> Result<(), ()> {
+            self.removed.push(command.clone());
+            Ok(())
+        }
+        fn replace(
+            &mut self,
+            old: &ControllerCommand,
+            new: &ControllerCommand,
+        ) -> Option<Result<ApplyState, ()>> {
+            self.replaced.push((old.clone(), new.clone()));
+            Some(self.next_replace.clone())
+        }
+    }
+    let mut reconciler = Reconciler::default();
+    let mut exec = Swapping {
+        applied: vec![],
+        replaced: vec![],
+        removed: vec![],
+        next_replace: Ok(ApplyState::Denied),
+    };
+    let initial = loopback_command("service", "api", 1);
+    reconciler.reconcile(
+        "project",
+        Snapshot::Complete(vec![initial.clone()]),
+        &PrivateRoutes::new(),
+        &mut exec,
+    );
+    let updated = ControllerCommand::new(
+        initial.key.clone(),
+        2,
+        RouteDeclaration {
+            destination: "127.0.0.1:3001".parse().unwrap(),
+            ..initial.route.clone()
+        },
+    );
+    // Denied replacement keeps the original route active without removing it.
+    let denied = reconciler.reconcile(
+        "project",
+        Snapshot::Complete(vec![updated.clone()]),
+        &PrivateRoutes::new(),
+        &mut exec,
+    );
+    assert!(denied.iter().any(|o| o.condition == Condition::Denied));
+    assert_eq!(reconciler.state(), std::slice::from_ref(&initial));
+    assert!(exec.removed.is_empty());
+
+    // Changing the public hostname is never treated as an in-place HTTP swap.
+    let renamed = ControllerCommand::new(
+        initial.key.clone(),
+        3,
+        RouteDeclaration {
+            binding: Binding::Http {
+                hostname: "other.example.test".into(),
+            },
+            ..initial.route.clone()
+        },
+    );
+    let host_change = reconciler.reconcile(
+        "project",
+        Snapshot::Complete(vec![renamed]),
+        &PrivateRoutes::new(),
+        &mut exec,
+    );
+    assert!(host_change.iter().any(|o| {
+        o.condition == Condition::Denied
+            && o.message == "route replacement requires host atomic swap"
+    }));
+    assert_eq!(exec.replaced.len(), 1);
+
+    // Approved atomic replacement updates the reconciled state to the new revision and operation.
+    exec.next_replace = Ok(ApplyState::Active);
+    let swapped = reconciler.reconcile(
+        "project",
+        Snapshot::Complete(vec![updated.clone()]),
+        &PrivateRoutes::new(),
+        &mut exec,
+    );
+    assert!(swapped.iter().any(|o| o.condition == Condition::Programmed));
+    assert_eq!(reconciler.state(), [updated]);
+    assert!(exec.removed.is_empty());
+}

@@ -99,6 +99,7 @@ disabled unless listed.
 | `tokio-tungstenite`      | 0.30.0  | MIT                      | `handshake`                    | WebSocket upgrade and binary framing; message/frame size limits                      | R03, needs peer      |
 | `tokio-rustls`           | 0.26.6  | MIT OR Apache-2.0        | `ring`                         | TLS 1.3 under the WebSocket; exporter for channel binding                            | R03, needs peer      |
 | `futures-util`           | 0.3.34  | MIT OR Apache-2.0        | `std`, `sink`, `io`            | Sink/stream and futures-io adapters for yamux                                        | R03, needs peer      |
+| `rustix`                 | 1.1.6   | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | `process` | Safe `geteuid()` for state directory ownership checks without procfs (macOS/Linux) | 1.0.0 pre-release    |
 
 Transitive crates (`Cargo.lock`): `curve25519-dalek` (also direct in tests), `subtle`
 (BSD-3-Clause); `libsqlite3-sys` (MIT, compiles the bundled SQLite C source with `cc`);

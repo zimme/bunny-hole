@@ -2817,3 +2817,299 @@ async fn route_lease_requires_current_enrollment_session_and_verified_readiness(
     drop(second_peer);
     drop(second_session);
 }
+
+#[tokio::test]
+async fn atomic_http_route_replacement_swaps_reservation_and_preserves_old_route_on_refusal() {
+    let mut world = World::new("atomic-http-replace");
+    let first = world.active_device(61);
+    let second = world.active_device(62);
+    let reserved = Reserved::new(
+        Hostname::parse("example.com").unwrap(),
+        Hostname::parse("bunny-hole.example.com").unwrap(),
+        vec![443_u16.try_into().unwrap()],
+        vec![443_u16.try_into().unwrap()],
+    );
+    let mut ids = Seeded(0x8100);
+    let host_auto = Hostname::parse("app.example.com").unwrap();
+    let host_confirm = Hostname::parse("confirm.example.com").unwrap();
+    let grant_auto = GrantSpec {
+        scope: GrantScope::Http(host_auto.clone()),
+        consent: bunny_hole::Consent::Automatic,
+        private_network: false,
+        persistent: true,
+        max_lifetime: 3600,
+        quota: 1,
+        expires_at: NOW + 86_400,
+    };
+    let grant_confirm = GrantSpec {
+        scope: GrantScope::Http(host_confirm.clone()),
+        consent: bunny_hole::Consent::Confirm,
+        private_network: false,
+        persistent: true,
+        max_lifetime: 3600,
+        quota: 1,
+        expires_at: NOW + 86_400,
+    };
+    let auto_cmd = world.command(
+        OwnerAction::ChangeGrant,
+        grant_auto.creation_digest(&first.enrollment),
+        1,
+    );
+    let confirm_cmd = world.command(
+        OwnerAction::ChangeGrant,
+        grant_confirm.creation_digest(&first.enrollment),
+        2,
+    );
+    let (auto_req, confirm_req) = {
+        let mut store = world.store.lock().unwrap();
+        store
+            .create_grant(
+                auto_cmd,
+                &first.enrollment,
+                &grant_auto,
+                &reserved,
+                NOW,
+                &mut ids,
+            )
+            .unwrap();
+        store
+            .create_grant(
+                confirm_cmd,
+                &first.enrollment,
+                &grant_confirm,
+                &reserved,
+                NOW,
+                &mut ids,
+            )
+            .unwrap();
+        let auto_req = store
+            .request_route(
+                &first.public(),
+                &first.enrollment,
+                &OperationId::from_bytes([1; 16]),
+                RouteSpec {
+                    public: PublicRequest::Http(Some(host_auto.clone())),
+                    destination: Destination::Http("127.0.0.1:3000".parse().unwrap()),
+                    private_network: false,
+                    persistent: true,
+                    lifetime: 3600,
+                },
+                &reserved,
+                NOW,
+                &mut ids,
+            )
+            .unwrap();
+        let confirm_req = store
+            .request_route(
+                &first.public(),
+                &first.enrollment,
+                &OperationId::from_bytes([2; 16]),
+                RouteSpec {
+                    public: PublicRequest::Http(Some(host_confirm.clone())),
+                    destination: Destination::Http("127.0.0.1:3010".parse().unwrap()),
+                    private_network: false,
+                    persistent: true,
+                    lifetime: 3600,
+                },
+                &reserved,
+                NOW,
+                &mut ids,
+            )
+            .unwrap();
+        (auto_req, confirm_req)
+    };
+    let approve_confirm = world.command(OwnerAction::ConfirmRequest, confirm_req.digest, 3);
+    let (auto_auth, confirm_auth) = {
+        let mut store = world.store.lock().unwrap();
+        store
+            .confirm_route(approve_confirm, &confirm_req.id, NOW)
+            .unwrap();
+        (
+            store.authorization(&auto_req.id, NOW).unwrap(),
+            store.authorization(&confirm_req.id, NOW).unwrap(),
+        )
+    };
+
+    let first_auth = world.auth(&first);
+    let (first_host, first_client) = world.handshake(&first_auth).await;
+    let (first_session, _c1, first_handle) = first_host.unwrap();
+    let (first_peer, _p1, _k1) = first_client.unwrap();
+    let second_auth = world.auth(&second);
+    let (second_host, second_client) = world.handshake(&second_auth).await;
+    let (second_session, _c2, second_handle) = second_host.unwrap();
+    let (second_peer, _p2, _k2) = second_client.unwrap();
+
+    {
+        let mut store = world.store.lock().unwrap();
+        for auth in [&auto_auth, &confirm_auth] {
+            store.reserve_route(auth, &first_handle, NOW).unwrap();
+            store
+                .activate_route(auth, &first_handle, true, true, NOW)
+                .unwrap();
+        }
+        let candidate = |port: u16, private: bool, persistent: bool, host: Hostname| RouteSpec {
+            public: PublicRequest::Http(Some(host)),
+            destination: Destination::Http(
+                if private {
+                    format!("10.0.0.5:{port}")
+                } else {
+                    format!("127.0.0.1:{port}")
+                }
+                .parse()
+                .unwrap(),
+            ),
+            private_network: private,
+            persistent,
+            lifetime: 3600,
+        };
+        // Refusal cases: every failure rolls back cleanly and keeps predecessor active.
+        assert_eq!(
+            store.replace_http_route(
+                &first.public(),
+                &first_handle,
+                &confirm_req.id,
+                &OperationId::from_bytes([10; 16]),
+                candidate(3011, false, true, host_confirm.clone()),
+                &reserved,
+                NOW + 1,
+                &mut ids,
+            ),
+            Err(PolicyError::NotActive)
+        );
+        assert_eq!(
+            store.replace_http_route(
+                &first.public(),
+                &first_handle,
+                &auto_req.id,
+                &OperationId::from_bytes([11; 16]),
+                candidate(3001, true, true, host_auto.clone()),
+                &reserved,
+                NOW + 1,
+                &mut ids,
+            ),
+            Err(PolicyError::PrivateNetworkNotGranted)
+        );
+        assert_eq!(
+            store.replace_http_route(
+                &first.public(),
+                &first_handle,
+                &auto_req.id,
+                &OperationId::from_bytes([12; 16]),
+                candidate(3001, false, false, host_auto.clone()),
+                &reserved,
+                NOW + 1,
+                &mut ids,
+            ),
+            Err(PolicyError::PersistentNotGranted)
+        );
+        assert_eq!(
+            store.replace_http_route(
+                &first.public(),
+                &first_handle,
+                &auto_req.id,
+                &OperationId::from_bytes([13; 16]),
+                candidate(
+                    3001,
+                    false,
+                    true,
+                    Hostname::parse("other.example.com").unwrap()
+                ),
+                &reserved,
+                NOW + 1,
+                &mut ids,
+            ),
+            Err(PolicyError::ProtocolMismatch)
+        );
+        assert_eq!(
+            store.replace_http_route(
+                &second.public(),
+                &second_handle,
+                &auto_req.id,
+                &OperationId::from_bytes([14; 16]),
+                candidate(3001, false, true, host_auto.clone()),
+                &reserved,
+                NOW + 1,
+                &mut ids,
+            ),
+            Err(PolicyError::NotFound)
+        );
+        assert!(
+            store
+                .dispatch_authorization(&auto_auth, &first_handle, NOW + 1)
+                .is_ok()
+        );
+        assert!(
+            store
+                .dispatch_authorization(&confirm_auth, &first_handle, NOW + 1)
+                .is_ok()
+        );
+
+        // Eligible persistent HTTP replacement succeeds atomically in one transaction.
+        let (next_auth, next_res) = store
+            .replace_http_route(
+                &first.public(),
+                &first_handle,
+                &auto_req.id,
+                &OperationId::from_bytes([15; 16]),
+                candidate(3002, false, true, host_auto.clone()),
+                &reserved,
+                NOW + 2,
+                &mut ids,
+            )
+            .unwrap();
+        assert_ne!(next_auth.request(), auto_auth.request());
+        assert_eq!(
+            next_auth.destination(),
+            &Destination::Http("127.0.0.1:3002".parse().unwrap())
+        );
+        assert_eq!(next_res.request, *next_auth.request());
+        assert_eq!(next_res.state, ReservationState::Ready);
+        assert_eq!(
+            next_res.session_generation,
+            Some(first_handle.generation().get())
+        );
+        assert_eq!(next_res.quarantine_until, None);
+        assert!(
+            store
+                .dispatch_authorization(&auto_auth, &first_handle, NOW + 2)
+                .is_err()
+        );
+        assert!(
+            store
+                .dispatch_authorization(&next_auth, &first_handle, NOW + 2)
+                .is_ok()
+        );
+        assert_eq!(
+            store
+                .device_route_request(&first.public(), &first.enrollment, &auto_req.id, NOW + 2)
+                .unwrap()
+                .status,
+            bunny_hole::policy::RequestStatus::Released
+        );
+        assert!(
+            !store
+                .policy_work()
+                .unwrap()
+                .iter()
+                .any(|w| w.request == Some(auto_req.id))
+        );
+        // Reusing the same operation ID with different intent is a Conflict; same is AlreadyDecided.
+        assert_eq!(
+            store.replace_http_route(
+                &first.public(),
+                &first_handle,
+                next_auth.request(),
+                &OperationId::from_bytes([15; 16]),
+                candidate(3003, false, true, host_auto.clone()),
+                &reserved,
+                NOW + 3,
+                &mut ids,
+            ),
+            Err(PolicyError::Conflict)
+        );
+    }
+    drop(first_peer);
+    drop(first_session);
+    drop(second_peer);
+    drop(second_session);
+}

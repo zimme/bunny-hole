@@ -25,6 +25,7 @@ use tokio::{
 };
 
 const ROUTE_LIMIT: usize = 16;
+const STAGE_TTL: Duration = Duration::from_secs(5);
 pub(super) const POLICY_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const POLICY_FRESHNESS: Duration = Duration::from_secs(1);
 const DISPATCH_CHECK_TIMEOUT: Duration = Duration::from_millis(250);
@@ -80,7 +81,19 @@ pub(super) fn lease_seconds(auth: &Authorization, reservation: &Reservation, now
 // One owner per authenticated command loop. Cancellation precedes waiting for
 // the worker so no new stream can race a successful release.
 #[derive(Default)]
-pub(super) struct Routes(HashMap<RequestId, RouteWorker>);
+pub(super) struct Routes {
+    active: HashMap<RequestId, RouteWorker>,
+    staged: HashMap<RequestId, StagedReplacement>,
+}
+
+pub(super) struct StagedReplacement {
+    pub predecessor: RequestId,
+    pub operation: crate::policy::OperationId,
+    pub hostname: String,
+    pub local: NonZeroU16,
+    pub private_ip: Option<Ipv4Addr>,
+    pub expires: Instant,
+}
 
 struct RouteWorker {
     authorization: Authorization,
@@ -91,8 +104,66 @@ struct RouteWorker {
 
 impl Routes {
     pub fn can_attach(&mut self, id: &RequestId) -> bool {
-        self.0.retain(|_, route| !route.task.is_finished());
-        self.0.len() < ROUTE_LIMIT && !self.0.contains_key(id)
+        self.active.retain(|_, route| !route.task.is_finished());
+        self.active.len() < ROUTE_LIMIT && !self.active.contains_key(id)
+    }
+
+    pub fn is_active_route(&mut self, id: &RequestId) -> bool {
+        self.active.retain(|_, route| !route.task.is_finished());
+        self.active.contains_key(id)
+    }
+
+    pub fn stage_replacement(
+        &mut self,
+        request: RequestId,
+        predecessor: RequestId,
+        operation: crate::policy::OperationId,
+        hostname: String,
+        local: NonZeroU16,
+        private_ip: Option<Ipv4Addr>,
+    ) -> bool {
+        let now = Instant::now();
+        self.staged.retain(|_, entry| entry.expires > now);
+        self.active.retain(|_, route| !route.task.is_finished());
+        if !self.active.contains_key(&predecessor)
+            || self.active.contains_key(&request)
+            || self.staged.contains_key(&request)
+            || self.staged.len() >= ROUTE_LIMIT
+        {
+            return false;
+        }
+        self.staged.insert(
+            request,
+            StagedReplacement {
+                predecessor,
+                operation,
+                hostname,
+                local,
+                private_ip,
+                expires: now + STAGE_TTL,
+            },
+        );
+        true
+    }
+
+    pub fn take_replacement(
+        &mut self,
+        request: &RequestId,
+        predecessor: &RequestId,
+        operation: &crate::policy::OperationId,
+        hostname: &str,
+        local: NonZeroU16,
+        private_ip: Option<Ipv4Addr>,
+    ) -> bool {
+        let now = Instant::now();
+        self.staged.retain(|_, entry| entry.expires > now);
+        self.staged.remove(request).is_some_and(|entry| {
+            entry.predecessor == *predecessor
+                && entry.operation == *operation
+                && entry.hostname == hostname
+                && entry.local == local
+                && entry.private_ip == private_ip
+        })
     }
 
     pub fn install(
@@ -103,7 +174,7 @@ impl Routes {
         task: JoinHandle<()>,
     ) {
         super::record(super::Event::RouteInstalled);
-        self.0.insert(
+        self.active.insert(
             *authorization.request(),
             RouteWorker {
                 authorization,
@@ -120,7 +191,7 @@ impl Routes {
         runtime: &Runtime<S>,
         permit: OwnedSemaphorePermit,
     ) -> Option<u64> {
-        let route = self.0.get(id)?;
+        let route = self.active.get(id)?;
         let started = Instant::now();
         if route.task.is_finished() || started >= *route.deadline.borrow() {
             return None;
@@ -149,7 +220,7 @@ impl Routes {
     }
 
     pub fn active(&self, id: &RequestId) -> Option<(&PublicBinding, u64)> {
-        let route = self.0.get(id)?;
+        let route = self.active.get(id)?;
         let seconds = route
             .deadline
             .borrow()
@@ -160,7 +231,8 @@ impl Routes {
     }
 
     pub async fn stop(&mut self, id: &RequestId) {
-        if let Some(worker) = self.0.remove(id) {
+        self.staged.retain(|_, entry| entry.predecessor != *id);
+        if let Some(worker) = self.active.remove(id) {
             worker.cancel.cancel(CloseReason::RouteGone);
             let _ = worker.task.await;
             super::record(super::Event::RouteStopped);
@@ -168,10 +240,11 @@ impl Routes {
     }
 
     pub async fn shutdown(&mut self, reason: CloseReason) {
-        for worker in self.0.values() {
+        self.staged.clear();
+        for worker in self.active.values() {
             worker.cancel.cancel(reason);
         }
-        for (_, worker) in self.0.drain() {
+        for (_, worker) in self.active.drain() {
             let _ = worker.task.await;
         }
     }
@@ -179,7 +252,8 @@ impl Routes {
 
 impl Drop for Routes {
     fn drop(&mut self) {
-        for worker in self.0.values() {
+        self.staged.clear();
+        for worker in self.active.values() {
             worker.cancel.cancel(CloseReason::Cancelled);
             worker.task.abort();
         }
@@ -473,5 +547,49 @@ mod tests {
         let mut policy = PolicyWatch::new(start);
         assert!(!policy.keep(DispatchState::Busy, start + POLICY_FRESHNESS));
         assert!(!policy.keep(DispatchState::Denied, start));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn staged_replacement_is_single_use_exact_and_bounded() {
+        let mut routes = Routes::default();
+        let pred = RequestId::from_bytes([1; 16]);
+        let next = RequestId::from_bytes([2; 16]);
+        let op = crate::policy::OperationId::from_bytes([3; 16]);
+        let port = NonZeroU16::new(3001).unwrap();
+        let other_port = NonZeroU16::new(3002).unwrap();
+        // Cannot stage for an inactive predecessor.
+        assert!(!routes.stage_replacement(next, pred, op, "app.example.test".into(), port, None));
+        let auth = Authorization {
+            version: 1,
+            request: pred,
+            digest: crate::owner::ObjectDigest([0; 32]),
+            enrollment: crate::identity::EnrollmentId([4; 16]),
+            grant: crate::policy::GrantId::from_bytes([5; 16]),
+            policy_revision: 1,
+            public: PublicBinding::Http(
+                crate::policy::Hostname::parse("app.example.test").unwrap(),
+            ),
+            destination: Destination::Http("127.0.0.1:3000".parse().unwrap()),
+            persistent: true,
+            expires_at: 2_000_000_000,
+        };
+        let (trigger, mut token) = cancel_pair();
+        let (deadline, _) = watch::channel(Instant::now() + Duration::from_secs(60));
+        let task = tokio::spawn(async move {
+            token.cancelled().await;
+        });
+        routes.install(auth, Arc::new(trigger), deadline, task);
+        assert!(routes.stage_replacement(next, pred, op, "app.example.test".into(), port, None));
+        // Wrong port consumes or fails the staged entry and prevents reuse.
+        assert!(!routes.take_replacement(&next, &pred, &op, "app.example.test", other_port, None));
+        assert!(!routes.take_replacement(&next, &pred, &op, "app.example.test", port, None));
+        // Exact match succeeds once and expires after STAGE_TTL.
+        assert!(routes.stage_replacement(next, pred, op, "app.example.test".into(), port, None));
+        assert!(routes.take_replacement(&next, &pred, &op, "app.example.test", port, None));
+        assert!(!routes.take_replacement(&next, &pred, &op, "app.example.test", port, None));
+        assert!(routes.stage_replacement(next, pred, op, "app.example.test".into(), port, None));
+        tokio::time::advance(STAGE_TTL + Duration::from_secs(1)).await;
+        assert!(!routes.take_replacement(&next, &pred, &op, "app.example.test", port, None));
+        routes.stop(&pred).await;
     }
 }

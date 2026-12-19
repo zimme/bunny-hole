@@ -124,7 +124,7 @@ fn discover_inventory(
         docs.insert(kind, json!({"items":items}));
     }
     let snapshot = parse_documents(scope, gateway_class, allowed_namespaces, &docs, Vec::new());
-    if snapshot.authoritative() {
+    if snapshot.authoritative() || matches!(snapshot, Snapshot::Restricted { .. }) {
         *inventory = docs;
     }
     snapshot
@@ -254,6 +254,8 @@ pub fn parse_documents(
         grants: &grants,
     };
 
+    let inventory_complete = errors.is_empty();
+    let mut withdrawn = BTreeMap::new();
     let mut commands = Vec::new();
     for kind in [HTTP_ROUTE, TCP_ROUTE, UDP_ROUTE] {
         let list_key = match kind {
@@ -269,6 +271,7 @@ pub fn parse_documents(
                 kind,
                 route,
                 &catalog,
+                &mut withdrawn,
             ) {
                 Ok(Some(command)) => commands.push(command),
                 Ok(None) => {}
@@ -276,7 +279,12 @@ pub fn parse_documents(
             }
         }
     }
-    if errors.is_empty() {
+    if inventory_complete && !withdrawn.is_empty() {
+        Snapshot::Restricted {
+            items: commands,
+            withdrawn,
+        }
+    } else if errors.is_empty() {
         Snapshot::Complete(commands)
     } else {
         Snapshot::Partial {
@@ -300,6 +308,7 @@ fn route_command(
     kind: &str,
     route: &Value,
     catalog: &Catalog<'_>,
+    withdrawn: &mut BTreeMap<RouteKey, u64>,
 ) -> Result<Option<ControllerCommand>, Error> {
     let Catalog {
         gateways,
@@ -368,15 +377,22 @@ fn route_command(
     {
         return Ok(None);
     }
-    if gw_ns != route_ns
-        && !reference_allowed(grants, gw_ns, route_ns, kind, "Gateway", Some(gw_name))
-    {
-        return Err(Error::InvalidRoute);
-    }
     let gw_uid = gateway
         .pointer("/metadata/uid")
         .and_then(Value::as_str)
         .ok_or(Error::InvalidIdentity)?;
+    let key = RouteKey {
+        adapter: Adapter::Kubernetes,
+        scope_id: scope.into(),
+        resource_uid: uid.into(),
+        route_name: format!("{route_ns}/{gw_ns}/{gw_uid}/{section}"),
+    };
+    if gw_ns != route_ns
+        && !reference_allowed(grants, gw_ns, route_ns, kind, "Gateway", Some(gw_name))
+    {
+        withdrawn.insert(key, generation);
+        return Ok(None);
+    }
     let listeners = gateway
         .pointer("/spec/listeners")
         .and_then(Value::as_array)
@@ -407,8 +423,12 @@ fn route_command(
         UDP_ROUTE => protocol == "UDP",
         _ => false,
     };
-    if !expected_listener || !allowed_route(listener, kind, route_ns, gw_ns, namespaces) {
+    if !expected_listener {
         return Err(Error::InvalidRoute);
+    }
+    if !allowed_route(listener, kind, route_ns, gw_ns, namespaces) {
+        withdrawn.insert(key, generation);
+        return Ok(None);
     }
     let rules = spec
         .get("rules")
@@ -477,7 +497,8 @@ fn route_command(
     if svc_ns != route_ns
         && !reference_allowed(grants, svc_ns, route_ns, kind, "Service", Some(svc_name))
     {
-        return Err(Error::InvalidRoute);
+        withdrawn.insert(key, generation);
+        return Ok(None);
     }
     let service = services
         .get(&(svc_ns.to_owned(), svc_name.to_owned()))
@@ -510,6 +531,10 @@ fn route_command(
         .pointer("/annotations/dev.bunny-hole~1allow-private-network")
         .and_then(Value::as_str)
         == Some("true");
+    if !consent && !ip.is_loopback() {
+        withdrawn.insert(key, generation);
+        return Ok(None);
+    }
     let binding = if kind == HTTP_ROUTE {
         let hosts = spec
             .get("hostnames")
@@ -542,12 +567,6 @@ fn route_command(
         destination: SocketAddr::new(ip, svc_port as u16),
         private_network: consent,
         persistent: true,
-    };
-    let key = RouteKey {
-        adapter: Adapter::Kubernetes,
-        scope_id: scope.into(),
-        resource_uid: uid.into(),
-        route_name: format!("{route_ns}/{gw_ns}/{gw_uid}/{section}"),
     };
     Ok(Some(ControllerCommand::new(key, generation, route)))
 }

@@ -30,7 +30,11 @@ pub fn plan_patches(
     outcomes: &[Outcome],
     now: &str,
 ) -> Vec<RouteStatusPatch> {
-    let Snapshot::Complete(commands) = snapshot else {
+    let (Snapshot::Complete(commands)
+    | Snapshot::Restricted {
+        items: commands, ..
+    }) = snapshot
+    else {
         return Vec::new();
     };
     if !valid_timestamp(now) {
@@ -73,13 +77,30 @@ pub fn plan_patches(
             continue;
         };
         if observed
-            .insert(command.key.resource_uid.as_str(), (command, *decision))
+            .insert(
+                command.key.resource_uid.as_str(),
+                ((&command.key, command.revision), *decision),
+            )
             .is_some()
         {
             return Vec::new();
         }
     }
 
+    if let Snapshot::Restricted { withdrawn, .. } = snapshot {
+        for (key, revision) in withdrawn {
+            let Some(Some(decision)) = decisions.get(key) else {
+                continue;
+            };
+            if !matches!(decision, Condition::Denied | Condition::Degraded)
+                || observed
+                    .insert(key.resource_uid.as_str(), ((key, *revision), *decision))
+                    .is_some()
+            {
+                return Vec::new();
+            }
+        }
+    }
     inventory
         .into_iter()
         .filter_map(|(uid, resource, route)| {
@@ -144,7 +165,7 @@ fn plan_route(
     resource: &'static str,
     route: &Value,
     gateways: &[Value],
-    command: &ControllerCommand,
+    (key, revision): &(&super::RouteKey, u64),
     decision: &Condition,
     now: &str,
 ) -> Option<RouteStatusPatch> {
@@ -153,10 +174,10 @@ fn plan_route(
     let namespace = route.pointer("/metadata/namespace")?.as_str()?;
     let version = route.pointer("/metadata/resourceVersion")?.as_str()?;
     let generation = route.pointer("/metadata/generation")?.as_u64()?;
-    if uid != command.key.resource_uid
+    if uid != key.resource_uid
         || !valid_token(uid)
         || generation == 0
-        || generation != command.revision
+        || generation != *revision
         || !valid_token(version)
         || !valid_name(name, 253)
         || !valid_name(namespace, 63)
@@ -176,7 +197,7 @@ fn plan_route(
     })?;
     let gateway_uid = gateway.pointer("/metadata/uid")?.as_str()?;
     if !valid_token(gateway_uid)
-        || command.key.route_name
+        || key.route_name
             != format!(
                 "{namespace}/{}/{gateway_uid}/{}",
                 parent.namespace, parent.section_name
@@ -396,6 +417,23 @@ mod tests {
             message: "private runtime metadata must not reach status",
         }];
         (docs, observed, outcomes)
+    }
+
+    #[test]
+    fn withdrawal_replaces_programmed_status_only_after_removal() {
+        let (docs, _, mut outcomes) = fixture();
+        let revoked = Snapshot::Restricted {
+            items: vec![],
+            withdrawn: BTreeMap::from([(outcomes[0].key.clone(), 2)]),
+        };
+        assert!(plan_patches(&docs, &revoked, &[], LATER).is_empty());
+        outcomes[0].condition = Condition::Denied;
+        let patches = plan_patches(&docs, &revoked, &outcomes, LATER);
+        assert_eq!(patches.len(), 1);
+        assert_eq!(
+            patches[0].patch[3]["value"]["parents"][0]["conditions"][2]["status"],
+            "False"
+        );
     }
 
     #[test]
