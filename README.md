@@ -4,6 +4,15 @@ Self-hosted, post-quantum encrypted tunnels over Bunny CDN. Expose local HTTP, T
 UDP services for developer webhooks (such as 46elks or Stripe), homelab access, or
 enterprise backends with zero public IP addresses.
 
+## Start here by role
+
+| Perspective | Goal | Entry point |
+| --- | --- | --- |
+| **Tunnel consumer** (AI agent, dev, homelab, app team) | Expose a local port, webhook, Compose stack, or Kubernetes route through an existing host | [`.agents/skills/bunny-hole/SKILL.md`](.agents/skills/bunny-hole/SKILL.md), [Install the CLI](#install-the-cli), [controllers](docs/controllers.md) |
+| **Host operator / team admin** (human or deployment agent) | Deploy/upgrade a Bunny Hole host, configure DNS/TLS, manage team passkeys, or back up state | [`.agents/skills/bunny-hole-setup/SKILL.md`](.agents/skills/bunny-hole-setup/SKILL.md), [deployment](docs/deployment.md), [agent-assisted deployment](docs/agent-assisted-deployment.md), [operations](docs/operations.md) |
+| **Contributor / maintainer** (coding agent or dev) | Modify Rust code, dashboard, CI, release workflow, or deployment template | [`AGENTS.md`](AGENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md), [development](docs/development.md) |
+| **Security reviewer / auditor** | Review trust boundaries, PQ cryptography, wire protocol, and supply chain | [architecture](docs/architecture.md), [protocol](docs/protocol.md), [threat model](docs/threat-model.md) |
+
 **Security model.** Bunny Hole runs on a single Bunny Magic Container with hybrid
 post-quantum security (`X25519MLKEM768` TLS 1.3 key exchange, legacy TLS 1.0/1.1
 disabled, and hybrid `Ed25519 + ML-DSA-65` identities and signatures), exact-host HTTPS

@@ -13,12 +13,11 @@ Use this skill when a user asks to make a local port or service publicly reachab
 command -v bunny-hole && bunny-hole --version --json
 ```
 
-If missing, ask the user or install the native binary for their platform:
+If missing, install the native binary for the platform (all installers verify `SHA256SUMS`; set `BUNNY_HOLE_VERIFY_ATTESTATION=1` to also verify GitHub SLSA provenance via `gh`):
 
-- **macOS / Linux (Homebrew):** `brew install zimme/tap/bunny-hole`
-- **macOS / Linux (checksum-verified script):** `curl -fsSL https://raw.githubusercontent.com/zimme/bunny-hole/main/scripts/install.sh | sh`
-- **Windows (Winget / Scoop / Chocolatey):** `winget install Zimme.BunnyHole` / `scoop install bunny-hole` / `choco install bunny-hole`
-- **Windows (PowerShell script):** `irm https://raw.githubusercontent.com/zimme/bunny-hole/main/scripts/install.ps1 | iex`
+- **macOS (arm64) / Linux (amd64, arm64):** `curl -fsSL https://raw.githubusercontent.com/zimme/bunny-hole/main/scripts/install.sh | sh`
+- **Windows (amd64, PowerShell):** `irm https://raw.githubusercontent.com/zimme/bunny-hole/main/scripts/install.ps1 | iex`
+- **Package manager manifests (attached to each GitHub Release):** `bunny-hole.rb` (Homebrew), `bunny-hole.scoop.json` (Scoop), `winget-manifests.tar.gz` (Winget), `chocolatey-package.tar.gz` (Chocolatey) — use these with a local install or tap; do not assume an external public tap/registry is already published.
 - **Docker / Compose / Kubernetes:** `ghcr.io/zimme/bunny-hole-connector:<version>` (multi-arch `linux/amd64` + `linux/arm64`, also includes `bunny-hole-controller`)
 
 ## 2. Check pairing & connector state

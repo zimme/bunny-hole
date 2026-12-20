@@ -23,18 +23,23 @@ A stable release closes that candidate line. Never move a tag or overwrite an as
 1. Set the package version in `Cargo.toml`, update the matching `Cargo.lock` entry,
    and run the [validation gates](development.md). Review and merge to main.
 2. Wait for successful [CI](../.github/workflows/ci.yml) for the push to main
-   at that exact commit. The production-image job keeps the tested Linux amd64
-   images, their binaries, and the deployment template inputs in an immutable
-   Actions artifact for 30 days. Verify the Release environment requires human
-   review and permits the intended tag.
+   at that exact commit. The platform jobs (`production-image`, `connector-arm64`,
+   `cli-darwin-arm64`, `cli-windows-amd64`) keep the tested container images, native
+   binaries/archives (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `windows/amd64`),
+   and deployment template inputs in four immutable Actions artifacts tied to that exact
+   CI run and attempt for 30 days. Verify the Release environment requires human
+   review (or matches the repository's configured protection) and permits the intended tag.
 3. Push the exact version tag. The [release workflow](../.github/workflows/release.yml)
-   checks the tag and verifies the CI run, attempt and artifact digest before requesting
-   human approval. A human must approve within the artifact retention window.
-   The protected job verifies the same artifact again and checks the image IDs before
-   publishing and attesting the tested inputs. Never publish manually.
-4. Verify the `bunny-hole-host` and `bunny-hole-connector` GHCR digests,
-   provenance, SBOMs, deployment archive and Linux amd64 executable checksums before deployment.
-   Record failures and use a new version for any replacement.
+   checks the tag and verifies all four CI artifacts, attempt IDs, and digests before
+   requesting approval. The protected job verifies the exact same artifacts again,
+   publishes `bunny-hole-host` (`linux/amd64`) and the multi-arch
+   `bunny-hole-connector` index (`linux/amd64` + `linux/arm64`), renders Homebrew, Scoop,
+   Winget, and Chocolatey manifests from `SHA256SUMS`, generates SPDX SBOMs, and attests
+   all images, archives, binaries, and manifests. Never publish manually.
+4. Verify the `bunny-hole-host` and multi-arch `bunny-hole-connector` GHCR digests,
+   provenance, SBOMs, deployment archive, platform archive checksums, and rendered
+   package manifests before deployment. Record failures and use a new version for any
+   replacement.
 
 `BUILD-INFO.txt` links to the CI attempt that produced the released images and
 binaries. If the artifact is missing or expired, rerun **all jobs** for that push

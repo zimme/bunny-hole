@@ -24,6 +24,19 @@ The host refuses a database bound to a different signing key. It cannot detect a
 
 The behavior evidence in `tests/restore.rs` covers successful pair restoration on a replacement volume and rejection of a mismatched key/database pair without mutating the key. It does not establish provider snapshot atomicity or hosted recovery behavior; validate those during authorized hosted acceptance.
 
+## Team passkey management
+
+Teams manage multiple owner passkeys in the dashboard's **Owner passkeys** section
+without touching the offline owner key after initial bootstrap:
+
+- **Add a passkey:** sign in with an existing owner passkey, confirm with a fresh
+  passkey command challenge, and register the new passkey.
+- **Remove a passkey:** sign in with a remaining passkey and remove the departed
+  teammate's credential. The host revokes that credential's active sessions immediately
+  and refuses to remove the last remaining passkey (`409 last-passkey`) to prevent lockout.
+- **Lose every passkey:** recover using the offline owner key following
+  [owner bootstrap](rfcs/0002-owner-bootstrap.md).
+
 ## Transport observations
 
 The host emits a JSON `TransportSample` every 60 seconds. Session and stream
@@ -42,12 +55,9 @@ after 30 seconds of inactivity. A connector admits 64 associations in total.
 See [UDP framing](protocol.md#udp-on-loopback) for packet limits.
 
 Run `sh scripts/rust-docker.sh 'sh scripts/check-load.sh'` after caching locked
-dependencies. On 2026-12-15 a warm Linux arm64 test container with networking
-disabled, two CPUs and 512 MiB of memory ran three connector scenarios, eight
-TCP tests and six UDP tests concurrently. All passed. The slowest group finished
-in 4.55 seconds. The cgroup memory peak was 38,473,728 bytes including Cargo and
-the test harness. This is a regression fixture with local sockets. It does not
-measure public throughput, idle capacity or production memory needs.
+dependencies to exercise concurrent connector, TCP, and UDP regression scenarios in a
+resource-bounded offline container. This fixture verifies local concurrency and memory
+behavior; it does not measure public throughput or production sizing.
 
 Under concurrent load, a route command admitted to the single management job
 slot may wait up to 100 ms for the database mutex before starting. The host

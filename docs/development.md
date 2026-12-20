@@ -24,15 +24,17 @@ sh scripts/check-image.sh
 
 ## Rust delivery contract
 
-The Rust runtime is one crate, `bunny-hole`: a library plus two executables. A workspace
+The Rust runtime is one crate, `bunny-hole`: a library plus four executables. A workspace
 split waits for a dependency boundary that needs it. The toolchain is pinned in
 `rust-toolchain.toml` to the CI container version (1.93.1 with clippy and rustfmt);
 `scripts/check-delivery.sh` rejects drift.
 
-| Executable        | Role                                                                         |
-| ----------------- | ---------------------------------------------------------------------------- |
-| `bunny-hole`      | CLI and connector. The local control daemon is a subcommand of this binary.  |
-| `bunny-hole-host` | Host: management listener, application listener, SQLite policy and identity. |
+| Executable              | Role                                                                                        |
+| ----------------------- | ------------------------------------------------------------------------------------------- |
+| `bunny-hole`            | CLI and connector. The local control daemon is a subcommand of this binary.                 |
+| `bunny-hole-host`       | Host: management listener, application listener, SQLite policy, identity, and provisioning. |
+| `bunny-hole-controller` | Declarative Docker Compose and Kubernetes Gateway API route reconciler.                     |
+| `bunny-hole-provision`  | Optional isolated Unix provisioning worker (separate credential domain).                    |
 
 **Supported targets.**
 

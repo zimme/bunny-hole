@@ -1,13 +1,13 @@
 [package]
 name = "bunny-hole"
-version = "1.0.0-rc.27"
+version = "1.0.0-rc.28"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT"
 publish = false
 default-run = "bunny-hole"
 
-# Single crate: one library plus two executables. Split into a workspace only
+# Single crate: one library plus four executables. Split into a workspace only
 # when a dependency boundary needs it (see docs/development.md).
 [[bin]]
 name = "bunny-hole"

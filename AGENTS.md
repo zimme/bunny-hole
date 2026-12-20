@@ -12,8 +12,18 @@ operations. If a required decision or credential is unavailable, finish the inde
 work and report the precise remaining step without asking for a secret.
 
 Read the nearest `AGENTS.md` first; the copyable deployment template has its own.
-Task-specific skills are discoverable under `.agents/skills/`. Load the relevant skill
-for the area being changed. Before editing, inspect the current code, its tests, and the
+Task-specific skills are discoverable under `.agents/skills/`:
+
+| Skill | Perspective / when to load |
+| --- | --- |
+| `bunny-hole` | Consumer usage: exposing local HTTP/TCP/UDP services, webhooks, or Compose/K8s routes on an existing host |
+| `bunny-hole-setup` | Operator/deployment agent: deploying, adopting, reviewing, or auditing a released host template |
+| `bunny-deployment` | Maintainer: changing this repo's deployment template, provider usage, or release pipeline |
+| `tunnel-protocol` | Maintainer: changing Rust host/connector, wire protocol, crypto, routing, or dashboard |
+| `github-actions` | Maintainer: changing CI, release, or security workflows |
+| `code-review` | Reviewer: reviewing pull requests for correctness, security, and operability defects |
+
+Before editing, inspect the current code, its tests, and the
 relevant contract docs. Keep changes focused, add behavior tests when behavior changes,
 and update affected documentation in the same change. Do not weaken a failing check to
 make a change pass.
@@ -32,7 +42,10 @@ Link behavior evidence when completing work.
 - Read docs/architecture.md, docs/protocol.md and docs/threat-model.md for trust boundaries.
 - See docs/development.md for the pinned toolchain and checks. Run focused cargo test
   --locked tests, then sh scripts/check-rust.sh, sh scripts/check-javascript.sh,
-  sh scripts/check-product.sh and sh scripts/check-image.sh.
+  sh scripts/check-product.sh, sh scripts/check-workflows.sh,
+  sh scripts/check-secrets.sh, python3 tests/test_release_inputs.py,
+  python3 tests/test_installers.py, python3 tests/test_package_manifests.py, and
+  sh scripts/check-image.sh.
   Run sh scripts/check-supply-chain.sh for dependency changes.
 - Keep per-worktree Compose resources isolated and use random loopback ports for tests.
 - Check docs/versioning.md before changing public APIs or releases.
@@ -41,8 +54,10 @@ Link behavior evidence when completing work.
 
 - Keep the public product name **Bunny Hole**.
 - Preserve one region, one host instance, and one active connector per enrollment.
-- Do not claim public WebSocket, TCP, UDP, multi-region, multi-replica, or end-to-end
-  HTTP/2 support.
+- Do not claim multi-region, multi-replica, or end-to-end HTTP/2 support. Application
+  WebSocket, TCP, and UDP routes are disabled by default and require explicit host
+  configuration, owner grants, and provider/Anycast mapping; never claim default or
+  unconfigured support.
 - HTTP routes only by exact configured hostname. TCP and UDP require explicit protocol
   and public port grants. A viewer never selects a tunnel or destination.
 - Connector origins remain loopback-only unless explicitly opted into a private network.

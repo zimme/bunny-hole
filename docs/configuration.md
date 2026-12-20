@@ -1,6 +1,6 @@
 # Host configuration
 
-Supply the following environment variables to `bunny-hole-host` for the CDN evaluation.
+Supply the following environment variables to `bunny-hole-host`.
 The [image smoke test](../compose.test.yaml) has disposable state and a public test key.
 Never deploy that fixture.
 
@@ -50,5 +50,5 @@ names or [integrated Bunny DNS and HTTPS](provisioning.md), or one delegated chi
 **Add access** and a fresh passkey approval. Set `BUNNY_HOLE_PROVISION_PUBLIC_KEY`
 only for a [dedicated worker](provision-worker.md). Leave both unset for exact
 grants only. A serving lease means forwarding is active. Public DNS and TLS
-can take longer or fail independently. Back up the stopped host before the
-schema 7 upgrade. Restore the matching backup and binary for rollback.
+can take longer or fail independently. Back up the stopped host before upgrading;
+restore the matching backup and binary together for rollback.

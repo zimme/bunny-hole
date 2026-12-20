@@ -131,12 +131,38 @@ deletion. Revocation and grant checks remain host policy decisions.
 
 ## Running the controller
 
-The connector image includes `/usr/local/bin/bunny-hole-controller`. Run it as the
-connector user with access to the private control socket and a writable private
+The multi-arch connector image `ghcr.io/zimme/bunny-hole-connector:<version>`
+(`linux/amd64` + `linux/arm64`) includes `/usr/local/bin/bunny-hole-controller`. Run it as
+the connector user with access to the private control socket and a writable private
 journal directory. In a separate container, share the connector state and network
 namespace only with trusted processes. A loopback target is relative to the
 connector. The packaged controller needs `--snapshot` because the image omits
-Docker and kubectl. For example, use the following arguments with that entrypoint.
+Docker and kubectl. For example:
+
+```yaml
+services:
+  connector:
+    image: ghcr.io/zimme/bunny-hole-connector:<version>
+    command: ["connector", "--wss"]
+    environment:
+      BUNNY_HOLE_STATE_DIR: /state
+    volumes:
+      - bunny-hole-state:/state
+  controller:
+    image: ghcr.io/zimme/bunny-hole-connector:<version>
+    entrypoint: ["/usr/local/bin/bunny-hole-controller"]
+    command: ["compose", "--project", "demo", "--zone", "example.test", "--snapshot", "/input/compose.json"]
+    network_mode: "service:connector"
+    environment:
+      BUNNY_HOLE_STATE_DIR: /state
+    volumes:
+      - bunny-hole-state:/state
+      - ./snapshots:/input:ro
+volumes:
+  bunny-hole-state:
+```
+
+Or run the controller command directly:
 
 ```sh
 bunny-hole-controller compose --project demo --zone example.test --snapshot /input/compose.json

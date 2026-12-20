@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: Review Bunny Hole pull requests with GitHub Copilot code review for concrete correctness, security, and operability defects.
+description: Review Bunny Hole pull requests for concrete correctness, security, and operability defects.
 ---
 
 # Code review
