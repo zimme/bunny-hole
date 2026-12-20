@@ -131,7 +131,7 @@ impl Store {
             return Err(EnrollmentError::WrongHost);
         }
         let now_sql = sql_time(now)?;
-        let host = self.host;
+        let host = self.host.clone();
         self.transaction(|tx| {
             let conn = tx.connection();
             conn.execute(
@@ -151,7 +151,7 @@ impl Store {
                     "revoked" => Err(EnrollmentError::Revoked),
                     "active" => Err(EnrollmentError::AlreadyActive),
                     _ if row.label != request.label => Err(EnrollmentError::Conflict),
-                    _ => view(&host, request.device, row, now).map(|v| (v, false)),
+                    _ => view(&host, request.device.clone(), row, now).map(|v| (v, false)),
                 };
             }
             let pending: u32 = conn.query_row(
@@ -188,7 +188,7 @@ impl Store {
                 expires_at: Some(expires_at),
                 revision: 0,
             };
-            view(&host, request.device, row, now).map(|v| (v, true))
+            view(&host, request.device.clone(), row, now).map(|v| (v, true))
         })
     }
 
@@ -264,7 +264,7 @@ impl Store {
         id: &EnrollmentId,
         now: u64,
     ) -> Result<EnrollmentView, EnrollmentError> {
-        let host = self.host;
+        let host = self.host.clone();
         self.transaction(|tx| {
             let conn = tx.connection();
             let (device, row) = find(conn, id)?;
@@ -293,7 +293,7 @@ impl Store {
         id: &EnrollmentId,
         now: u64,
     ) -> Result<EnrollmentView, EnrollmentError> {
-        let host = self.host;
+        let host = self.host.clone();
         self.transaction(|tx| {
             let conn = tx.connection();
             find(conn, id)?;

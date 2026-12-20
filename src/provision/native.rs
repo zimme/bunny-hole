@@ -10,7 +10,7 @@ use bytes::Bytes;
 use http::{HeaderValue, Method, Request, StatusCode, header};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper_util::rt::TokioIo;
-use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
+use rustls::{RootCertStore, pki_types::ServerName};
 use std::{
     io::Read,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -67,15 +67,10 @@ impl NativeRunner {
         if resolvers.is_empty() {
             return Err(ProviderError::Transient);
         }
-        let mut tls = ClientConfig::builder_with_provider(crate::tls_config::provider())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|_| ProviderError::Denied)?
-            .with_root_certificates(RootCertStore::from_iter(
-                webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-            ))
-            .with_no_client_auth();
-        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
-        tls.resumption = rustls::client::Resumption::disabled();
+        let tls = crate::tls_config::https_client_config(RootCertStore::from_iter(
+            webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+        ))
+        .map_err(|_| ProviderError::Denied)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

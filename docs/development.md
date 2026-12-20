@@ -50,7 +50,7 @@ select behavior.
 | `BUNNY_HOLE_MANAGEMENT_LISTEN`  | host      | required socket address                                |
 | `BUNNY_HOLE_APPLICATION_LISTEN` | host      | required socket address, differs from management       |
 | `BUNNY_HOLE_CONTROL_SOCKET`     | connector | optional absolute path, default `<state>/control.sock` |
-| `BUNNY_HOLE_OWNER_PUBLIC_KEY`   | host      | required Ed25519 owner key, 64 lowercase hex digits    |
+| `BUNNY_HOLE_OWNER_PUBLIC_KEY`   | host      | required 64-hex SHA-256 commitment to the hybrid Ed25519 + ML-DSA-65 owner key |
 
 **Local commands.** Without a local toolchain, run these in the pinned CI image.
 
@@ -73,7 +73,9 @@ disabled unless listed.
 | Crate                    | Version | License                  | Features                       | Purpose                                                                              | Reviewer             |
 | ------------------------ | ------- | ------------------------ | ------------------------------ | ------------------------------------------------------------------------------------ | -------------------- |
 | `rusqlite`               | 0.44.0  | MIT                      | `bundled`                      | SQLite policy store, bundled SQLite 3.55.0                                           | A02, needs peer      |
-| `ed25519-dalek`          | 3.0.0   | BSD-3-Clause             | `zeroize`                      | Host and device Ed25519 signatures                                                   | A02, needs peer      |
+| `ed25519-dalek`          | 3.0.0   | BSD-3-Clause             | `zeroize`                      | Classical half of hybrid host/device/owner signatures                                | A02, needs peer      |
+| `ml-kem`                 | 0.3.8   | Apache-2.0 OR MIT        | `alloc`, `zeroize`             | Pure-Rust FIPS 203 ML-KEM-768 for hybrid `X25519MLKEM768` TLS 1.3 key exchange       | PQ, needs peer       |
+| `ml-dsa`                 | 0.1.3   | Apache-2.0 OR MIT        | `alloc`, `zeroize`             | Pure-Rust FIPS 204 ML-DSA-65 post-quantum half of hybrid signatures                  | PQ, needs peer       |
 | `libc`                   | 0.2.191 | MIT OR Apache-2.0        | none                           | `O_NOFOLLOW`, `O_NONBLOCK`, `ELOOP` constants only (no unsafe)                       | A02, needs peer      |
 | `curve25519-dalek` (dev) | 5.1.0   | BSD-3-Clause             | none                           | Test-only small-order-R signature vector                                             | A02, needs peer      |
 | `getrandom`              | 0.4.4   | MIT OR Apache-2.0        | none                           | OS randomness for keys and enrollment IDs                                            | A02, needs peer      |
@@ -89,7 +91,7 @@ disabled unless listed.
 | `http`                   | 1.6.0   | MIT OR Apache-2.0        | none                           | Typed HTTP messages and headers                                                      | A07, R05, needs peer |
 | `bytes`                  | 1.12.2  | MIT                      | none                           | Shared immutable response bodies                                                     | A07, R05, needs peer |
 | `quinn`                  | 0.11.12 | MIT OR Apache-2.0        | `runtime-tokio`, `rustls-ring` | QUIC listener/connector for R02 (`src/quic/`)                                        | R02, needs peer      |
-| `rustls`                 | 0.23.49 | Apache-2.0 OR ISC OR MIT | `ring`, `std`                  | TLS 1.3 only, explicit trust root, ring provider (classical key exchange only)       | R02, needs peer      |
+| `rustls`                 | 0.23.49 | Apache-2.0 OR ISC OR MIT | `ring`, `std`                  | TLS 1.3 only, explicit trust root, hybrid `X25519MLKEM768` with `ring` fallback      | R02, needs peer      |
 | `tokio`                  | 1.54.2  | MIT                      | `rt`, `time`, `sync`, `net`    | Timers, tasks and channels under quinn; deadlines and cancellation                   | R02, needs peer      |
 | `tokio` (dev)            | 1.54.2  | MIT                      | adds `macros`, `io-util`, `test-util`       | `#[tokio::test]`, `select!` and stream I/O helpers in tests                          | R02, needs peer      |
 | `rcgen` (dev)            | 0.14.12 | MIT OR Apache-2.0        | `ring`                         | Ephemeral self-signed test certificates; never shipped                               | R02, needs peer      |

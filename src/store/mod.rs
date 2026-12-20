@@ -139,7 +139,10 @@ impl Store {
         if enforced != 1 {
             return Err(StoreError::ForeignKeysUnavailable);
         }
-        let mut store = Self { conn, host: *host };
+        let mut store = Self {
+            conn,
+            host: host.clone(),
+        };
         store.bootstrap(|tx| {
             let conn = tx.connection();
             // The exclusive lock is already held; keep it after commit for the

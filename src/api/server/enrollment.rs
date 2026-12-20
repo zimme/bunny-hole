@@ -10,7 +10,9 @@ struct StatusProof {
 }
 use crate::api::{Admission, Purpose};
 use crate::identity::hex;
-use crate::identity::{OsEntropy, RequestError, VerifiedEnrollmentRequest};
+use crate::identity::{
+    OsEntropy, PUBLIC_KEY_LEN, RequestError, SIGNATURE_LEN, Signature, VerifiedEnrollmentRequest,
+};
 use crate::store::{EnrollmentError, EnrollmentStatus};
 use bytes::Bytes;
 use http::{Request, Response, header};
@@ -86,7 +88,7 @@ pub(super) async fn handle(
     {
         return invalid();
     }
-    let Ok(body) = Limited::new(req.into_body(), 2048).collect().await else {
+    let Ok(body) = Limited::new(req.into_body(), 16384).collect().await else {
         return invalid();
     };
     let bytes = body.to_bytes();
@@ -107,8 +109,8 @@ pub(super) async fn handle(
         input
     };
     let (Some(key), Some(signature)) = (
-        decode::<32>(&input.device_public_key),
-        decode::<64>(&input.signature),
+        decode::<PUBLIC_KEY_LEN>(&input.device_public_key),
+        decode::<SIGNATURE_LEN>(&input.signature).map(Signature::from_bytes),
     ) else {
         return invalid();
     };

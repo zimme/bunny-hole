@@ -3,7 +3,7 @@
 use super::Management;
 use crate::{
     api::{Admission, Purpose},
-    identity::{OsEntropy, hex},
+    identity::{OfflineOwnerProof, OsEntropy, hex},
     owner::{Assertion, CeremonyId, OwnerError, clear_session_cookie},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -438,7 +438,7 @@ struct NewPasskey {
 
 enum Setup {
     Start,
-    Verify(CeremonyId, [u8; 64]),
+    Verify(CeremonyId, OfflineOwnerProof),
     Finish(CeremonyId, crate::owner::Attestation),
 }
 
@@ -449,7 +449,7 @@ async fn first_passkey(
     peer: IpAddr,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
-    use super::enrollment::{decode as unhex, error as reject, reply as answer};
+    use super::enrollment::{error as reject, reply as answer};
     use crate::owner::OwnerAction;
     if has_single_header(&req, header::ORIGIN) != Some(site.owner.relying_party().origin()) {
         return reject(403, "wrong-origin");
@@ -476,13 +476,13 @@ async fn first_passkey(
                 let Ok(input) = serde_json::from_slice::<SignedSetup>(&bytes) else {
                     return invalid();
                 };
-                let (Some(id), Some(signature)) = (
+                let (Some(id), Some(proof)) = (
                     CeremonyId::parse(&input.ceremony),
-                    unhex::<64>(&input.signature),
+                    OfflineOwnerProof::decode(&input.signature),
                 ) else {
                     return invalid();
                 };
-                Setup::Verify(id, signature)
+                Setup::Verify(id, proof)
             } else {
                 let Ok(input) = serde_json::from_slice::<NewPasskey>(&bytes) else {
                     return invalid();
@@ -530,8 +530,8 @@ async fn first_passkey(
                 answer(200,json!({"ceremony":request.ceremony.to_string(),"hostKey":hex(store.host_key().as_bytes()),
                     "subject":hex(subject.as_bytes()),"expectedRevision":revision,"nonce":hex(&request.nonce),"expiresAt":request.expires_at}))
             }
-            Setup::Verify(id,signature)=>{
-                let command=match owner.finish_key_command(store,&id,&signature,now){
+            Setup::Verify(id, proof) => {
+                let command = match owner.finish_key_command(store, &id, &proof, now) {
                     Ok(v)=>v,Err(e)=>return owner_status(e)
                 };
                 let options=match owner.begin_registration(store,command,now,&mut OsEntropy){

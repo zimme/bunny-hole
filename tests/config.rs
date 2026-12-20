@@ -195,13 +195,11 @@ fn invalid_host_values_are_rejected_without_echoing_them() {
             Invalid::NotSocketAddress
         ))
     ));
-    // Owner key: wrong length, upper case, non-hex, and a valid-length small-order point.
-    let small_order = "0100000000000000000000000000000000000000000000000000000000000000";
+    // Owner key commitment: wrong length, upper case, and non-hex.
     for bad in [
         "d75a9801",
         "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A",
         "z75a980182b10ab7d5412343c964073a0ee172f3daa62325af021a68f707511a",
-        small_order,
     ] {
         let mut env = host_env();
         env.insert(OWNER_PUBLIC_KEY, bad);

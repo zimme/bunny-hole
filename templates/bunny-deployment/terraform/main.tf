@@ -302,6 +302,7 @@ resource "bunnynet_pullzone" "application" {
   safehop_enabled            = false
   safehop_retry_count        = 0
   strip_cookies              = false
+  tls_support                = []
   websockets_enabled         = false
 
   origin {
@@ -342,6 +343,7 @@ resource "bunnynet_pullzone" "management" {
   safehop_enabled            = false
   safehop_retry_count        = 0
   strip_cookies              = false
+  tls_support                = []
   websockets_enabled         = true
   websockets_max_connections = var.management_websocket_limit
 

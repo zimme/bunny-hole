@@ -1,5 +1,14 @@
 //! Every read and continuation authenticates again. A cursor selects only a bounded,
 //! immutable snapshot held by this process and expires after one minute.
+
+mod commands;
+mod serialize;
+
+use commands::{Command, CreateGrantInput, WriteInput, command, create_grant};
+use serialize::{
+    device_summaries, overview, render_grant, render_route_request, render_suggestions,
+};
+
 use super::{
     Management,
     enrollment::{decode, error, render, reply},
@@ -7,27 +16,22 @@ use super::{
 };
 use crate::{
     identity::{EnrollmentId, OsEntropy, hex},
-    owner::{
-        CeremonyId, ObjectDigest, OwnerAction, OwnerAuthority, SessionToken, WriteSession,
-        session_cookie,
-    },
-    policy::{GrantScope, GrantSpec, Hostname, PolicyError, PortRange, Reserved, TrustedHttpSpec},
-    store::Store,
+    owner::{SessionToken, session_cookie},
+    policy::PolicyError,
 };
 use bytes::Bytes;
 use http::{Method, Request, Response, header};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-type Output = Response<Full<Bytes>>;
+pub(super) type Output = Response<Full<Bytes>>;
 const LIST: &str = "/api/v1/owner/enrollments";
-const START: &str = "/api/v1/owner/commands/challenges";
+pub(super) const START: &str = "/api/v1/owner/commands/challenges";
 const ITEMS: usize = 1024;
 const SNAPSHOTS: usize = 8;
 const ROUTE_SNAPSHOTS: usize = 4;
@@ -49,10 +53,10 @@ fn opaque() -> Option<String> {
     getrandom::fill(&mut bytes).ok()?;
     Some(hex(&bytes))
 }
-fn invalid() -> Output {
+pub(super) fn invalid() -> Output {
     error(400, "invalid-request")
 }
-fn internal() -> Output {
+pub(super) fn internal() -> Output {
     error(500, "internal")
 }
 
@@ -256,494 +260,7 @@ impl RoutePages {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Command {
-    verifier: String,
-    action: String,
-    subject: String,
-    expected_revision: u64,
-    ceremony: Option<String>,
-    assertion: Option<owner::AssertionInput>,
-    #[serde(default)]
-    initial_grants: Vec<CreateGrantInput>,
-    #[serde(default)]
-    extend_access: bool,
-    trusted_http: Option<TrustedHttpInput>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct TrustedHttpInput {
-    zone: String,
-    max_lifetime_seconds: u64,
-    quota: u32,
-    expires_at: u64,
-}
-
-impl TrustedHttpInput {
-    fn terms(&self) -> Option<TrustedHttpSpec> {
-        Some(TrustedHttpSpec {
-            zone: Hostname::parse(&self.zone).ok()?,
-            max_lifetime: self.max_lifetime_seconds,
-            quota: self.quota,
-            expires_at: self.expires_at,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct CreateGrantInput {
-    scope: GrantScopeInput,
-    consent: String,
-    private_network: bool,
-    persistent: bool,
-    max_lifetime_seconds: u64,
-    quota: u32,
-    expires_at: u64,
-    authorization: Option<GrantProofInput>,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "protocol", rename_all = "lowercase", deny_unknown_fields)]
-enum GrantScopeInput {
-    Http { hostname: String },
-    Tcp { ports: PortsInput },
-    Udp { ports: PortsInput },
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PortsInput {
-    first: u16,
-    last: u16,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct GrantProofInput {
-    ceremony: String,
-    verifier: String,
-    action: String,
-    subject: String,
-    expected_revision: u64,
-    assertion: owner::AssertionInput,
-}
-
-enum WriteInput {
-    Command(Command),
-    CreateGrant(CreateGrantInput),
-}
-
-fn grant_spec(input: &CreateGrantInput) -> Option<GrantSpec> {
-    let scope = match &input.scope {
-        GrantScopeInput::Http { hostname } => GrantScope::Http(Hostname::parse(hostname).ok()?),
-        GrantScopeInput::Tcp { ports } => {
-            GrantScope::Tcp(PortRange::new(ports.first, ports.last).ok()?)
-        }
-        GrantScopeInput::Udp { ports } => {
-            GrantScope::Udp(PortRange::new(ports.first, ports.last).ok()?)
-        }
-    };
-    let consent = match input.consent.as_str() {
-        "automatic" => crate::Consent::Automatic,
-        "confirm" => crate::Consent::Confirm,
-        _ => return None,
-    };
-    Some(GrantSpec {
-        scope,
-        consent,
-        private_network: input.private_network,
-        persistent: input.persistent,
-        max_lifetime: input.max_lifetime_seconds,
-        quota: input.quota,
-        expires_at: input.expires_at,
-    })
-}
-
-fn render_grant(grant: &crate::policy::GrantView) -> Value {
-    let scope = match &grant.spec.scope {
-        GrantScope::Http(hostname) => json!({"protocol":"http","hostname":hostname.as_str()}),
-        GrantScope::HttpDynamic(zone) => json!({"protocol":"http-dynamic","zone":zone.as_str()}),
-        GrantScope::Tcp(ports) => {
-            json!({"protocol":"tcp","ports":{"first":ports.low().get(),"last":ports.high().get()}})
-        }
-        GrantScope::Udp(ports) => {
-            json!({"protocol":"udp","ports":{"first":ports.low().get(),"last":ports.high().get()}})
-        }
-    };
-    json!({
-        "id":grant.id.to_string(), "enrollmentId":grant.enrollment.to_string(),
-        "digest":hex(grant.digest.as_bytes()), "revision":grant.revision,
-        "status":match grant.status { crate::policy::GrantStatus::Active => "active", crate::policy::GrantStatus::Expired => "expired", crate::policy::GrantStatus::Revoked => "revoked" },
-        "scope":scope,
-        "consent":match grant.spec.consent { crate::Consent::Automatic => "automatic", crate::Consent::Confirm => "confirm" },
-        "privateNetwork":grant.spec.private_network, "persistent":grant.spec.persistent,
-        "maxLifetimeSeconds":grant.spec.max_lifetime, "quota":grant.spec.quota,
-        "createdAt":grant.created_at, "expiresAt":grant.spec.expires_at
-    })
-}
-
-fn render_route_request(request: &crate::policy::RouteRequestView) -> Value {
-    let public = match &request.public {
-        crate::policy::PublicBinding::Http(hostname) => {
-            json!({"protocol":"http","hostname":hostname.as_str()})
-        }
-        crate::policy::PublicBinding::Tcp(port) => json!({"protocol":"tcp","port":port.get()}),
-        crate::policy::PublicBinding::Udp(port) => json!({"protocol":"udp","port":port.get()}),
-    };
-    let destination = match &request.destination {
-        crate::policy::Destination::Http(address) => json!({
-            "scheme":"http","address":address.ip().to_string(),"port":address.port()
-        }),
-        crate::policy::Destination::Https {
-            address,
-            server_name,
-            trust_root,
-        } => json!({
-            "scheme":"https","address":address.ip().to_string(),"port":address.port(),
-            "serverName":server_name.as_str(),"trustRootSha256":hex(&trust_root.0)
-        }),
-        crate::policy::Destination::Tcp(address) => json!({
-            "scheme":"tcp","address":address.ip().to_string(),"port":address.port()
-        }),
-        crate::policy::Destination::Udp(address) => json!({
-            "scheme":"udp","address":address.ip().to_string(),"port":address.port()
-        }),
-    };
-    json!({
-        "id":request.id.to_string(), "digest":hex(request.digest.as_bytes()),
-        "enrollmentId":request.enrollment.to_string(), "grantId":request.grant.to_string(),
-        "operationId":request.operation.to_string(), "policyRevision":request.policy_revision,
-        "public":public, "destination":destination,
-        "privateNetwork":request.private_network, "persistent":request.persistent,
-        "lifetimeSeconds":request.lifetime,
-        "status":match request.status {
-            crate::policy::RequestStatus::Awaiting => "awaiting",
-            crate::policy::RequestStatus::Denied => "denied",
-            crate::policy::RequestStatus::Approved => "approved",
-            crate::policy::RequestStatus::Expired => "expired",
-            crate::policy::RequestStatus::Revoked => "revoked",
-            crate::policy::RequestStatus::Released => "released",
-        },
-        "createdAt":request.created_at, "confirmBy":request.confirm_by,
-        "expiresAt":request.expires_at
-    })
-}
-
-fn create_grant(
-    authority: &OwnerAuthority,
-    store: &mut Store,
-    session: &WriteSession,
-    enrollment: &EnrollmentId,
-    input: CreateGrantInput,
-    reserved: &Reserved,
-    now: u64,
-) -> Output {
-    let Some(spec) = grant_spec(&input) else {
-        return invalid();
-    };
-    let Some(proof) = input.authorization else {
-        return invalid();
-    };
-    if proof.verifier != "passkey" || proof.action != "grant.change" {
-        return invalid();
-    }
-    let (Some(ceremony), Some(subject), Some(assertion)) = (
-        CeremonyId::parse(&proof.ceremony),
-        decode::<32>(&proof.subject).map(ObjectDigest),
-        owner::decode_assertion(proof.assertion),
-    ) else {
-        return invalid();
-    };
-    let expected_subject = spec.creation_digest(enrollment);
-    if subject != expected_subject {
-        return error(403, "wrong-purpose");
-    }
-    let command = match authority.finish_command(store, session, &ceremony, &assertion, now) {
-        Ok(command) => command,
-        Err(e) => return owner::owner_status(e),
-    };
-    if command.action() != OwnerAction::ChangeGrant
-        || command.subject() != &subject
-        || command.expected_revision() != proof.expected_revision
-    {
-        return error(403, "wrong-purpose");
-    }
-    grant_result(
-        store.create_grant(command, enrollment, &spec, reserved, now, &mut OsEntropy),
-        201,
-    )
-}
-
-fn grant_result(result: Result<crate::policy::GrantView, PolicyError>, code: u16) -> Output {
-    match result {
-        Ok(grant) => reply(code, render_grant(&grant)),
-        Err(PolicyError::NotFound) => error(404, "not-found"),
-        Err(PolicyError::Expired) => error(410, "expired"),
-        Err(
-            PolicyError::StaleRevision
-            | PolicyError::AlreadyActive
-            | PolicyError::Revoked
-            | PolicyError::NotActive
-            | PolicyError::ClockJump,
-        ) => error(409, "conflict"),
-        Err(PolicyError::WrongAction | PolicyError::WrongSubject | PolicyError::SignerRevoked) => {
-            error(403, "unauthorized")
-        }
-        Err(
-            PolicyError::InvalidName
-            | PolicyError::InvalidPorts
-            | PolicyError::InvalidLifetime
-            | PolicyError::InvalidQuota
-            | PolicyError::Reserved
-            | PolicyError::OutsideZone
-            | PolicyError::Overlap
-            | PolicyError::GrantLimit,
-        ) => error(422, "policy-denied"),
-        Err(_) => internal(),
-    }
-}
-
-fn initial_grants(inputs: &[CreateGrantInput]) -> Option<Vec<GrantSpec>> {
-    if inputs.len() > crate::policy::MAX_INITIAL_GRANTS {
-        return None;
-    }
-    inputs
-        .iter()
-        .map(|input| {
-            if input.authorization.is_some() {
-                return None;
-            }
-            grant_spec(input)
-        })
-        .collect()
-}
-
-fn render_suggestions(
-    websocket_hosts: &std::collections::BTreeSet<String>,
-    tcp: &crate::config::PortExposure,
-    udp: &crate::config::PortExposure,
-    trusted_http_zone: Option<&Hostname>,
-) -> Value {
-    let limit = crate::policy::MAX_INITIAL_GRANTS;
-    let ports = |policy: &crate::config::PortExposure| match policy {
-        crate::config::PortExposure::Public(set) => (
-            set.iter().copied().take(limit).collect::<Vec<_>>(),
-            set.len() > limit,
-        ),
-        _ => (Vec::new(), false),
-    };
-    let (tcp, tcp_truncated) = ports(tcp);
-    let (udp, udp_truncated) = ports(udp);
-    json!({
-        "http":websocket_hosts.iter().take(limit).collect::<Vec<_>>(),
-        "tcp":tcp,
-        "udp":udp,
-        "trustedHttpZone":trusted_http_zone.map(Hostname::as_str),
-        "truncated":websocket_hosts.len() > limit || tcp_truncated || udp_truncated,
-    })
-}
-
-fn command(
-    authority: &OwnerAuthority,
-    store: &mut Store,
-    session: &WriteSession,
-    path: &str,
-    input: Command,
-    reserved: &Reserved,
-    now: u64,
-) -> Output {
-    let Some(
-        action @ (OwnerAction::ApproveEnrollment
-        | OwnerAction::RevokeEnrollment
-        | OwnerAction::ChangeGrant
-        | OwnerAction::ConfirmRequest
-        | OwnerAction::DenyRequest),
-    ) = OwnerAction::parse(&input.action)
-    else {
-        return invalid();
-    };
-    let Some(subject) = decode::<32>(&input.subject).map(ObjectDigest) else {
-        return invalid();
-    };
-    if input.verifier != "passkey" {
-        return invalid();
-    }
-    if (input.extend_access || !input.initial_grants.is_empty() || input.trusted_http.is_some())
-        && (path == START || action != OwnerAction::ApproveEnrollment)
-    {
-        return invalid();
-    }
-    if input.extend_access && input.initial_grants.is_empty() && input.trusted_http.is_none() {
-        return invalid();
-    }
-    let Some(grants) = initial_grants(&input.initial_grants) else {
-        return invalid();
-    };
-    let trusted_http = match &input.trusted_http {
-        Some(input) => {
-            let Some(terms) = input.terms() else {
-                return invalid();
-            };
-            Some(terms)
-        }
-        None => None,
-    };
-    if path == START {
-        if input.ceremony.is_some() || input.assertion.is_some() {
-            return invalid();
-        }
-        return match authority.begin_command(
-            store,
-            session,
-            action,
-            subject,
-            input.expected_revision,
-            now,
-            &mut OsEntropy,
-        ) {
-            Ok(options) => reply(
-                200,
-                json!({"options":owner::request_options_json(&options),"scope":{"purpose":"command","action":input.action,"subject":input.subject,"expectedRevision":input.expected_revision}}),
-            ),
-            Err(e) => owner::owner_status(e),
-        };
-    }
-    enum Target {
-        Grant(crate::policy::GrantId),
-        Enrollment(EnrollmentId),
-        Request(crate::policy::RequestId),
-    }
-    let target = match action {
-        OwnerAction::ChangeGrant => path
-            .strip_prefix("/api/v1/owner/grants/")
-            .and_then(|s| s.strip_suffix("/revoke"))
-            .and_then(crate::policy::GrantId::parse)
-            .map(Target::Grant),
-        OwnerAction::ConfirmRequest | OwnerAction::DenyRequest => {
-            let suffix = if action == OwnerAction::ConfirmRequest {
-                "/confirm"
-            } else {
-                "/deny"
-            };
-            path.strip_prefix("/api/v1/owner/route-requests/")
-                .and_then(|s| s.strip_suffix(suffix))
-                .and_then(crate::policy::RequestId::parse)
-                .map(Target::Request)
-        }
-        OwnerAction::ApproveEnrollment | OwnerAction::RevokeEnrollment => {
-            let suffix = if action == OwnerAction::ApproveEnrollment {
-                "/approve"
-            } else {
-                "/revoke"
-            };
-            path.strip_prefix("/api/v1/owner/enrollments/")
-                .and_then(|s| s.strip_suffix(suffix))
-                .and_then(EnrollmentId::parse)
-                .map(Target::Enrollment)
-        }
-        _ => None,
-    };
-    let Some(target) = target else {
-        return invalid();
-    };
-    let (Some(ceremony), Some(assertion)) = (
-        input.ceremony.as_deref().and_then(CeremonyId::parse),
-        input.assertion.and_then(owner::decode_assertion),
-    ) else {
-        return invalid();
-    };
-    let proof = match authority.finish_command(store, session, &ceremony, &assertion, now) {
-        Ok(proof) => proof,
-        Err(e) => return owner::owner_status(e),
-    };
-    if proof.action() != action
-        || proof.subject() != &subject
-        || proof.expected_revision() != input.expected_revision
-    {
-        return error(403, "wrong-purpose");
-    }
-    let id = match target {
-        Target::Grant(id) => {
-            let result = store.revoke_grant(proof, &id, now);
-            if result.is_ok() {
-                super::record(super::Event::GrantRevoked);
-            }
-            return grant_result(result, 200);
-        }
-        Target::Request(id) => {
-            return if action == OwnerAction::ConfirmRequest {
-                match store.confirm_route(proof, &id, now) {
-                    Ok(decision) => reply(
-                        200,
-                        json!({
-                            "version":decision.version(), "requestId":decision.request().to_string(),
-                            "status":"authorized", "policyRevision":decision.policy_revision(),
-                            "expiresAt":decision.expires_at()
-                        }),
-                    ),
-                    Err(error) => policy_error(error),
-                }
-            } else {
-                match store.deny_route(proof, &id, now) {
-                    Ok(request) => reply(200, render_route_request(&request)),
-                    Err(error) => policy_error(error),
-                }
-            };
-        }
-        Target::Enrollment(id) => id,
-    };
-    let result = if let Some(terms) = trusted_http {
-        store.approve_trusted_http(
-            proof,
-            &id,
-            &grants,
-            &terms,
-            input.extend_access,
-            reserved,
-            now,
-            &mut OsEntropy,
-        )
-    } else if input.extend_access {
-        store.extend_device_access(proof, &id, &grants, reserved, now, &mut OsEntropy)
-    } else if action == OwnerAction::ApproveEnrollment {
-        store.approve_device_with_grants(proof, &id, &grants, reserved, now, &mut OsEntropy)
-    } else {
-        store
-            .revoke_device(proof, &id, now)
-            .inspect(|_| super::record(super::Event::DeviceRevoked))
-    };
-    match result {
-        Ok(revision) => reply(200, json!({"revision":revision})),
-        Err(PolicyError::NotFound) => error(404, "not-found"),
-        Err(PolicyError::Expired) => error(410, "expired"),
-        Err(PolicyError::SignerRevoked | PolicyError::WrongSubject | PolicyError::WrongAction) => {
-            error(403, "unauthorized")
-        }
-        Err(
-            PolicyError::InvalidName
-            | PolicyError::InvalidPorts
-            | PolicyError::InvalidLifetime
-            | PolicyError::InvalidQuota
-            | PolicyError::Reserved
-            | PolicyError::OutsideZone
-            | PolicyError::PrivateNetworkNotGranted
-            | PolicyError::GrantLimit,
-        ) => error(422, "policy-denied"),
-        Err(
-            PolicyError::Overlap
-            | PolicyError::StaleRevision
-            | PolicyError::AlreadyActive
-            | PolicyError::NotActive
-            | PolicyError::Revoked,
-        ) => error(409, "conflict"),
-        Err(_) => internal(),
-    }
-}
-
-fn policy_error(failure: PolicyError) -> Output {
+pub(super) fn policy_error(failure: PolicyError) -> Output {
     match failure {
         PolicyError::NotFound => error(404, "not-found"),
         PolicyError::Expired => error(410, "expired"),
@@ -1033,106 +550,12 @@ impl Activity {
     }
 }
 
-/// Reservations are durable state. A ready row alone never proves live dispatch.
-// Count only live permissions and actionable requests in the authenticated
-// enrollment snapshot. Never include a destination or grant terms in this list.
-fn device_summaries(
-    store: &Store,
-    items: &[crate::store::EnrollmentView],
-    now: u64,
-) -> Option<Vec<Value>> {
-    let now = i64::try_from(now).ok()?;
-    let mut statement = store
-        .reader()
-        .prepare(
-            "SELECT g.enrollment, COUNT(DISTINCT g.id), COUNT(r.id)
-         FROM grants g LEFT JOIN route_requests r
-           ON r.grant_id = g.id AND r.enrollment = g.enrollment
-           AND r.status = 'awaiting' AND r.confirm_by > ?1 AND r.expires_at > ?1
-         WHERE g.status = 'active' AND g.expires_at > ?1
-         GROUP BY g.enrollment",
-        )
-        .ok()?;
-    let mut counts = std::collections::HashMap::new();
-    let mut rows = statement.query([now]).ok()?;
-    while let Some(row) = rows.next().ok()? {
-        let id = row.get::<_, [u8; 16]>(0).ok()?;
-        counts.insert(id, (row.get::<_, u32>(1).ok()?, row.get::<_, u32>(2).ok()?));
-    }
-    Some(
-        items
-            .iter()
-            .map(|item| {
-                let mut view = render(item);
-                if item.status == crate::store::EnrollmentStatus::Active {
-                    let (grants, pending) =
-                        counts.get(item.id.as_bytes()).copied().unwrap_or_default();
-                    view["activeGrants"] = json!(grants);
-                    view["pendingRequests"] = json!(pending);
-                }
-                view
-            })
-            .collect(),
-    )
-}
-
-fn overview(
-    store: &Store,
-    authority: &OwnerAuthority,
-    session: &crate::owner::ReadSession,
-    activity: &Activity,
-    registry: &super::application::Registry,
-    now: u64,
-) -> Output {
-    let Ok(audit) = authority.audit_log(store, session, 20) else {
-        return internal();
-    };
-    let events: Vec<_> = audit
-        .into_iter()
-        .map(|record| {
-            json!({
-                "at":record.at,"event":record.event,"action":record.action
-            })
-        })
-        .collect();
-    let Ok(mut statement) = store.reader().prepare(
-        "SELECT protocol,hostname,public_port,persistent,state,request,session_generation,lease_expires_at FROM route_reservations
-         ORDER BY persistent DESC,request LIMIT 101",
-    ) else {
-        return internal();
-    };
-    let Ok(rows)=statement.query_map([],|row|{
-        let protocol:String=row.get(0)?;
-        let hostname:Option<String>=row.get(1)?;
-        let port:Option<u16>=row.get(2)?;
-        let persistent:bool=row.get(3)?;
-        let state:String=row.get(4)?;
-        let request = crate::policy::RequestId::from_bytes(row.get(5)?);
-        let expiry = row.get::<_, Option<i64>>(7)?.and_then(|n| u64::try_from(n).ok());
-        let generation = row.get::<_, Option<i64>>(6)?.and_then(|n| u64::try_from(n).ok());
-        let serving = state == "ready" && (persistent || expiry.is_some_and(|until| now < until))
-            && activity.serving(request, generation, now);
-        let (state,serving) = match hostname.as_deref().filter(|_|serving).and_then(|name|registry.publication(name)) {
-            Some(crate::client::commands::Publication::Pending)=>("provisioning",false),
-            Some(crate::client::commands::Publication::Blocked)=>("failed",false),
-            None=>(state.as_str(),serving),
-        };
-        Ok(json!({"protocol":protocol,"hostname":hostname,"port":port,"persistent":persistent,"state":state,"serving":serving}))
-    }) else {return internal()};
-    let Ok(mut items) = rows.collect::<Result<Vec<_>, _>>() else {
-        return internal();
-    };
-    let truncated = items.len() > 100;
-    items.truncate(100);
-    reply(
-        200,
-        json!({"reservations":items,"truncated":truncated,"events":events}),
-    )
-}
-
 #[cfg(test)]
 mod tests {
+    use super::commands::{Command, initial_grants};
+    use super::serialize::render_suggestions;
     use super::*;
+    use crate::policy::{GrantScope, PortRange};
     use http_body_util::BodyExt;
 
     #[test]

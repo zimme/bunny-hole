@@ -1,14 +1,15 @@
 #![forbid(unsafe_code)]
 
 use bunny_hole::discovery::Discovery;
-use bunny_hole::identity::{Clock, PublicKey, SystemClock};
+use bunny_hole::identity::{
+    Clock, HostIdentity, OwnerKeyCommitment, PUBLIC_KEY_LEN, PublicKey, SEED_LEN, SystemClock,
+};
 use bunny_hole::provision::ProviderError;
 use bunny_hole::provision::bunny::{BunnyProvider, ProcessOutput, ProcessRunner, Runner};
 use bunny_hole::provision::{
     Authority, Error, Intent, Ledger, Operation, Outcome, SignedIntent, WorkerConfig, reconcile,
     snapshot_request, verify_snapshot,
 };
-use ed25519_dalek::{SigningKey, VerifyingKey};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
@@ -30,7 +31,7 @@ const PROFILE: &str = "BUNNY_HOLE_PROVISION_PROFILE";
 const KEY_FILE: &str = "worker.seed";
 const LEDGER_FILE: &str = "provision.sqlite3";
 const SNAPSHOT_PATH: &str = "/api/v1/provision/snapshot";
-const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
+const MAX_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 const POLL_SECONDS: u64 = 5;
 const MAX_BACKOFF_SECONDS: u64 = 60;
 const STATE_ERROR: &str = "provisioning state is unavailable or has invalid permissions";
@@ -80,13 +81,7 @@ fn run(mode: Mode) -> Result<(), &'static str> {
     let key_path = dir.join(KEY_FILE);
     if mode == Mode::Init {
         let key = init_identity(&dir, &key_path).map_err(|_| STATE_ERROR)?;
-        let public: String = key
-            .verifying_key()
-            .as_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        println!("{public}");
+        println!("{}", OwnerKeyCommitment::from_public_key(&key.public_key()));
         return Ok(());
     }
 
@@ -175,25 +170,23 @@ fn numeric_id(text: &str) -> Option<u64> {
     (id != 0 && id.to_string() == text).then_some(id)
 }
 
-fn parse_host_key(text: &str) -> Option<VerifyingKey> {
-    if text.len() != 64
+fn parse_host_key(text: &str) -> Option<PublicKey> {
+    if text.len() != PUBLIC_KEY_LEN * 2
         || !text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
         return None;
     }
-    let mut bytes = [0; 32];
+    let mut bytes = vec![0; PUBLIC_KEY_LEN];
     for (i, pair) in text.as_bytes().chunks_exact(2).enumerate() {
         bytes[i] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
     }
-    let public = PublicKey::from_slice(&bytes).ok()?;
-    VerifyingKey::from_bytes(public.as_bytes()).ok()
+    PublicKey::from_slice(&bytes).ok()
 }
 
 fn effective_uid() -> io::Result<u32> {
-    // Match the host identity and controller state checks on supported Linux.
-    Ok(fs::metadata("/proc/self")?.uid())
+    Ok(rustix::process::geteuid().as_raw())
 }
 
 fn state_directory() -> Result<PathBuf, &'static str> {
@@ -231,17 +224,17 @@ fn private_file(path: &Path, write: bool) -> io::Result<File> {
     Ok(file)
 }
 
-fn read_identity(path: &Path) -> io::Result<SigningKey> {
+fn read_identity(path: &Path) -> io::Result<HostIdentity> {
     let mut file = private_file(path, false)?;
-    let mut seed = Zeroizing::new([0; 32]);
+    let mut seed = Zeroizing::new([0; SEED_LEN]);
     file.read_exact(seed.as_mut())?;
     if file.read(&mut [0])? != 0 {
         return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
-    Ok(SigningKey::from_bytes(&seed))
+    HostIdentity::from_seed(&seed).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
 }
 
-fn init_identity(dir: &Path, path: &Path) -> io::Result<SigningKey> {
+fn init_identity(dir: &Path, path: &Path) -> io::Result<HostIdentity> {
     match read_identity(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         result => return result,
@@ -254,7 +247,7 @@ fn init_identity(dir: &Path, path: &Path) -> io::Result<SigningKey> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let mut seed = Zeroizing::new([0; 32]);
+    let mut seed = Zeroizing::new([0; SEED_LEN]);
     getrandom::fill(seed.as_mut()).map_err(|_| io::Error::other("entropy unavailable"))?;
     let mut file = OpenOptions::new()
         .write(true)
@@ -275,8 +268,8 @@ fn init_identity(dir: &Path, path: &Path) -> io::Result<SigningKey> {
 
 struct SnapshotClient {
     endpoint: String,
-    key: SigningKey,
-    host: VerifyingKey,
+    key: HostIdentity,
+    host: PublicKey,
 }
 
 impl SnapshotClient {
@@ -344,7 +337,7 @@ fn snapshot_command(endpoint: &str) -> Command {
 }
 
 fn post_snapshot(endpoint: &str, request: &[u8]) -> Result<Vec<u8>, Error> {
-    if request.len() > 4096 {
+    if request.len() > 16384 {
         return Err(Error::InvalidConfiguration);
     }
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -586,7 +579,8 @@ mod tests {
 
     #[test]
     fn authority_requires_the_exact_signed_intent() {
-        let key = SigningKey::from_bytes(&[19; 32]);
+        let key = HostIdentity::from_seed(&Zeroizing::new([19; SEED_LEN])).unwrap();
+        let other = HostIdentity::from_seed(&Zeroizing::new([20; SEED_LEN])).unwrap();
         let intent = Intent {
             id: [1; 32],
             route_id: [2; 32],
@@ -612,20 +606,18 @@ mod tests {
             &expected,
             std::slice::from_ref(&expected)
         ));
-        assert!(!exact_current(
-            &intent,
-            &expected,
-            &[intent.sign(&SigningKey::from_bytes(&[20; 32]))],
-        ));
+        assert!(!exact_current(&intent, &expected, &[intent.sign(&other)],));
     }
 
     #[test]
     fn rejects_weak_or_noncanonical_host_keys_and_ids() {
-        let key = SigningKey::from_bytes(&[19; 32]).verifying_key();
+        let key = HostIdentity::from_seed(&Zeroizing::new([19; SEED_LEN]))
+            .unwrap()
+            .public_key();
         let public: String = key.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(parse_host_key(&public), Some(key));
         assert!(parse_host_key(&public.to_ascii_uppercase()).is_none());
-        assert!(parse_host_key(&"00".repeat(32)).is_none());
+        assert!(parse_host_key(&"00".repeat(PUBLIC_KEY_LEN)).is_none());
         assert_eq!(numeric_id("47"), Some(47));
         for id in ["", "0", "047", "+47", "47.0", " 47"] {
             assert_eq!(numeric_id(id), None);
@@ -646,17 +638,12 @@ mod tests {
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let key = dir.join(KEY_FILE);
         let link = dir.join("link");
-        let fixture_seed = [42; 32];
+        let fixture_seed = Zeroizing::new([42; SEED_LEN]);
         let mut file = private_file(&key, true).unwrap();
-        file.write_all(&fixture_seed).unwrap();
-        assert_eq!(
-            read_identity(&key).unwrap().verifying_key(),
-            SigningKey::from_bytes(&fixture_seed).verifying_key(),
-        );
-        assert_eq!(
-            init_identity(&dir, &key).unwrap().verifying_key(),
-            SigningKey::from_bytes(&fixture_seed).verifying_key(),
-        );
+        file.write_all(fixture_seed.as_slice()).unwrap();
+        let expected_pk = HostIdentity::from_seed(&fixture_seed).unwrap().public_key();
+        assert_eq!(read_identity(&key).unwrap().public_key(), expected_pk);
+        assert_eq!(init_identity(&dir, &key).unwrap().public_key(), expected_pk);
         symlink(&key, &link).unwrap();
         assert!(read_identity(&link).is_err());
         file.set_permissions(fs::Permissions::from_mode(0o640))

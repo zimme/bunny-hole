@@ -540,7 +540,9 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
         None => reserved,
     };
     let provision = match config.provision_public_key {
-        Some(key) if key != state.identity.public_key() => Some(provision::Poller::new(key)),
+        Some(key) if !key.matches(&state.identity.public_key()) => {
+            Some(provision::Poller::new(key))
+        }
         Some(_) => return Err(io::Error::other("worker key must be independent")),
         None => None,
     };

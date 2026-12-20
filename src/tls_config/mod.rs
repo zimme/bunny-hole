@@ -1,4 +1,7 @@
-//! Shared rustls configuration for the QUIC and WSS transports.
+//! Shared rustls TLS 1.3 configuration with hybrid post-quantum key exchange
+//! (`X25519MLKEM768` preferred, classical `X25519` / `secp256r1` fallback).
+
+mod pq_kx;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::sync::Arc;
@@ -17,6 +20,21 @@ pub(crate) fn client(
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.alpn_protocols = vec![alpn.to_vec()];
+    config.resumption = rustls::client::Resumption::disabled();
+    config.enable_early_data = false;
+    Ok(config)
+}
+
+/// Shared TLS 1.3 HTTPS/1.1 client configuration (no session resumption or 0-RTT).
+pub(crate) fn https_client_config(
+    roots: rustls::RootCertStore,
+) -> Result<rustls::ClientConfig, &'static str> {
+    let mut config = rustls::ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| "TLS 1.3 unavailable")?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
     config.resumption = rustls::client::Resumption::disabled();
     config.enable_early_data = false;
     Ok(config)
@@ -43,9 +61,15 @@ pub(crate) fn server(
     Ok(config)
 }
 
-/// ring has no post-quantum key exchange, so rustls marks its provider deprecated.
-/// Classical X25519/secp256r1 groups are used deliberately (see the dependency review).
+/// `ring` provides AEAD/signatures/classical KX while `pq_kx::X25519_MLKEM768`
+/// supplies pure-Rust FIPS 203 hybrid post-quantum key exchange.
 #[allow(deprecated)]
 pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider.kx_groups = vec![
+        &pq_kx::X25519_MLKEM768,
+        rustls::crypto::ring::kx_group::X25519,
+        rustls::crypto::ring::kx_group::SECP256R1,
+    ];
+    Arc::new(provider)
 }

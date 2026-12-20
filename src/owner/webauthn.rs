@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use super::OwnerError;
 use super::cbor::{self, Value};
 use super::proof::CeremonyId;
-use crate::identity::PublicKey;
+use crate::identity::Ed25519PublicKey;
 
 pub const COSE_ES256: i64 = -7;
 pub const COSE_EDDSA: i64 = -8;
@@ -194,7 +194,7 @@ impl CredentialKey {
             COSE_ES256 => {
                 p256::ecdsa::VerifyingKey::from_sec1_bytes(&key).is_ok() && key.len() == 65
             }
-            COSE_EDDSA => PublicKey::from_slice(&key).is_ok(),
+            COSE_EDDSA => Ed25519PublicKey::from_slice(&key).is_ok(),
             _ => false,
         };
         if !valid {
@@ -216,7 +216,7 @@ impl CredentialKey {
             }
             COSE_EDDSA => {
                 let (Ok(key), Ok(signature)) = (
-                    PublicKey::from_slice(&self.key),
+                    Ed25519PublicKey::from_slice(&self.key),
                     <&[u8; 64]>::try_from(signature),
                 ) else {
                     return false;

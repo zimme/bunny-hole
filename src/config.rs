@@ -10,7 +10,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use crate::identity::{PublicKey, descriptor::is_canonical_origin};
+use crate::identity::{OwnerKeyCommitment, descriptor::is_canonical_origin};
 
 pub const API_KEY: &str = "BUNNY_HOLE_PROVISION_API_KEY";
 pub const API_KEY_FILE: &str = "BUNNY_HOLE_PROVISION_API_KEY_FILE";
@@ -24,8 +24,8 @@ pub const STATE_DIR: &str = "BUNNY_HOLE_STATE_DIR";
 pub const MANAGEMENT_LISTEN: &str = "BUNNY_HOLE_MANAGEMENT_LISTEN";
 pub const APPLICATION_LISTEN: &str = "BUNNY_HOLE_APPLICATION_LISTEN";
 pub const CONTROL_SOCKET: &str = "BUNNY_HOLE_CONTROL_SOCKET";
-/// Owner Ed25519 public key as 64 lowercase hex digits. The private key stays offline
-/// in a human-operated client (A03).
+/// SHA-256 commitment to the hybrid offline owner key as 64 lowercase hex digits.
+/// The private key stays offline in a human-operated client (A03).
 pub const OWNER_PUBLIC_KEY: &str = "BUNNY_HOLE_OWNER_PUBLIC_KEY";
 pub const PUBLIC_TCP_PORTS: &str = "BUNNY_HOLE_PUBLIC_TCP_PORTS";
 pub const PUBLIC_UDP_PORTS: &str = "BUNNY_HOLE_PUBLIC_UDP_PORTS";
@@ -160,7 +160,7 @@ pub struct HostConfig {
     pub domain: String,
     pub trusted_http_zone: Option<String>,
     pub integrated: Option<IntegratedConfig>,
-    pub provision_public_key: Option<PublicKey>,
+    pub provision_public_key: Option<OwnerKeyCommitment>,
     pub state_dir: PathBuf,
     /// Dashboard, API and connector upgrade listener.
     pub management_listen: SocketAddr,
@@ -169,8 +169,8 @@ pub struct HostConfig {
     /// Explicit operator opt-in for approved routes on a non-loopback HTTP listener.
     pub public_http: bool,
     pub websocket_hosts: BTreeSet<String>,
-    /// Offline owner key that authorizes recovery and owner commands.
-    pub owner_public_key: PublicKey,
+    /// Offline owner key commitment that authorizes recovery and owner commands.
+    pub owner_public_key: OwnerKeyCommitment,
     /// Direct QUIC endpoint. Disabled unless a complete credential mode is supplied.
     pub quic: Option<QuicHostConfig>,
 }
@@ -551,7 +551,7 @@ fn socket(
         .map_err(|_| ConfigError::Invalid(key, Invalid::NotSocketAddress))
 }
 
-fn public_key(key: &'static str, value: &str) -> Result<PublicKey, ConfigError> {
+fn public_key(key: &'static str, value: &str) -> Result<OwnerKeyCommitment, ConfigError> {
     let invalid = ConfigError::Invalid(key, Invalid::NotPublicKey);
     if value.len() != 64
         || !value
@@ -564,7 +564,7 @@ fn public_key(key: &'static str, value: &str) -> Result<PublicKey, ConfigError> 
     for (i, out) in bytes.iter_mut().enumerate() {
         *out = u8::from_str_radix(&value[2 * i..2 * i + 2], 16).map_err(|_| invalid.clone())?;
     }
-    PublicKey::from_slice(&bytes).map_err(|_| invalid)
+    Ok(OwnerKeyCommitment::from_bytes(bytes))
 }
 
 fn valid_domain(value: &str) -> bool {

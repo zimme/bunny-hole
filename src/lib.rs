@@ -24,6 +24,7 @@ pub mod transport;
 pub mod udp;
 pub mod wss;
 
+pub(crate) mod fs_private;
 mod shutdown;
 mod tls_config;
 

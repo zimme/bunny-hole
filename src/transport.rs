@@ -81,22 +81,22 @@ const OPTIONAL_SLACK: u32 = 64;
 /// (3 bytes of field header each). A hostname is at most 253 bytes, a viewer 16.
 const fn kind_payload_max(kind: u8) -> u32 {
     match kind {
-        1 => 8,                            // Hello
-        2 => 22,                           // HelloAck
-        3 | 4 => 11,                       // Ping, Pong
-        5 => 11 + 11 + 4 + (3 + 253) + 19, // StreamOpen
-        6 | 8 => 15,                       // StreamClose, AssociationClose
-        7 => 27,                           // AssociationOpen
-        9 => 4,                            // Close
-        10 => 19 + 35 + 7,                 // Challenge
-        11 => 19 + 35 + 7 + 7 + 67,        // Authenticate
-        12 => 19 + 11 + 7 + 67,            // Admission
+        1 => 8,                                     // Hello
+        2 => 22,                                    // HelloAck
+        3 | 4 => 11,                                // Ping, Pong
+        5 => 11 + 11 + 4 + (3 + 253) + 19,          // StreamOpen
+        6 | 8 => 15,                                // StreamClose, AssociationClose
+        7 => 27,                                    // AssociationOpen
+        9 => 4,                                     // Close
+        10 => 19 + 35 + 7,                          // Challenge
+        11 => 19 + (3 + 1984) + 7 + 7 + (3 + 3373), // Authenticate
+        12 => 19 + 11 + 7 + (3 + 3373),             // Admission
         _ => 0,
     }
 }
 
 /// Smallest permitted `max_control_frame_bytes`: every legitimate control frame fits.
-pub const MIN_CONTROL_FRAME_BYTES: u32 = kind_payload_max(5);
+pub const MIN_CONTROL_FRAME_BYTES: u32 = kind_payload_max(11);
 
 /// Effective payload cap for a kind: the configured cap and the per-kind cap.
 fn payload_cap(kind: u8, limits: &Limits) -> u32 {
@@ -603,6 +603,16 @@ impl fmt::Debug for Viewer {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct Opaque<const N: usize>(pub [u8; N]);
 
+/// Fixed-size heap-allocated handshake bytes (hybrid key or signature). Redacted in `Debug`.
+#[derive(Clone, Eq, PartialEq)]
+pub struct OpaqueBox<const N: usize>(pub Box<[u8; N]>);
+
+impl<const N: usize> fmt::Debug for OpaqueBox<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OpaqueBox<{N}>(<redacted>)")
+    }
+}
+
 impl<const N: usize> fmt::Debug for Opaque<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Opaque<{N}>(<redacted>)")
@@ -685,17 +695,17 @@ pub enum Message {
     /// connector's own per-session limits (zero datagram bytes without datagrams).
     Authenticate {
         enrollment: Opaque<16>,
-        device_key: Opaque<32>,
+        device_key: OpaqueBox<{ crate::identity::PUBLIC_KEY_LEN }>,
         max_streams: u32,
         max_datagram_bytes: u32,
-        signature: Opaque<64>,
+        signature: OpaqueBox<{ crate::identity::SIGNATURE_LEN }>,
     },
     /// Host to connector: the host-signed, single-use admission for this connection.
     Admission {
         session: SessionId,
         generation: Generation,
         expires_in_ms: u32,
-        signature: Opaque<64>,
+        signature: OpaqueBox<{ crate::identity::SIGNATURE_LEN }>,
     },
 }
 
@@ -993,6 +1003,18 @@ impl<'a> Fields<'a> {
             .map_err(|_| FrameError::InvalidValue(t))
     }
 
+    fn boxed_bytes<const N: usize>(&self, t: u8) -> Result<Box<[u8; N]>, FrameError> {
+        let slice = self.req(t)?;
+        if slice.len() != N {
+            return Err(FrameError::InvalidValue(t));
+        }
+        let mut out = vec![0u8; N];
+        out.copy_from_slice(slice);
+        out.into_boxed_slice()
+            .try_into()
+            .map_err(|_| FrameError::InvalidValue(t))
+    }
+
     fn id<T>(&self, t: u8, make: fn(u64) -> Result<T, IdError>) -> Result<T, FrameError> {
         make(self.u64(t)?).map_err(|_| FrameError::InvalidValue(t))
     }
@@ -1211,10 +1233,10 @@ fn decode_fields(kind: u8, payload: &[u8]) -> Result<Message, FrameError> {
             f.allow(&[ENROLLMENT, DEVICE_KEY, MAX_STREAMS, MAX_DATAGRAM, SIGNATURE])?;
             Ok(Message::Authenticate {
                 enrollment: Opaque(f.bytes(ENROLLMENT)?),
-                device_key: Opaque(f.bytes(DEVICE_KEY)?),
+                device_key: OpaqueBox(f.boxed_bytes(DEVICE_KEY)?),
                 max_streams: f.u32(MAX_STREAMS)?,
                 max_datagram_bytes: f.u32(MAX_DATAGRAM)?,
-                signature: Opaque(f.bytes(SIGNATURE)?),
+                signature: OpaqueBox(f.boxed_bytes(SIGNATURE)?),
             })
         }
         kind::ADMISSION => {
@@ -1224,7 +1246,7 @@ fn decode_fields(kind: u8, payload: &[u8]) -> Result<Message, FrameError> {
                     .map_err(|_| FrameError::InvalidValue(SESSION))?,
                 generation: f.id(GENERATION, Generation::new)?,
                 expires_in_ms: f.u32(EXPIRES)?,
-                signature: Opaque(f.bytes(SIGNATURE)?),
+                signature: OpaqueBox(f.boxed_bytes(SIGNATURE)?),
             })
         }
         other => Err(FrameError::UnknownKind(other)),
@@ -1337,10 +1359,10 @@ pub fn encode_frame(message: &Message, limits: &Limits) -> Result<Vec<u8>, Frame
             signature,
         } => {
             put(&mut p, ENROLLMENT, &enrollment.0)?;
-            put(&mut p, DEVICE_KEY, &device_key.0)?;
+            put(&mut p, DEVICE_KEY, device_key.0.as_slice())?;
             put(&mut p, MAX_STREAMS, &max_streams.to_be_bytes())?;
             put(&mut p, MAX_DATAGRAM, &max_datagram_bytes.to_be_bytes())?;
-            put(&mut p, SIGNATURE, &signature.0)?;
+            put(&mut p, SIGNATURE, signature.0.as_slice())?;
             kind::AUTHENTICATE
         }
         Message::Admission {
@@ -1352,7 +1374,7 @@ pub fn encode_frame(message: &Message, limits: &Limits) -> Result<Vec<u8>, Frame
             put(&mut p, SESSION, session.as_bytes())?;
             put(&mut p, GENERATION, &generation.get().to_be_bytes())?;
             put(&mut p, EXPIRES, &expires_in_ms.to_be_bytes())?;
-            put(&mut p, SIGNATURE, &signature.0)?;
+            put(&mut p, SIGNATURE, signature.0.as_slice())?;
             kind::ADMISSION
         }
     };

@@ -32,10 +32,7 @@ pub(super) fn registration(
     state: &Path,
 ) -> Result<(Descriptor, EnrollmentId, crate::identity::HostIdentity), &'static str> {
     let dir = state.join("pairing");
-    let meta = fs::symlink_metadata(&dir).map_err(|_| STATE)?;
-    if !meta.is_dir() || meta.mode() & 0o077 != 0 || Some(meta.uid()) != effective_uid() {
-        return Err(STATE);
-    }
+    crate::fs_private::ensure_private_dir(&dir, false).map_err(|_| STATE)?;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -45,13 +42,13 @@ pub(super) fn registration(
     if !meta.is_file()
         || meta.mode() & 0o077 != 0
         || Some(meta.uid()) != effective_uid()
-        || meta.len() > 2048
+        || meta.len() > 8192
     {
         return Err(STATE);
     }
     let mut data = Vec::new();
-    file.take(2049).read_to_end(&mut data).map_err(|_| STATE)?;
-    if data.len() > 2048 {
+    file.take(8193).read_to_end(&mut data).map_err(|_| STATE)?;
+    if data.len() > 8192 {
         return Err(STATE);
     }
     let record: Registration = serde_json::from_slice(&data).map_err(|_| STATE)?;
@@ -103,7 +100,7 @@ pub(super) async fn query(
         &id,
         now,
     ));
-    let body = serde_json::json!({"devicePublicKey":hex(device.as_bytes()),"signature":hex(&signature),"issuedAt":now});
+    let body = serde_json::json!({"devicePublicKey":hex(device.as_bytes()),"signature":hex(signature.as_bytes()),"issuedAt":now});
     let reply = timeout(
         Duration::from_secs(10),
         exchange(

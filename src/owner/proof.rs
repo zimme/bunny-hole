@@ -243,11 +243,12 @@ pub fn webauthn_challenge(message: &[u8]) -> [u8; 32] {
 #[test]
 fn dashboard_enrollment_subject_matches_browser() {
     let id = EnrollmentId::parse("enr_00112233445566778899aabbccddeeff").unwrap();
-    let device = PublicKey::from_slice(&[
+    let mut raw = vec![0u8; crate::identity::PUBLIC_KEY_LEN];
+    raw[..32].copy_from_slice(&[
         255, 226, 21, 236, 34, 22, 21, 33, 96, 43, 12, 232, 195, 50, 185, 174, 36, 48, 199, 167,
         243, 218, 102, 95, 239, 120, 81, 103, 6, 104, 42, 220,
-    ])
-    .unwrap();
+    ]);
+    let device = PublicKey::from_slice(&raw).unwrap();
     let digest = ObjectDigest::enrollment_parts(&id, &device, "laptop", "41c9-1be2-2393-71a8");
     use crate::policy::{GrantScope, GrantSpec, Hostname, PortRange, approval_digest};
     let scopes = [
@@ -265,14 +266,14 @@ fn dashboard_enrollment_subject_matches_browser() {
     });
     assert_eq!(
         hex(crate::policy::access_extension_digest(digest, &id, &grants).as_bytes()),
-        "79a67414e3367be298e868deea3b15e27a5f4aee3b482d0c1472d274914cc9dc"
+        "2d21bc6412f59cad9e9ac0c60112dbb526b92ea4350bcf986e25f41640d96396"
     );
     assert_eq!(
         hex(approval_digest(digest, &id, &grants).as_bytes()),
-        "ca339e3a529ef925b9620c877ca61f52672644676295daec79d9aecb04e6142e"
+        "cccf9869ce52000ed59549adfac2b358e7fc57fb535ac91343780ca06c6c918f"
     );
     assert_eq!(
         hex(digest.as_bytes()),
-        "2116e527361e3986031ea8fa7747cf1da9d0834eaac0c8523db67451c59dfde4"
+        "fd2a8335ab379f0a0c044ec7b587a5ef5d628aa6b6c640e50c76d969cd0eee71"
     );
 }

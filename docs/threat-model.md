@@ -32,3 +32,19 @@ on each request when the owner must review the exact backend. Revoke the
 host grant to stop an existing route immediately. Editing the local file alone
 does not cancel active forwarding. After a connector process restart, private
 routes need a new controller reconciliation and host authorization.
+
+## Post-quantum posture
+
+- **Transport key exchange:** All Rust TLS 1.3 clients and servers (management HTTPS,
+  inner WSS TLS, QUIC, and native Bunny API calls) prefer hybrid `X25519MLKEM768`
+  (`0x11ec`, pure-Rust FIPS 203 ML-KEM-768 + X25519) with classical `X25519` and
+  `secp256r1` fallback. Bunny Pull Zones disable legacy TLS 1.0/1.1 (`tls_support = []`).
+- **Identities and signatures:** Host, device, descriptor, QUIC discovery bundle,
+  session handshake, provisioning intent, and offline owner keys use hybrid
+  `Ed25519 + ML-DSA-65` (FIPS 204): verification succeeds only when **both** strict
+  Ed25519 and ML-DSA-65 accept. Environment/Terraform/SQLite owner and worker
+  configuration store compact 64-hex SHA-256 commitments (`OwnerKeyCommitment`).
+- **Browser WebAuthn boundary:** Browser passkey assertions rely on standard browser
+  WebAuthn algorithms (`ES256` / `EdDSA` Ed25519), so passkey authentication remains
+  classical until browsers standardize post-quantum WebAuthn algorithms. The offline
+  owner recovery/bootstrap key is fully hybrid post-quantum.

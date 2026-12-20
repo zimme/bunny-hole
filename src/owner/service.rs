@@ -24,7 +24,7 @@ use super::webauthn::{
     MAX_CREDENTIAL_ID, RelyingParty, RequestOptions, verify_assertion, verify_registration,
 };
 use super::{CommandSigner, OwnerError, VerifiedOwnerCommand};
-use crate::identity::{Entropy, PublicKey, push_bytes};
+use crate::identity::{Entropy, OfflineOwnerProof, OwnerKeyCommitment, PublicKey, push_bytes};
 use crate::store::{Store, StoreError, Tx};
 
 /// Seconds a ceremony challenge stays valid.
@@ -139,10 +139,10 @@ pub struct AuditRecord {
     pub revision: Option<u64>,
 }
 
-/// Owner access for one host: the bound owner key and the exact relying party.
+/// Owner access for one host: the bound owner key commitment and the exact relying party.
 pub struct OwnerAuthority {
     host: PublicKey,
-    owner_key: PublicKey,
+    owner_key: OwnerKeyCommitment,
     rp: RelyingParty,
     user_id: [u8; 16],
     /// Finishes presenting an unknown, expired or consumed ceremony. Counted in
@@ -162,16 +162,16 @@ impl fmt::Debug for OwnerAuthority {
 }
 
 impl OwnerAuthority {
-    /// Bind the deployment owner key to the store. A changed key revokes every
-    /// passkey, session and pending challenge in one transaction.
+    /// Bind the deployment owner key commitment to the store. A changed key revokes
+    /// every passkey, session and pending challenge in one transaction.
     pub fn bootstrap(
         store: &mut Store,
-        owner_key: PublicKey,
+        owner_key: OwnerKeyCommitment,
         rp: RelyingParty,
         now: u64,
     ) -> Result<(Self, Bootstrap), OwnerError> {
-        let host = *store.host_key();
-        if owner_key == host {
+        let host = store.host_key().clone();
+        if owner_key.matches(&host) {
             return Err(OwnerError::OwnerKeyIsHostKey);
         }
         let now_sql = sql_time(now)?;
@@ -489,12 +489,12 @@ impl OwnerAuthority {
         &self,
         store: &mut Store,
         ceremony: &CeremonyId,
-        signature: &[u8; 64],
+        proof: &OfflineOwnerProof,
         now: u64,
     ) -> Result<VerifiedOwnerCommand, OwnerError> {
         self.finish(store, ceremony, now, |_, challenge| {
             expect(challenge, Purpose::Command, Verifier::OwnerKey)?;
-            self.verify_owner_key(challenge, signature)?;
+            self.verify_owner_key(challenge, proof)?;
             let scope = challenge.scope;
             Ok(move |conn: &Connection| {
                 command_verified(conn, now, None, &scope, CommandSigner::OwnerKey, None)
@@ -689,14 +689,14 @@ impl OwnerAuthority {
         &self,
         store: &mut Store,
         ceremony: &CeremonyId,
-        signature: &[u8; 64],
+        proof: &OfflineOwnerProof,
         now: u64,
         entropy: &mut dyn Entropy,
     ) -> Result<CreationOptions, OwnerError> {
         let now_sql = sql_time(now)?;
         self.finish(store, ceremony, now, |conn, challenge| {
             expect(challenge, Purpose::Recovery, Verifier::OwnerKey)?;
-            self.verify_owner_key(challenge, signature)?;
+            self.verify_owner_key(challenge, proof)?;
             let (digest, revision) = credential_set(conn)?;
             if Some(digest) != challenge.scope.subject || revision != challenge.scope.revision {
                 return Err(OwnerError::StaleRevision);
@@ -765,11 +765,17 @@ impl OwnerAuthority {
     fn verify_owner_key(
         &self,
         challenge: &Challenge,
-        signature: &[u8; 64],
+        proof: &OfflineOwnerProof,
     ) -> Result<(), OwnerError> {
-        if !self
-            .owner_key
-            .verify(&challenge.message(&self.host), signature)
+        if !self.owner_key.matches(&proof.public_key) {
+            return Err(OwnerError::BadProof);
+        }
+        if proof.public_key == self.host {
+            return Err(OwnerError::OwnerKeyIsHostKey);
+        }
+        if !proof
+            .public_key
+            .verify(&challenge.message(&self.host), &proof.signature)
         {
             return Err(OwnerError::BadProof);
         }

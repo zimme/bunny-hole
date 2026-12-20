@@ -13,7 +13,7 @@ use hyper_util::rt::TokioIo;
 use std::{
     fs::{self, OpenOptions},
     io::{ErrorKind, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -21,7 +21,7 @@ use std::{
 use tokio::{net::TcpStream, time::timeout};
 use tokio_rustls::{
     TlsConnector,
-    rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
+    rustls::{RootCertStore, pki_types::ServerName},
 };
 
 const NETWORK: &str = "management HTTPS request failed";
@@ -54,12 +54,7 @@ pub(super) async fn exchange_bounded(
     let uri: Uri = url.parse().map_err(|_| NETWORK)?;
     let host = uri.host().ok_or(NETWORK)?;
     let server = ServerName::try_from(host.to_owned()).map_err(|_| NETWORK)?;
-    let mut tls = ClientConfig::builder_with_provider(crate::tls_config::provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|_| NETWORK)?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let tls = crate::tls_config::https_client_config(roots).map_err(|_| NETWORK)?;
     let stream = match address {
         Some(addr) => TcpStream::connect(addr).await,
         None => TcpStream::connect((host, uri.port_u16().unwrap_or(443))).await,
@@ -140,6 +135,9 @@ fn read_pin(dir: &Path, origin: &str) -> Result<Option<Descriptor>, &'static str
 // A crash can strand a private temporary file, but cannot publish a partial pin.
 // Hard-linking a pin also prevents concurrent first logins from overwriting trust.
 fn persist(dir: &Path, name: &str, data: &[u8], replace: bool) -> Result<(), &'static str> {
+    if replace {
+        return crate::fs_private::write_private_atomic(dir, name, data).map_err(|_| STATE);
+    }
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|_| STATE)?;
     let temp = dir.join(format!(".pairing-{}", hex(&random)));
@@ -152,12 +150,8 @@ fn persist(dir: &Path, name: &str, data: &[u8], replace: bool) -> Result<(), &'s
     let result = (|| -> std::io::Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
-        if replace {
-            fs::rename(&temp, dir.join(name))?;
-        } else {
-            fs::hard_link(&temp, dir.join(name))?;
-            fs::remove_file(&temp)?;
-        }
+        fs::hard_link(&temp, dir.join(name))?;
+        fs::remove_file(&temp)?;
         fs::File::open(dir)?.sync_all()
     })();
     if result.is_err() {
@@ -185,15 +179,7 @@ async fn pair(
     let url = discovery.primary_url();
     let origin = url.strip_suffix("/.well-known/bunny-hole").ok_or(PIN)?;
     let dir = state.join("pairing");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .map_err(|_| STATE)?;
-    let meta = fs::symlink_metadata(&dir).map_err(|_| STATE)?;
-    if !meta.is_dir() || meta.mode() & 0o077 != 0 || Some(meta.uid()) != effective_uid() {
-        return Err(STATE);
-    }
+    crate::fs_private::ensure_private_dir(&dir, true).map_err(|_| STATE)?;
     let pin = read_pin(&dir, origin)?;
     if pin.is_none()
         && (dir
@@ -232,7 +218,7 @@ async fn pair(
         .as_secs();
     let label = "cli";
     let signature = device.sign(&enrollment_request_message(host, &key, label, now));
-    let body = serde_json::json!({"devicePublicKey":hex(key.as_bytes()),"label":label,"signature":hex(&signature),"issuedAt":now});
+    let body = serde_json::json!({"devicePublicKey":hex(key.as_bytes()),"label":label,"signature":hex(signature.as_bytes()),"issuedAt":now});
     let reply = timeout(
         Duration::from_secs(10),
         exchange(

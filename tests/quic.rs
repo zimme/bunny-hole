@@ -1036,9 +1036,10 @@ async fn a_stalled_server_side_handshake_times_out_and_frees_its_slot() {
         ..QuicOptions::default()
     };
     let env = Env::with_options(short, options);
-    // Only the client's Initial and its Retry-validated resend reach the server: the
-    // handshake never completes.
-    let relay = relay_limited(env.addr, 2).await;
+    // With hybrid X25519MLKEM768 ClientHello (~1216B key share), each QUIC Initial
+    // flight spans 2 datagrams: allow both the initial flight and its Retry-validated
+    // resend to reach the server so it holds the pending slot and stalls.
+    let relay = relay_limited(env.addr, 4).await;
     let stalled = env.connector.connect(relay.addr, "localhost");
     let probe = async {
         tokio::time::sleep(Duration::from_millis(100)).await;

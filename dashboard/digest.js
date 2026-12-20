@@ -12,7 +12,7 @@ function hexBytes(value) {
  * @param {import('./types').Enrollment} e
  */
 export async function digest(e) {
-  if (!/^[0-9a-f]{64}$/.test(e.devicePublicKey)) throw Error("Invalid device public key.");
+  if (!/^[0-9a-f]{3968}$/.test(e.devicePublicKey)) throw Error("Invalid device public key.");
   const te = new TextEncoder(),
     fields = [
       idBytes(e.id, "enr_"),

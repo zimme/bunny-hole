@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use ed25519_dalek::{Signer, SigningKey};
+use zeroize::Zeroizing;
 
 use super::*;
-use crate::identity::{EntropyUnavailable, enrollment_request_message, status_request_message};
+use crate::identity::{
+    EntropyUnavailable, HostIdentity, SEED_LEN, enrollment_request_message, status_request_message,
+};
 use crate::store::{BootstrapError, HostState, open_host_state};
 
 const NOW: u64 = 1_800_000_000;
@@ -56,24 +58,17 @@ fn start(dir: &Path, seed: u32) -> HostState {
     open_host_state(dir, &mut Seeded(seed), Duration::from_millis(100)).unwrap()
 }
 
-fn device(n: u8) -> (SigningKey, PublicKey) {
-    let key = SigningKey::from_bytes(&[n; 32]);
-    let public = PublicKey::from_slice(key.verifying_key().as_bytes()).unwrap();
+fn device(n: u8) -> (HostIdentity, PublicKey) {
+    let key = HostIdentity::from_seed(&Zeroizing::new([n; SEED_LEN])).unwrap();
+    let public = key.public_key();
     (key, public)
 }
 
 fn request(host: &PublicKey, n: u8, label: &str, at: u64) -> VerifiedEnrollmentRequest {
     let (key, public) = device(n);
     let message = enrollment_request_message(host, &public, label, at);
-    VerifiedEnrollmentRequest::verify(
-        host,
-        public.as_bytes(),
-        label,
-        at,
-        &key.sign(&message).to_bytes(),
-        at,
-    )
-    .unwrap()
+    VerifiedEnrollmentRequest::verify(host, public.as_bytes(), label, at, &key.sign(&message), at)
+        .unwrap()
 }
 
 fn enroll(state: &mut HostState, n: u8, at: u64) -> EnrollmentView {
@@ -144,7 +139,7 @@ fn schema_enforces_foreign_keys_and_refuses_newer_versions() {
 fn interrupted_transactions_leave_no_partial_write() {
     let dir = TempDir::new("rollback");
     let mut state = start(dir.path(), 1);
-    let insert = "INSERT INTO enrollments (id, public_key, label, status, created_at, expires_at) VALUES (zeroblob(16), zeroblob(32), 'x', 'pending', 1, 2)";
+    let insert = "INSERT INTO enrollments (id, public_key, label, status, created_at, expires_at) VALUES (zeroblob(16), zeroblob(1984), 'x', 'pending', 1, 2)";
     let failed: Result<(), StoreError> = state.store.transaction(|tx| {
         tx.connection()
             .execute(insert, [])
@@ -389,7 +384,7 @@ fn duplicate_request_cannot_update_key_or_reactivate_revoked_device() {
         public.as_bytes(),
         view.id,
         at,
-        &key.sign(&message).to_bytes(),
+        &key.sign(&message),
         at,
     )
     .unwrap();

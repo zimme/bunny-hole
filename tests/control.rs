@@ -146,11 +146,12 @@ fn check_registration(
     descriptor: &Descriptor,
     first: bool,
 ) {
-    use bunny_hole::identity::{PublicKey, enrollment_request_message, verification_phrase};
-    use ed25519_dalek::{Signer, SigningKey};
+    use bunny_hole::identity::{
+        HostIdentity, SEED_LEN, enrollment_request_message, verification_phrase,
+    };
     use std::time::{SystemTime, UNIX_EPOCH};
-    let device = SigningKey::from_bytes(&[29; 32]);
-    let key = PublicKey::from_slice(device.verifying_key().as_bytes()).unwrap();
+    let device = HostIdentity::from_seed(&zeroize::Zeroizing::new([29; SEED_LEN])).unwrap();
+    let key = device.public_key();
     let hex = |bytes: &[u8]| {
         bytes
             .iter()
@@ -168,7 +169,7 @@ fn check_registration(
         "laptop",
         now,
     ));
-    let payload=serde_json::json!({"devicePublicKey":hex(key.as_bytes()),"label":"laptop","issuedAt":now,"signature":hex(&signature.to_bytes())}).to_string();
+    let payload=serde_json::json!({"devicePublicKey":hex(key.as_bytes()),"label":"laptop","issuedAt":now,"signature":hex(signature.as_bytes())}).to_string();
     let send_post = |addr, path: &str, body: &str| {
         let reply = send(
             addr,
@@ -187,7 +188,7 @@ fn check_registration(
         payload.replace("laptop", "secret"),
         payload.replacen('{', "{\"label\":\"secret\",", 1),
         payload.replacen('{', "{\"extra\":\"secret\",", 1),
-        " ".repeat(2049),
+        " ".repeat(16385),
     ] {
         let (status, error) = post(management, &malformed);
         assert_eq!(status, 400);
@@ -204,21 +205,21 @@ fn check_registration(
     use bunny_hole::identity::{EnrollmentId, status_request_message};
     let id = EnrollmentId::parse(view["id"].as_str().unwrap()).unwrap();
     let path = format!("/api/v1/enrollments/{id}/status");
-    let proof = |signer: &SigningKey, id: &EnrollmentId| {
-        let pubkey = PublicKey::from_slice(signer.verifying_key().as_bytes()).unwrap();
+    let proof = |signer: &HostIdentity, id: &EnrollmentId| {
+        let pubkey = signer.public_key();
         let sig = signer.sign(&status_request_message(
             &descriptor.host_key,
             &pubkey,
             id,
             now,
         ));
-        serde_json::json!({"devicePublicKey":hex(pubkey.as_bytes()),"issuedAt":now,"signature":hex(&sig.to_bytes())}).to_string()
+        serde_json::json!({"devicePublicKey":hex(pubkey.as_bytes()),"issuedAt":now,"signature":hex(sig.as_bytes())}).to_string()
     };
     assert_eq!(
         send_post(management, &path, &proof(&device, &id)),
         (200, body.clone())
     );
-    let foreign = SigningKey::from_bytes(&[30; 32]);
+    let foreign = HostIdentity::from_seed(&zeroize::Zeroizing::new([30; SEED_LEN])).unwrap();
     assert_eq!(send_post(management, &path, &proof(&foreign, &id)).0, 404);
     let unknown = EnrollmentId::parse("enr_00000000000000000000000000000000").unwrap();
     assert_eq!(

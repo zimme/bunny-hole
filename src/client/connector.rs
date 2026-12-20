@@ -10,10 +10,10 @@ use crate::{
 
 struct Device(HostIdentity);
 impl DeviceSigner for Device {
-    fn device_key(&self) -> [u8; 32] {
-        *self.0.public_key().as_bytes()
+    fn device_key(&self) -> crate::identity::PublicKey {
+        self.0.public_key()
     }
-    fn sign_proof(&self, message: &[u8]) -> [u8; 64] {
+    fn sign_proof(&self, message: &[u8]) -> crate::identity::Signature {
         self.0.sign(message)
     }
 }
@@ -115,7 +115,7 @@ pub(super) async fn run_at_transport(
     );
     let limits = Limits::default();
     let auth = ConnectorAuthenticator::new(
-        pin.host_key,
+        pin.host_key.clone(),
         enrollment,
         Device(key),
         limits,

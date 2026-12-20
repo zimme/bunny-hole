@@ -511,7 +511,10 @@ fn exercise_publication(delayed: bool) {
     runner.json(issued_forced);
     runner.output(0, CNAME);
     runner.output(0, "404");
-    let key = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+    let key = bunny_hole::identity::HostIdentity::from_seed(&zeroize::Zeroizing::new(
+        [8; bunny_hole::identity::SEED_LEN],
+    ))
+    .unwrap();
     let ledger = Ledger::in_memory().unwrap();
     let signed = intent.sign(&key);
     if delayed {
@@ -520,7 +523,7 @@ fn exercise_publication(delayed: bool) {
                 &config,
                 &ledger,
                 &signed,
-                &key.verifying_key(),
+                &key.public_key(),
                 &mut provider,
                 &mut Approved,
                 99
@@ -534,7 +537,7 @@ fn exercise_publication(delayed: bool) {
                 &config,
                 &ledger,
                 &signed,
-                &key.verifying_key(),
+                &key.public_key(),
                 &mut provider,
                 &mut Approved,
                 now

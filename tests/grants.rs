@@ -14,6 +14,7 @@ use bunny_hole::identity::{
     EnrollmentId, Entropy, EntropyUnavailable, PublicKey, VerifiedEnrollmentRequest,
     enrollment_request_message,
 };
+use bunny_hole::identity::{HostIdentity, OfflineOwnerProof, OwnerKeyCommitment, SEED_LEN};
 use bunny_hole::owner::{
     Assertion, Attestation, CreationOptions, ObjectDigest, OwnerAction, OwnerAuthority,
     RelyingParty, VerifiedOwnerCommand, WriteSession,
@@ -28,7 +29,6 @@ use bunny_hole::policy::{
 };
 use bunny_hole::routes::{LEASE_SECONDS, QUARANTINE_SECONDS, ReservationState};
 use bunny_hole::store::{EnrollmentView, HostState, Store, open_host_state};
-use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 
 const NOW: u64 = 1_800_000_000;
@@ -84,12 +84,24 @@ impl Drop for TempDir {
     }
 }
 
-fn owner_key() -> SigningKey {
-    SigningKey::from_bytes(&[9; 32])
+fn owner_key() -> HostIdentity {
+    HostIdentity::from_seed(&zeroize::Zeroizing::new([9; SEED_LEN])).unwrap()
 }
 
-fn public(key: &SigningKey) -> PublicKey {
-    PublicKey::from_slice(key.verifying_key().as_bytes()).unwrap()
+fn owner_commitment() -> OwnerKeyCommitment {
+    OwnerKeyCommitment::from_public_key(&owner_key().public_key())
+}
+
+fn owner_proof(message: &[u8]) -> OfflineOwnerProof {
+    let key = owner_key();
+    OfflineOwnerProof {
+        public_key: key.public_key(),
+        signature: key.sign(message),
+    }
+}
+
+fn public(key: &HostIdentity) -> PublicKey {
+    key.public_key()
 }
 
 fn name(text: &str) -> Hostname {
@@ -139,7 +151,7 @@ impl Host {
         let mut state = open_host_state(&state_dir, &mut Constant(7), BUSY).unwrap();
         let rp = RelyingParty::for_management_host(RP_ID).unwrap();
         let (owner, _) =
-            OwnerAuthority::bootstrap(&mut state.store, public(&owner_key()), rp, NOW).unwrap();
+            OwnerAuthority::bootstrap(&mut state.store, owner_commitment(), rp, NOW).unwrap();
         Self {
             _dir: dir,
             state_dir,
@@ -181,9 +193,9 @@ impl Host {
             .owner
             .begin_key_command(store, action, subject, revision, now, &mut self.ids)
             .unwrap();
-        let signature = owner_key().sign(&request.message(&host)).to_bytes();
+        let proof = owner_proof(&request.message(&host));
         self.owner
-            .finish_key_command(store, &request.ceremony, &signature, now)
+            .finish_key_command(store, &request.ceremony, &proof, now)
             .unwrap()
     }
 
@@ -205,7 +217,7 @@ impl Host {
     }
 
     fn enroll(&mut self, seed: u8, now: u64) -> Device {
-        let key = SigningKey::from_bytes(&[seed; 32]);
+        let key = HostIdentity::from_seed(&zeroize::Zeroizing::new([seed; SEED_LEN])).unwrap();
         let device = public(&key);
         let host = self.host_key();
         let message = enrollment_request_message(&host, &device, "laptop", now);
@@ -214,7 +226,7 @@ impl Host {
             device.as_bytes(),
             "laptop",
             now,
-            &key.sign(&message).to_bytes(),
+            &key.sign(&message),
             now,
         )
         .unwrap();
@@ -485,9 +497,9 @@ impl Host {
             .owner
             .begin_recovery(store, now, &mut self.ids)
             .unwrap();
-        let signature = owner_key().sign(&request.message(&host)).to_bytes();
+        let proof = owner_proof(&request.message(&host));
         self.owner
-            .finish_recovery(store, &request.ceremony, &signature, now, &mut self.ids)
+            .finish_recovery(store, &request.ceremony, &proof, now, &mut self.ids)
             .unwrap()
     }
 
@@ -2153,7 +2165,7 @@ fn policy_survives_restart() {
 fn a_version_two_database_upgrades_with_zero_revisions() {
     let dir = TempDir::new("upgrade");
     let path = dir.0.join("host.sqlite3");
-    let host = public(&SigningKey::from_bytes(&[40; 32]));
+    let host = public(&HostIdentity::from_seed(&zeroize::Zeroizing::new([40; SEED_LEN])).unwrap());
     {
         use std::os::unix::fs::OpenOptionsExt;
         fs::OpenOptions::new()
@@ -2176,7 +2188,7 @@ fn a_version_two_database_upgrades_with_zero_revisions() {
         conn.execute(
             "INSERT INTO enrollments (id, public_key, label, status, created_at)
              VALUES (zeroblob(16), ?1, 'laptop', 'active', 1)",
-            [[3u8; 32].as_slice()],
+            [[3u8; bunny_hole::identity::PUBLIC_KEY_LEN].as_slice()],
         )
         .unwrap();
     }
@@ -3701,9 +3713,9 @@ fn trusted_http_quota_expiry_and_revocation_are_durable() {
 fn trusted_http_approval_digest_matches_the_dashboard_vectors() {
     let enrollment = EnrollmentId::parse("enr_00112233445566778899aabbccddeeff").unwrap();
     let identity = ObjectDigest([
-        0x21, 0x16, 0xe5, 0x27, 0x36, 0x1e, 0x39, 0x86, 0x03, 0x1e, 0xa8, 0xfa, 0x77, 0x47, 0xcf,
-        0x1d, 0xa9, 0xd0, 0x83, 0x4e, 0xaa, 0xc0, 0xc8, 0x52, 0x3d, 0xb6, 0x74, 0x51, 0xc5, 0x9d,
-        0xfd, 0xe4,
+        0xfd, 0x2a, 0x83, 0x35, 0xab, 0x37, 0x9f, 0x0a, 0x0c, 0x04, 0x4e, 0xc7, 0xb5, 0x87, 0xa5,
+        0xef, 0x5d, 0x62, 0x8a, 0xa6, 0xb6, 0xc6, 0x40, 0xe5, 0x0c, 0x76, 0xd9, 0x69, 0xcd, 0x0e,
+        0xee, 0x71,
     ]);
     let terms = TrustedHttpSpec {
         zone: name("dev.example.com"),
@@ -3723,11 +3735,11 @@ fn trusted_http_approval_digest_matches_the_dashboard_vectors() {
     };
     assert_eq!(
         hex(pending),
-        "e23302c9bc272d947fb6c17ddf13a6f45da52978ca9046bead597546fa122d97"
+        "853c7351defd83733123b342087a6281a2995c202ee802d6a51435b547e15ced"
     );
     assert_eq!(
         hex(active),
-        "b6f50e1eebb2900317b6a4eebbee232114386c43744e98a9378e53eabd0c96df"
+        "66aa7eebde9a77232dbd73f50a910d09a58ec5d72a31bd7762c69eb61d5919ff"
     );
 }
 

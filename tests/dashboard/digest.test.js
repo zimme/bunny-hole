@@ -4,7 +4,7 @@ import { digest, enrollmentApprovalDigest, grantCreationDigest, grantDigest, rou
 
 const enrollment = {
   id: 'enr_00112233445566778899aabbccddeeff',
-  devicePublicKey: 'ffe215ec22161521602b0ce8c332b9ae2430c7a7f3da665fef78516706682adc',
+  devicePublicKey: 'ffe215ec22161521602b0ce8c332b9ae2430c7a7f3da665fef78516706682adc' + '00'.repeat(1952),
   label: 'laptop',
   verificationPhrase: '41c9-1be2-2393-71a8',
 };
@@ -24,7 +24,7 @@ const route = {
 };
 
 test('enrollment command subject matches the Rust canonical digest', async () => {
-  const expected = '2116e527361e3986031ea8fa7747cf1da9d0834eaac0c8523db67451c59dfde4';
+  const expected = 'fd2a8335ab379f0a0c044ec7b587a5ef5d628aa6b6c640e50c76d969cd0eee71';
   assert.equal(await digest(enrollment), expected);
   assert.notEqual(await digest({ ...enrollment, label: 'other' }), expected);
 });
@@ -32,10 +32,10 @@ test('enrollment command subject matches the Rust canonical digest', async () =>
 test('approval binds the enrollment and ordered exact grants in one subject', async () => {
   const http = { ...grant, scope: { protocol: 'http', hostname: 'app.example.com' } };
   const tcp = { ...grant, scope: { protocol: 'tcp', ports: { first: 8000, last: 8000 } } };
-  const expected = 'ca339e3a529ef925b9620c877ca61f52672644676295daec79d9aecb04e6142e';
+  const expected = 'cccf9869ce52000ed59549adfac2b358e7fc57fb535ac91343780ca06c6c918f';
   assert.equal(await enrollmentApprovalDigest(enrollment, [http, tcp]), expected);
   assert.equal(await enrollmentApprovalDigest(enrollment, [http, tcp], true),
-    '79a67414e3367be298e868deea3b15e27a5f4aee3b482d0c1472d274914cc9dc');
+    '2d21bc6412f59cad9e9ac0c60112dbb526b92ea4350bcf986e25f41640d96396');
   assert.equal(await enrollmentApprovalDigest(enrollment, []), await digest(enrollment));
   for (const grants of [[tcp, http], [http], [http, { ...tcp, persistent: true }]]) {
     assert.notEqual(await enrollmentApprovalDigest(enrollment, grants), expected);
@@ -73,17 +73,17 @@ test('route decision digest binds destination, public route, policy and device',
 
 test('approval rejects malformed keys and enrollment IDs before requesting a proof', async () => {
   await assert.rejects(digest({ ...enrollment, id: 'dev_' + '01'.repeat(16) }), /identifier/);
-  for (const devicePublicKey of ['gg'.repeat(32), '01'.repeat(31), enrollment.devicePublicKey + '0']) {
+  for (const devicePublicKey of ['gg'.repeat(1984), '01'.repeat(1983), enrollment.devicePublicKey + '0']) {
     await assert.rejects(digest({ ...enrollment, devicePublicKey }), /public key/);
   }
 });
 
 test('zone approval binds limits and distinguishes extensions using the Rust vectors', async () => {
   const terms = { zone: 'dev.example.com', maxLifetimeSeconds: 3600, quota: 1, expiresAt: 1800000000 };
-  const expected = 'e23302c9bc272d947fb6c17ddf13a6f45da52978ca9046bead597546fa122d97';
+  const expected = '853c7351defd83733123b342087a6281a2995c202ee802d6a51435b547e15ced';
   assert.equal(await enrollmentApprovalDigest(enrollment, [], false, terms), expected);
   assert.equal(await enrollmentApprovalDigest(enrollment, [], true, terms),
-    'b6f50e1eebb2900317b6a4eebbee232114386c43744e98a9378e53eabd0c96df');
+    '66aa7eebde9a77232dbd73f50a910d09a58ec5d72a31bd7762c69eb61d5919ff');
   for (const change of [{zone: 'other.example.com'}, {quota: 2}, {expiresAt: 1800000001}, {maxLifetimeSeconds: 60}]) {
     assert.notEqual(await enrollmentApprovalDigest(enrollment, [], false, {...terms, ...change}), expected);
   }

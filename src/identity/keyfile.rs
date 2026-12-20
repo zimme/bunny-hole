@@ -1,12 +1,12 @@
-//! Host signing key file: `<state>/host.key`, mode 0600, `BHK1` followed by the
-//! 32-byte Ed25519 seed. Creation is exclusive and atomic: the seed is written and
-//! synced to a private temporary file, then hard-linked into place, which fails if
-//! any key already exists. A reader therefore never sees a partial key, and two
-//! concurrent first starts agree on one key. An existing key is never replaced.
-//! Once a key is loaded, temporary files abandoned by an interrupted creation are
-//! removed. The key is opened without following symlinks and checked through the
-//! opened descriptor: a regular file, mode 0600 or stricter, owned by this process's
-//! effective user.
+//! Host signing key file: `<state>/host.key`, mode 0600, `BHK2` followed by the
+//! 64-byte hybrid seed (32-byte Ed25519 seed + 32-byte ML-DSA-65 seed). Creation is
+//! exclusive and atomic: the seed is written and synced to a private temporary file,
+//! then hard-linked into place, which fails if any key already exists. A reader
+//! therefore never sees a partial key, and two concurrent first starts agree on one
+//! key. An existing key is never replaced. Once a key is loaded, temporary files
+//! abandoned by an interrupted creation are removed. The key is opened without
+//! following symlinks and checked through the opened descriptor: a regular file,
+//! mode 0600 or stricter, owned by this process's effective user.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -16,11 +16,13 @@ use std::path::Path;
 
 use zeroize::Zeroizing;
 
-use super::{Entropy, HostIdentity, hex};
+use crate::fs_private::effective_uid;
+
+use super::{Entropy, HostIdentity, SEED_LEN, hex};
 
 pub const KEY_FILE: &str = "host.key";
-const MAGIC: &[u8; 4] = b"BHK1";
-const LEN: usize = 36;
+const MAGIC: &[u8; 4] = b"BHK2";
+const LEN: usize = 4 + SEED_LEN;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IdentityError {
@@ -77,7 +79,7 @@ pub fn load_or_create(
         }
         other => return other,
     }
-    let mut seed = Zeroizing::new([0u8; 32]);
+    let mut seed = Zeroizing::new([0u8; SEED_LEN]);
     entropy
         .fill(seed.as_mut())
         .map_err(|_| IdentityError::EntropyUnavailable)?;
@@ -132,11 +134,6 @@ fn remove_abandoned(dir: &Path) -> Result<(), IdentityError> {
     Ok(())
 }
 
-/// Use the effective UID even on systems without procfs.
-pub(crate) fn effective_uid() -> Option<u32> {
-    Some(rustix::process::geteuid().as_raw())
-}
-
 #[test]
 fn effective_identity_matches_the_kernel_file_owner() {
     let mut random = [0; 16];
@@ -152,7 +149,7 @@ fn effective_identity_matches_the_kernel_file_owner() {
     assert_eq!(effective_uid(), Some(file.metadata().unwrap().uid()));
 }
 
-fn write_private(path: &Path, seed: &[u8; 32]) -> std::io::Result<()> {
+fn write_private(path: &Path, seed: &[u8; SEED_LEN]) -> std::io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -199,7 +196,7 @@ fn load(path: &Path) -> Result<HostIdentity, IdentityError> {
     if filled != LEN || &contents[..4] != MAGIC {
         return Err(IdentityError::Corrupt);
     }
-    let mut seed = Zeroizing::new([0u8; 32]);
+    let mut seed = Zeroizing::new([0u8; SEED_LEN]);
     seed.copy_from_slice(&contents[4..LEN]);
     HostIdentity::from_seed(&seed).map_err(|_| IdentityError::Corrupt)
 }

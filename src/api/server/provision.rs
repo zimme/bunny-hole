@@ -5,7 +5,7 @@ use super::{
     enrollment::{error, reply},
 };
 use crate::{
-    identity::{HostIdentity, PublicKey},
+    identity::{HostIdentity, OwnerKeyCommitment, PublicKey},
     policy::RequestId,
     provision::{Intent, Operation, authenticate_poll, signed_snapshot},
 };
@@ -21,17 +21,17 @@ use std::{
 };
 
 pub(super) struct Poller {
-    worker: PublicKey,
+    worker: OwnerKeyCommitment,
     used: Mutex<HashMap<[u8; 32], u64>>,
 }
 impl Poller {
-    pub(super) fn new(worker: PublicKey) -> Self {
+    pub(super) fn new(worker: OwnerKeyCommitment) -> Self {
         Self {
             worker,
             used: Default::default(),
         }
     }
-    fn authenticate(&self, body: &[u8], host: PublicKey, now: u64) -> Option<[u8; 32]> {
+    fn authenticate(&self, body: &[u8], host: &PublicKey, now: u64) -> Option<[u8; 32]> {
         let (nonce, expires) = authenticate_poll(body, self.worker, host, now)?;
         let mut used = self.used.lock().ok()?;
         used.retain(|_, until| *until >= now);
@@ -58,14 +58,15 @@ pub(super) async fn poll(site: &Management, req: Request<Incoming>) -> Response<
     {
         return error(400, "invalid");
     }
-    let Ok(data) = Limited::new(req.into_body(), 512).collect().await else {
+    let Ok(data) = Limited::new(req.into_body(), 16384).collect().await else {
         return error(400, "invalid");
     };
     let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return error(503, "unavailable");
     };
     let now = now.as_secs();
-    let Some(nonce) = poller.authenticate(&data.to_bytes(), site.identity.public_key(), now) else {
+    let Some(nonce) = poller.authenticate(&data.to_bytes(), &site.identity.public_key(), now)
+    else {
         return error(403, "unauthorized");
     };
     let identity = site.identity.clone();
@@ -150,13 +151,17 @@ mod tests {
     use super::*;
     #[test]
     fn replay_is_refused_even_inside_clock_window() {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
-        let host = ed25519_dalek::SigningKey::from_bytes(&[21; 32]).verifying_key();
-        let public = PublicKey::from_slice(host.as_bytes()).unwrap();
-        let poller = Poller::new(PublicKey::from_slice(key.verifying_key().as_bytes()).unwrap());
-        let bytes = crate::provision::snapshot_request(&key, &host, [1; 32], 100);
-        assert!(poller.authenticate(&bytes, public, 100).is_some());
-        assert!(poller.authenticate(&bytes, public, 101).is_none());
+        let key =
+            HostIdentity::from_seed(&zeroize::Zeroizing::new([19; crate::identity::SEED_LEN]))
+                .unwrap();
+        let host =
+            HostIdentity::from_seed(&zeroize::Zeroizing::new([21; crate::identity::SEED_LEN]))
+                .unwrap();
+        let public = host.public_key();
+        let poller = Poller::new(OwnerKeyCommitment::from_public_key(&key.public_key()));
+        let bytes = crate::provision::snapshot_request(&key, &public, [1; 32], 100);
+        assert!(poller.authenticate(&bytes, &public, 100).is_some());
+        assert!(poller.authenticate(&bytes, &public, 101).is_none());
     }
 
     #[test]
@@ -176,9 +181,13 @@ mod tests {
         const ZONE: &str = "apps.example.test";
         const APP: &str = "api.apps.example.test";
 
-        let host = HostIdentity::from_seed(&zeroize::Zeroizing::new([20; 32])).unwrap();
-        let key = ed25519_dalek::SigningKey::from_bytes(&[21; 32]);
-        let device = PublicKey::from_slice(key.verifying_key().as_bytes()).unwrap();
+        let host =
+            HostIdentity::from_seed(&zeroize::Zeroizing::new([20; crate::identity::SEED_LEN]))
+                .unwrap();
+        let key =
+            HostIdentity::from_seed(&zeroize::Zeroizing::new([21; crate::identity::SEED_LEN]))
+                .unwrap();
+        let device = key.public_key();
         let enrollment = EnrollmentId([11; 16]);
         let mut suffix = [0; 12];
         getrandom::fill(&mut suffix).unwrap();

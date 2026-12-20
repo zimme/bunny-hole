@@ -11,6 +11,10 @@ use bunny_hole::identity::descriptor::{
     ConnectorEndpoint, Descriptor, DescriptorError, MAX_DESCRIPTOR_BYTES, Transport,
 };
 use bunny_hole::identity::{
+    ED25519_PUBLIC_KEY_LEN, ED25519_SIGNATURE_LEN, HostIdentity, PUBLIC_KEY_LEN, SEED_LEN,
+    SIGNATURE_LEN, Signature,
+};
+use bunny_hole::identity::{
     EnrollmentId, Entropy, EntropyUnavailable, IdentityError, KEY_FILE, KeyError, PublicKey,
     REQUEST_LIFETIME, RequestError, VerifiedEnrollmentRequest, VerifiedStatusQuery,
     enrollment_request_message, host_fingerprint, load_or_create, status_request_message,
@@ -21,8 +25,8 @@ use bunny_hole::store::{
     PENDING_LIFETIME, Store, StoreError, open_host_state,
 };
 use curve25519_dalek::scalar::Scalar;
-use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha512};
+use zeroize::Zeroizing;
 
 const NOW: u64 = 1_800_000_000;
 const BUSY: Duration = Duration::from_millis(100);
@@ -82,9 +86,9 @@ fn start(dir: &Path, seed: u32) -> HostState {
     open_host_state(dir, &mut Seeded(seed), BUSY).unwrap()
 }
 
-fn device(n: u8) -> (SigningKey, PublicKey) {
-    let key = SigningKey::from_bytes(&[n; 32]);
-    let public = PublicKey::from_slice(key.verifying_key().as_bytes()).unwrap();
+fn device(n: u8) -> (HostIdentity, PublicKey) {
+    let key = HostIdentity::from_seed(&Zeroizing::new([n; SEED_LEN])).unwrap();
+    let public = key.public_key();
     (key, public)
 }
 
@@ -102,7 +106,7 @@ fn enroll_request(
         public.as_bytes(),
         label,
         issued_at,
-        &key.sign(&message).to_bytes(),
+        &key.sign(&message),
         now,
     )
 }
@@ -115,14 +119,7 @@ fn status_query(
 ) -> Result<VerifiedStatusQuery, RequestError> {
     let (key, public) = device(n);
     let message = status_request_message(host, &public, &id, now);
-    VerifiedStatusQuery::verify(
-        host,
-        public.as_bytes(),
-        id,
-        now,
-        &key.sign(&message).to_bytes(),
-        now,
-    )
+    VerifiedStatusQuery::verify(host, public.as_bytes(), id, now, &key.sign(&message), now)
 }
 
 fn mode(path: &Path) -> u32 {
@@ -187,7 +184,7 @@ fn interrupted_or_exposed_identity_is_never_regenerated() {
     // A partial key left by an interrupted non-atomic writer.
     let dir = TempDir::new("partial");
     let key = dir.path().join(KEY_FILE);
-    fs::write(&key, b"BHK1short").unwrap();
+    fs::write(&key, b"BHK2short").unwrap();
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
     for may_create in [true, false] {
         assert_eq!(
@@ -195,7 +192,7 @@ fn interrupted_or_exposed_identity_is_never_regenerated() {
             IdentityError::Corrupt
         );
     }
-    assert_eq!(fs::read(&key).unwrap(), b"BHK1short");
+    assert_eq!(fs::read(&key).unwrap(), b"BHK2short");
 
     // Over-long, wrong magic and exposed permissions.
     let good = TempDir::new("good");
@@ -251,7 +248,7 @@ fn abandoned_temporary_key_files_are_removed_on_startup() {
     let dir = TempDir::new("cleanup-create");
     fs::write(
         dir.path().join(".host.key.00000000000000aa.tmp"),
-        b"BHK1partial",
+        b"BHK2partial",
     )
     .unwrap();
     load_or_create(dir.path(), &mut Seeded(1), true).unwrap();
@@ -260,7 +257,7 @@ fn abandoned_temporary_key_files_are_removed_on_startup() {
     let key = fs::read(dir.path().join(KEY_FILE)).unwrap();
     fs::write(
         dir.path().join(".host.key.00000000000000bb.tmp"),
-        b"BHK1partial",
+        b"BHK2partial",
     )
     .unwrap();
     fs::write(dir.path().join("unrelated.tmp"), b"keep").unwrap();
@@ -457,7 +454,7 @@ fn fixture_descriptor(seed: u8, origin: &str) -> (PublicKey, Vec<u8>) {
     let dir = TempDir::new("fixture-host");
     let identity = load_or_create(dir.path(), &mut Constant(seed), true).unwrap();
     let key = identity.public_key();
-    let bytes = Descriptor::new(origin, key, endpoints())
+    let bytes = Descriptor::new(origin, key.clone(), endpoints())
         .unwrap()
         .sign(&identity)
         .unwrap();
@@ -537,7 +534,7 @@ fn valid_descriptor_fixture_verifies_with_pinned_key() {
     let bytes = fixture("descriptor-valid.hex");
     for pinned in [None, Some(&host)] {
         let descriptor = Descriptor::verify(&bytes, ORIGIN, pinned).unwrap();
-        assert_eq!(descriptor.protocol_version, 1);
+        assert_eq!(descriptor.protocol_version, 2);
         assert_eq!(descriptor.management_origin, ORIGIN);
         assert_eq!(descriptor.host_key, host);
         assert_eq!(descriptor.endpoints, endpoints());
@@ -560,10 +557,10 @@ fn tampered_descriptor_fixture_is_rejected() {
     let (impostor, _) = fixture_descriptor(8, ORIGIN);
     let mut swapped = fixture("descriptor-valid.hex");
     let at = swapped
-        .windows(32)
+        .windows(PUBLIC_KEY_LEN)
         .position(|w| w == host.as_bytes())
         .unwrap();
-    swapped[at..at + 32].copy_from_slice(impostor.as_bytes());
+    swapped[at..at + PUBLIC_KEY_LEN].copy_from_slice(impostor.as_bytes());
     assert_eq!(
         Descriptor::verify(&swapped, ORIGIN, None),
         Err(DescriptorError::BadSignature)
@@ -600,7 +597,7 @@ fn descriptor_encoding_is_bounded_and_canonical() {
         assert!(Descriptor::verify(&valid[..end], ORIGIN, None).is_err());
     }
     let mut trailing = valid.clone();
-    trailing.insert(valid.len() - 64, 0);
+    trailing.insert(valid.len() - SIGNATURE_LEN, 0);
     assert_eq!(
         Descriptor::verify(&trailing, ORIGIN, None),
         Err(DescriptorError::Malformed)
@@ -611,7 +608,7 @@ fn descriptor_encoding_is_bounded_and_canonical() {
     );
     // Protocol version follows the 2-byte length and 24-byte tag.
     let mut version = valid.clone();
-    version[27] = 2;
+    version[27] = 3;
     assert_eq!(
         Descriptor::verify(&version, ORIGIN, None),
         Err(DescriptorError::UnsupportedVersion)
@@ -625,7 +622,7 @@ fn descriptor_encoding_is_bounded_and_canonical() {
         "https://bunny-hole.example.com:0",
     ] {
         assert_eq!(
-            Descriptor::new(origin, host, endpoints()),
+            Descriptor::new(origin, host.clone(), endpoints()),
             Err(DescriptorError::InvalidOrigin),
             "{origin}"
         );
@@ -643,7 +640,7 @@ fn descriptor_encoding_is_bounded_and_canonical() {
         vec![wss("a.example.com/path")],
     ] {
         assert_eq!(
-            Descriptor::new(ORIGIN, host, list),
+            Descriptor::new(ORIGIN, host.clone(), list),
             Err(DescriptorError::InvalidEndpoint)
         );
     }
@@ -687,7 +684,7 @@ fn enrollment_is_pending_with_shared_phrase_and_fifteen_minute_deadline() {
     assert_eq!(view.created_at, NOW);
 
     // The connector derives the phrase from the descriptor's host key on its own.
-    let signed = Descriptor::new(ORIGIN, host, endpoints())
+    let signed = Descriptor::new(ORIGIN, host.clone(), endpoints())
         .unwrap()
         .sign(&state.identity)
         .unwrap();
@@ -773,14 +770,7 @@ fn replayed_request_is_idempotent_and_bounded_in_time() {
         NOW,
     ));
     assert_eq!(
-        VerifiedEnrollmentRequest::verify(
-            &host,
-            public.as_bytes(),
-            "laptop",
-            NOW,
-            &foreign.to_bytes(),
-            NOW
-        ),
+        VerifiedEnrollmentRequest::verify(&host, public.as_bytes(), "laptop", NOW, &foreign, NOW),
         Err(RequestError::BadSignature)
     );
     let verified_elsewhere = enroll_request(&other_host, 3, "laptop", NOW, NOW).unwrap();
@@ -798,31 +788,49 @@ fn malformed_keys_and_requests_are_rejected() {
     let state = start(dir.path(), 1);
     let host = state.identity.public_key();
     assert_eq!(PublicKey::from_slice(&[]), Err(KeyError::Length));
-    assert_eq!(PublicKey::from_slice(&[9; 31]), Err(KeyError::Length));
-    assert_eq!(PublicKey::from_slice(&[9; 33]), Err(KeyError::Length));
-    let mut identity_point = [0u8; 32];
+    assert_eq!(
+        PublicKey::from_slice(&vec![9; PUBLIC_KEY_LEN - 1]),
+        Err(KeyError::Length)
+    );
+    assert_eq!(
+        PublicKey::from_slice(&vec![9; PUBLIC_KEY_LEN + 1]),
+        Err(KeyError::Length)
+    );
+    let (key, public) = device(1);
+    let mut identity_point = public.as_bytes().to_vec();
+    identity_point[..ED25519_PUBLIC_KEY_LEN].fill(0);
     identity_point[0] = 1;
     // p + 1 encodes y = 1 non-canonically.
-    let mut non_canonical = [u8::MAX; 32];
+    let mut non_canonical = public.as_bytes().to_vec();
+    non_canonical[..ED25519_PUBLIC_KEY_LEN].fill(u8::MAX);
     non_canonical[0] = 0xee;
     non_canonical[31] = 0x7f;
-    for bad in [identity_point, non_canonical, [0u8; 32]] {
+    let mut zero_ed = public.as_bytes().to_vec();
+    zero_ed[..ED25519_PUBLIC_KEY_LEN].fill(0);
+    for bad in [identity_point.clone(), non_canonical, zero_ed] {
         assert!(PublicKey::from_slice(&bad).is_err(), "{bad:?}");
     }
 
-    let (key, public) = device(1);
     let message = enrollment_request_message(&host, &public, "laptop", NOW);
-    let signature = key.sign(&message).to_bytes();
+    let signature = key.sign(&message);
     assert_eq!(
-        VerifiedEnrollmentRequest::verify(&host, &[1; 31], "laptop", NOW, &signature, NOW),
+        VerifiedEnrollmentRequest::verify(
+            &host,
+            &vec![1; PUBLIC_KEY_LEN - 1],
+            "laptop",
+            NOW,
+            &signature,
+            NOW
+        ),
         Err(RequestError::MalformedKey(KeyError::Length))
     );
     assert!(matches!(
         VerifiedEnrollmentRequest::verify(&host, &identity_point, "laptop", NOW, &signature, NOW),
         Err(RequestError::MalformedKey(_))
     ));
-    let mut flipped = signature;
-    flipped[0] ^= 1;
+    let mut flipped_bytes = *signature.as_bytes();
+    flipped_bytes[0] ^= 1;
+    let flipped = Signature::from_bytes(flipped_bytes);
     assert_eq!(
         VerifiedEnrollmentRequest::verify(&host, public.as_bytes(), "laptop", NOW, &flipped, NOW),
         Err(RequestError::BadSignature)
@@ -977,14 +985,7 @@ fn status_is_visible_only_to_the_requesting_key() {
     let other_id = EnrollmentId::parse("enr_0123456789abcdef0123456789abcdef").unwrap();
     let signature = key.sign(&status_request_message(&host, &public, &other_id, NOW));
     assert_eq!(
-        VerifiedStatusQuery::verify(
-            &host,
-            public.as_bytes(),
-            view.id,
-            NOW,
-            &signature.to_bytes(),
-            NOW
-        ),
+        VerifiedStatusQuery::verify(&host, public.as_bytes(), view.id, NOW, &signature, NOW),
         Err(RequestError::BadSignature)
     );
     assert_eq!(
@@ -995,7 +996,7 @@ fn status_is_visible_only_to_the_requesting_key() {
                 public.as_bytes(),
                 view.id,
                 NOW,
-                &key.sign(&message).to_bytes(),
+                &key.sign(&message),
                 NOW + REQUEST_LIFETIME,
             )
         }),
@@ -1056,7 +1057,7 @@ fn small_order_r_signature(seed: &[u8; 32], public: &PublicKey, message: &[u8]) 
     r[0] = 1;
     let mut hasher = Sha512::new();
     hasher.update(r);
-    hasher.update(public.as_bytes());
+    hasher.update(&public.as_bytes()[..ED25519_PUBLIC_KEY_LEN]);
     hasher.update(message);
     let mut wide = [0u8; 64];
     wide.copy_from_slice(&hasher.finalize());
@@ -1073,17 +1074,23 @@ fn small_order_r_signature_is_rejected() {
     let state = start(dir.path(), 1);
     let host = state.identity.public_key();
     let seed = [4u8; 32];
-    let public =
-        PublicKey::from_slice(SigningKey::from_bytes(&seed).verifying_key().as_bytes()).unwrap();
+    let (hybrid_key, public) = device(4);
     let message = enrollment_request_message(&host, &public, "laptop", NOW);
-    let forged = small_order_r_signature(&seed, &public, &message);
-    // The vector is a valid cofactorless signature, so only strictness rejects it.
-    let lenient = ed25519_dalek::VerifyingKey::from_bytes(public.as_bytes()).unwrap();
+    let forged_ed = small_order_r_signature(&seed, &public, &message);
+    // Keep the ML-DSA-65 half completely valid so only strict Ed25519 rejects it.
+    let mut forged_hybrid = *hybrid_key.sign(&message).as_bytes();
+    forged_hybrid[..ED25519_SIGNATURE_LEN].copy_from_slice(&forged_ed);
+    let forged = Signature::from_bytes(forged_hybrid);
+    // The vector is a valid cofactorless Ed25519 signature, so only strictness rejects it.
+    let ed_pk: [u8; 32] = public.as_bytes()[..ED25519_PUBLIC_KEY_LEN]
+        .try_into()
+        .unwrap();
+    let lenient = ed25519_dalek::VerifyingKey::from_bytes(&ed_pk).unwrap();
     assert!(
         ed25519_dalek::Verifier::verify(
             &lenient,
             &message,
-            &ed25519_dalek::Signature::from_bytes(&forged)
+            &ed25519_dalek::Signature::from_bytes(&forged_ed)
         )
         .is_ok()
     );
@@ -1101,21 +1108,22 @@ fn malleated_signature_with_non_canonical_s_is_rejected() {
     let host = state.identity.public_key();
     let (key, public) = device(5);
     let message = enrollment_request_message(&host, &public, "laptop", NOW);
-    let signature = key.sign(&message).to_bytes();
+    let signature = key.sign(&message);
     assert!(public.verify(&message, &signature));
     // S + L verifies the same equation but is not the canonical encoding.
     const L: [u8; 32] = [
         0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
         0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
     ];
-    let mut malleated = signature;
+    let mut malleated_bytes = *signature.as_bytes();
     let mut carry = 0u16;
     for i in 0..32 {
-        let sum = u16::from(malleated[32 + i]) + u16::from(L[i]) + carry;
-        malleated[32 + i] = sum as u8;
+        let sum = u16::from(malleated_bytes[32 + i]) + u16::from(L[i]) + carry;
+        malleated_bytes[32 + i] = sum as u8;
         carry = sum >> 8;
     }
     assert_eq!(carry, 0);
+    let malleated = Signature::from_bytes(malleated_bytes);
     assert_ne!(malleated, signature);
     assert!(!public.verify(&message, &malleated));
     assert_eq!(

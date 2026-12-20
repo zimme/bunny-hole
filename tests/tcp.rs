@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use bunny_hole::Consent;
 use bunny_hole::identity::{
-    Entropy, EntropyUnavailable, PublicKey, VerifiedEnrollmentRequest, enrollment_request_message,
+    Entropy, EntropyUnavailable, VerifiedEnrollmentRequest, enrollment_request_message,
 };
+use bunny_hole::identity::{HostIdentity, OfflineOwnerProof, OwnerKeyCommitment, SEED_LEN};
 use bunny_hole::owner::{ObjectDigest, OwnerAction, OwnerAuthority, RelyingParty};
 use bunny_hole::policy::{
     Authorization, Destination, GrantScope, GrantSpec, Hostname, OperationId, PortRange,
@@ -24,7 +25,6 @@ use bunny_hole::store::open_host_state;
 use bunny_hole::stream::{ReliableSession, ReliableStream};
 use bunny_hole::tcp::{TcpError, TcpTarget, forward_tcp};
 use bunny_hole::transport::{Capabilities, CloseReason, Generation, Limits, SessionId, Transport};
-use ed25519_dalek::{Signer, SigningKey};
 use rcgen::generate_simple_self_signed;
 use std::sync::Arc;
 use std::time::Instant;
@@ -77,21 +77,21 @@ fn authorization(address: SocketAddr) -> Authorization {
         Duration::from_millis(100),
     )
     .unwrap();
-    let owner_key = SigningKey::from_bytes(&[9; 32]);
-    let owner_public = PublicKey::from_slice(owner_key.verifying_key().as_bytes()).unwrap();
+    let owner_key = HostIdentity::from_seed(&zeroize::Zeroizing::new([9; SEED_LEN])).unwrap();
+    let owner_public = OwnerKeyCommitment::from_public_key(&owner_key.public_key());
     let rp = RelyingParty::for_management_host("bunny-hole.example.com").unwrap();
     let (mut owner, _) =
         OwnerAuthority::bootstrap(&mut state.store, owner_public, rp, NOW).unwrap();
     let host_public = state.identity.public_key();
-    let device_key = SigningKey::from_bytes(&[3; 32]);
-    let device_public = PublicKey::from_slice(device_key.verifying_key().as_bytes()).unwrap();
+    let device_key = HostIdentity::from_seed(&zeroize::Zeroizing::new([3; SEED_LEN])).unwrap();
+    let device_public = device_key.public_key();
     let enrollment_proof = enrollment_request_message(&host_public, &device_public, "test", NOW);
     let enrollment_request = VerifiedEnrollmentRequest::verify(
         &host_public,
         device_public.as_bytes(),
         "test",
         NOW,
-        &device_key.sign(&enrollment_proof).to_bytes(),
+        &device_key.sign(&enrollment_proof),
         NOW,
     )
     .unwrap();
@@ -115,9 +115,12 @@ fn authorization(address: SocketAddr) -> Authorization {
                 &mut EntropyCounter(40),
             )
             .unwrap();
-        let signature = owner_key.sign(&ceremony.message(&host_public)).to_bytes();
+        let proof = OfflineOwnerProof {
+            public_key: owner_key.public_key(),
+            signature: owner_key.sign(&ceremony.message(&host_public)),
+        };
         owner
-            .finish_key_command(store, &ceremony.ceremony, &signature, NOW)
+            .finish_key_command(store, &ceremony.ceremony, &proof, NOW)
             .unwrap()
     };
     let approval = command(

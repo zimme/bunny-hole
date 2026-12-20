@@ -1,7 +1,8 @@
 //! Offline owner operations. Only the public key and a short-lived first-passkey
 //! signature ever leave the operator's private directory.
 use crate::identity::{
-    OsEntropy, PublicKey, decode_hex, effective_uid, hex, host_fingerprint, load_or_create,
+    OfflineOwnerProof, OsEntropy, OwnerKeyCommitment, PUBLIC_KEY_LEN, PublicKey, decode_hex, hex,
+    host_fingerprint, load_or_create,
 };
 use crate::owner::{
     CHALLENGE_LIFETIME, CeremonyId, ObjectDigest, OwnerAction, ProofScope, Purpose,
@@ -9,8 +10,6 @@ use crate::owner::{
 };
 use serde::Deserialize;
 use std::{
-    fs,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -19,22 +18,13 @@ const INVALID: &str = "invalid or expired first passkey challenge";
 
 fn key(state: &Path, create: bool) -> Result<crate::identity::HostIdentity, &'static str> {
     let dir = state.join("offline-owner");
-    if create {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|_| STATE)?;
-    }
-    let meta = fs::symlink_metadata(&dir).map_err(|_| STATE)?;
-    if !meta.is_dir() || meta.mode() & 0o077 != 0 || Some(meta.uid()) != effective_uid() {
-        return Err(STATE);
-    }
+    crate::fs_private::ensure_private_dir(&dir, create).map_err(|_| STATE)?;
     load_or_create(&dir, &mut OsEntropy, create).map_err(|_| STATE)
 }
 
 pub fn initialize(state: &Path) -> Result<String, &'static str> {
-    Ok(hex(key(state, true)?.public_key().as_bytes()))
+    let public = key(state, true)?.public_key();
+    Ok(OwnerKeyCommitment::from_public_key(&public).to_string())
 }
 
 #[derive(Deserialize)]
@@ -53,13 +43,14 @@ pub fn authorize(
     line: &str,
     confirm: impl FnOnce(&str) -> bool,
 ) -> Result<String, &'static str> {
-    if line.len() > 2048 {
+    if line.len() > 8192 {
         return Err(INVALID);
     }
     let input: Challenge = serde_json::from_str(line).map_err(|_| INVALID)?;
     CeremonyId::parse(&input.ceremony).ok_or(INVALID)?;
-    let host = PublicKey::from_slice(&decode_hex::<32>(&input.host_key).ok_or(INVALID)?)
-        .map_err(|_| INVALID)?;
+    let host =
+        PublicKey::from_slice(&decode_hex::<PUBLIC_KEY_LEN>(&input.host_key).ok_or(INVALID)?)
+            .map_err(|_| INVALID)?;
     let nonce = decode_hex::<32>(&input.nonce).ok_or(INVALID)?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -83,10 +74,15 @@ pub fn authorize(
         subject: Some(subject),
         revision: 0,
     };
-    Ok(hex(&signer.sign(&owner_proof_message(
+    let signature = signer.sign(&owner_proof_message(
         &host,
         &scope,
         &nonce,
         input.expires_at,
-    ))))
+    ));
+    Ok(OfflineOwnerProof {
+        public_key: signer.public_key(),
+        signature,
+    }
+    .encode())
 }

@@ -8,15 +8,38 @@
 pub mod descriptor;
 mod keyfile;
 pub(crate) mod quic_discovery;
-pub(crate) use keyfile::effective_uid;
+pub(crate) use crate::fs_private::effective_uid;
 
 pub use keyfile::{IdentityError, KEY_FILE, load_or_create};
 
 use std::fmt;
+use std::sync::Arc;
 
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ed25519_dalek::{
+    Signature as Ed25519Signature, Signer as _, SigningKey as Ed25519SigningKey,
+    VerifyingKey as Ed25519VerifyingKey,
+};
+use ml_dsa::{
+    EncodedSignature as MlDsaEncodedSignature, EncodedVerifyingKey as MlDsaEncodedVerifyingKey,
+    MlDsa65, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey,
+    VerifyingKey as MlDsaVerifyingKey,
+};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
+
+/// Ed25519 component lengths in bytes.
+pub const ED25519_PUBLIC_KEY_LEN: usize = 32;
+pub const ED25519_SIGNATURE_LEN: usize = 64;
+/// ML-DSA-65 (FIPS 204) component lengths in bytes.
+pub const MLDSA65_PUBLIC_KEY_LEN: usize = 1952;
+pub const MLDSA65_SIGNATURE_LEN: usize = 3309;
+/// Hybrid Ed25519 + ML-DSA-65 encoded lengths in bytes.
+pub const PUBLIC_KEY_LEN: usize = ED25519_PUBLIC_KEY_LEN + MLDSA65_PUBLIC_KEY_LEN;
+pub const SIGNATURE_LEN: usize = ED25519_SIGNATURE_LEN + MLDSA65_SIGNATURE_LEN;
+/// Hybrid signing seed: 32-byte Ed25519 seed followed by 32-byte ML-DSA-65 seed.
+pub const SEED_LEN: usize = 64;
 
 /// Wall-clock source in Unix seconds. Tests inject a fake.
 pub trait Clock {
@@ -54,9 +77,88 @@ impl Clock for SystemClock {
     }
 }
 
-/// A validated Ed25519 public key: canonical encoding, not of small order.
+/// A validated Ed25519 public key used strictly for browser WebAuthn passkeys.
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
-pub struct PublicKey([u8; 32]);
+pub struct Ed25519PublicKey([u8; ED25519_PUBLIC_KEY_LEN]);
+
+impl Ed25519PublicKey {
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, KeyError> {
+        let bytes: [u8; ED25519_PUBLIC_KEY_LEN] = bytes.try_into().map_err(|_| KeyError::Length)?;
+        let key = Ed25519VerifyingKey::from_bytes(&bytes).map_err(|_| KeyError::Invalid)?;
+        if key.to_bytes() != bytes {
+            return Err(KeyError::Invalid);
+        }
+        if key.is_weak() {
+            return Err(KeyError::Weak);
+        }
+        Ok(Self(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; ED25519_PUBLIC_KEY_LEN] {
+        &self.0
+    }
+
+    pub fn verify(&self, message: &[u8], signature: &[u8; ED25519_SIGNATURE_LEN]) -> bool {
+        let Ok(key) = Ed25519VerifyingKey::from_bytes(&self.0) else {
+            return false;
+        };
+        key.verify_strict(message, &Ed25519Signature::from_bytes(signature))
+            .is_ok()
+    }
+}
+
+impl fmt::Debug for Ed25519PublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Ed25519PublicKey({})", hex(&self.0))
+    }
+}
+
+/// A hybrid Ed25519 + ML-DSA-65 signature (`ed25519[64] || mldsa65[3309]`).
+#[derive(Clone, Eq, PartialEq, Hash)]
+pub struct Signature(Box<[u8; SIGNATURE_LEN]>);
+
+impl Signature {
+    pub fn from_bytes(bytes: [u8; SIGNATURE_LEN]) -> Self {
+        Self(Box::new(bytes))
+    }
+
+    pub fn from_boxed(bytes: Box<[u8; SIGNATURE_LEN]>) -> Self {
+        Self(bytes)
+    }
+
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, KeyError> {
+        let mut out = Box::new([0u8; SIGNATURE_LEN]);
+        if bytes.len() != SIGNATURE_LEN {
+            return Err(KeyError::Length);
+        }
+        out.copy_from_slice(bytes);
+        Ok(Self(out))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; SIGNATURE_LEN] {
+        &self.0
+    }
+
+    pub fn into_bytes(self) -> Box<[u8; SIGNATURE_LEN]> {
+        self.0
+    }
+
+    pub fn to_vec(&self) -> Vec<u8> {
+        self.0.to_vec()
+    }
+}
+
+impl fmt::Debug for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let digest = Sha256::digest(self.0.as_slice());
+        write!(f, "Signature(sha256:{})", hex(&digest[..8]))
+    }
+}
+
+/// A validated hybrid Ed25519 + ML-DSA-65 public key (`ed25519[32] || mldsa65[1952]`).
+/// Both components are checked for canonical encoding; Ed25519 must not be weak.
+#[derive(Clone, Eq, PartialEq, Hash)]
+pub struct PublicKey(Arc<[u8; PUBLIC_KEY_LEN]>);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeyError {
@@ -67,15 +169,95 @@ pub enum KeyError {
 
 impl PublicKey {
     pub fn from_slice(bytes: &[u8]) -> Result<Self, KeyError> {
-        let bytes: [u8; 32] = bytes.try_into().map_err(|_| KeyError::Length)?;
-        let key = VerifyingKey::from_bytes(&bytes).map_err(|_| KeyError::Invalid)?;
+        if bytes.len() != PUBLIC_KEY_LEN {
+            return Err(KeyError::Length);
+        }
+        let ed_bytes: &[u8; ED25519_PUBLIC_KEY_LEN] = bytes[..ED25519_PUBLIC_KEY_LEN]
+            .try_into()
+            .map_err(|_| KeyError::Length)?;
+        let ed_key = Ed25519VerifyingKey::from_bytes(ed_bytes).map_err(|_| KeyError::Invalid)?;
         // Reject non-canonical point encodings: they decode but re-encode differently.
-        if key.to_bytes() != bytes {
+        if ed_key.to_bytes() != *ed_bytes {
             return Err(KeyError::Invalid);
         }
-        if key.is_weak() {
+        if ed_key.is_weak() {
             return Err(KeyError::Weak);
         }
+        let mldsa_bytes = &bytes[ED25519_PUBLIC_KEY_LEN..];
+        let mldsa_enc = MlDsaEncodedVerifyingKey::<MlDsa65>::try_from(mldsa_bytes)
+            .map_err(|_| KeyError::Length)?;
+        let mldsa_key = MlDsaVerifyingKey::<MlDsa65>::decode(&mldsa_enc);
+        if mldsa_key.encode().as_slice() != mldsa_bytes {
+            return Err(KeyError::Invalid);
+        }
+        let mut owned = Box::new([0u8; PUBLIC_KEY_LEN]);
+        owned.copy_from_slice(bytes);
+        Ok(Self(Arc::from(owned)))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; PUBLIC_KEY_LEN] {
+        &self.0
+    }
+
+    /// Hybrid verification of `message`: BOTH strict Ed25519 and ML-DSA-65
+    /// (empty context, FIPS 204) must accept their respective signature slices.
+    pub fn verify(&self, message: &[u8], signature: &Signature) -> bool {
+        let sig = signature.as_bytes();
+        let ed_bytes: &[u8; ED25519_PUBLIC_KEY_LEN] = self.0[..ED25519_PUBLIC_KEY_LEN]
+            .try_into()
+            .expect("32 bytes");
+        let ed_sig_bytes: &[u8; ED25519_SIGNATURE_LEN] =
+            sig[..ED25519_SIGNATURE_LEN].try_into().expect("64 bytes");
+        let ed_ok = Ed25519VerifyingKey::from_bytes(ed_bytes)
+            .map(|key| {
+                key.verify_strict(message, &Ed25519Signature::from_bytes(ed_sig_bytes))
+                    .is_ok()
+            })
+            .unwrap_or(false);
+
+        let mldsa_ok = (|| {
+            let pk_enc =
+                MlDsaEncodedVerifyingKey::<MlDsa65>::try_from(&self.0[ED25519_PUBLIC_KEY_LEN..])
+                    .ok()?;
+            let mldsa_key = MlDsaVerifyingKey::<MlDsa65>::decode(&pk_enc);
+            let sig_enc =
+                MlDsaEncodedSignature::<MlDsa65>::try_from(&sig[ED25519_SIGNATURE_LEN..]).ok()?;
+            let mldsa_sig = MlDsaSignature::<MlDsa65>::decode(&sig_enc)?;
+            Some(mldsa_key.verify_with_context(message, b"", &mldsa_sig))
+        })()
+        .unwrap_or(false);
+
+        ed_ok && mldsa_ok
+    }
+}
+
+impl fmt::Debug for PublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PublicKey({})", host_fingerprint(self))
+    }
+}
+
+const OWNER_KEY_TAG: &[u8] = b"bunny-hole/owner-key/v2";
+
+/// 32-byte SHA-256 commitment to a hybrid offline owner public key so env vars,
+/// Terraform configuration, and SQLite remain compact 64-hex values.
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub struct OwnerKeyCommitment([u8; 32]);
+
+impl OwnerKeyCommitment {
+    pub fn from_public_key(key: &PublicKey) -> Self {
+        let mut msg = Vec::with_capacity(OWNER_KEY_TAG.len() + 2 + PUBLIC_KEY_LEN);
+        push_bytes(&mut msg, OWNER_KEY_TAG);
+        msg.extend_from_slice(key.as_bytes());
+        Self(Sha256::digest(&msg).into())
+    }
+
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, KeyError> {
+        let bytes: [u8; 32] = bytes.try_into().map_err(|_| KeyError::Length)?;
         Ok(Self(bytes))
     }
 
@@ -83,42 +265,113 @@ impl PublicKey {
         &self.0
     }
 
-    /// Strict Ed25519 verification of `message` under this key.
-    pub fn verify(&self, message: &[u8], signature: &[u8; 64]) -> bool {
-        let Ok(key) = VerifyingKey::from_bytes(&self.0) else {
-            return false;
-        };
-        key.verify_strict(message, &Signature::from_bytes(signature))
-            .is_ok()
+    /// Constant-time check that `key` hashes to this commitment.
+    pub fn matches(&self, key: &PublicKey) -> bool {
+        let expected = Self::from_public_key(key);
+        let mut diff = 0u8;
+        for (a, b) in self.0.iter().zip(expected.0.iter()) {
+            diff |= a ^ b;
+        }
+        diff == 0
     }
 }
 
-impl fmt::Debug for PublicKey {
+impl fmt::Display for OwnerKeyCommitment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "PublicKey({})", hex(&self.0))
+        f.write_str(&hex(&self.0))
     }
 }
 
-/// The host's long-lived signing identity. Constructed only from a key file or a
-/// fresh random seed; the seed is zeroized on drop and never printed.
+impl fmt::Debug for OwnerKeyCommitment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OwnerKeyCommitment({})", hex(&self.0))
+    }
+}
+
+/// Offline owner key + hybrid signature carried as unpadded base64url in CLI
+/// bootstrap/enrollment responses (`public_key[1984] || signature[3373]`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OfflineOwnerProof {
+    pub public_key: PublicKey,
+    pub signature: Signature,
+}
+
+impl OfflineOwnerProof {
+    pub const BYTE_LEN: usize = PUBLIC_KEY_LEN + SIGNATURE_LEN;
+    /// Unpadded base64url length of `BYTE_LEN` (5357 bytes → 7143 chars).
+    pub const ENCODED_LEN: usize = (Self::BYTE_LEN * 4).div_ceil(3);
+
+    pub fn encode(&self) -> String {
+        let mut raw = Vec::with_capacity(Self::BYTE_LEN);
+        raw.extend_from_slice(self.public_key.as_bytes());
+        raw.extend_from_slice(self.signature.as_bytes());
+        URL_SAFE_NO_PAD.encode(raw)
+    }
+
+    pub fn decode(text: &str) -> Option<Self> {
+        if text.len() != Self::ENCODED_LEN {
+            return None;
+        }
+        let raw = URL_SAFE_NO_PAD.decode(text).ok()?;
+        if raw.len() != Self::BYTE_LEN || URL_SAFE_NO_PAD.encode(&raw) != text {
+            return None;
+        }
+        let public_key = PublicKey::from_slice(&raw[..PUBLIC_KEY_LEN]).ok()?;
+        let signature = Signature::from_slice(&raw[PUBLIC_KEY_LEN..]).ok()?;
+        Some(Self {
+            public_key,
+            signature,
+        })
+    }
+}
+
+/// A long-lived hybrid Ed25519 + ML-DSA-65 signing identity. Constructed only from
+/// a key file or a fresh random seed; seeds are zeroized on drop and never printed.
 pub struct HostIdentity {
-    key: SigningKey,
+    ed25519: Ed25519SigningKey,
+    mldsa: MlDsaSigningKey<MlDsa65>,
     public: PublicKey,
 }
 
 impl HostIdentity {
-    pub(crate) fn from_seed(seed: &Zeroizing<[u8; 32]>) -> Result<Self, KeyError> {
-        let key = SigningKey::from_bytes(seed);
-        let public = PublicKey::from_slice(key.verifying_key().as_bytes())?;
-        Ok(Self { key, public })
+    pub fn from_seed(seed: &Zeroizing<[u8; SEED_LEN]>) -> Result<Self, KeyError> {
+        let ed_seed: &[u8; 32] = seed[..32].try_into().expect("32 bytes");
+        let mldsa_seed_bytes: &[u8; 32] = seed[32..].try_into().expect("32 bytes");
+        let ed25519 = Ed25519SigningKey::from_bytes(ed_seed);
+        let mldsa_seed = Zeroizing::new(ml_dsa::Seed::from(*mldsa_seed_bytes));
+        let mldsa = MlDsaSigningKey::<MlDsa65>::from_seed(&mldsa_seed);
+        let mut public_bytes = Vec::with_capacity(PUBLIC_KEY_LEN);
+        public_bytes.extend_from_slice(ed25519.verifying_key().as_bytes());
+        public_bytes.extend_from_slice(mldsa.expanded_key().verifying_key().encode().as_slice());
+        let public = PublicKey::from_slice(&public_bytes)?;
+        Ok(Self {
+            ed25519,
+            mldsa,
+            public,
+        })
+    }
+
+    pub fn generate(entropy: &mut dyn Entropy) -> Result<Self, EntropyUnavailable> {
+        let mut seed = Zeroizing::new([0u8; SEED_LEN]);
+        entropy.fill(seed.as_mut())?;
+        Self::from_seed(&seed).map_err(|_| EntropyUnavailable)
     }
 
     pub fn public_key(&self) -> PublicKey {
-        self.public
+        self.public.clone()
     }
 
-    pub(crate) fn sign(&self, message: &[u8]) -> [u8; 64] {
-        self.key.sign(message).to_bytes()
+    pub fn sign(&self, message: &[u8]) -> Signature {
+        let mut out = Box::new([0u8; SIGNATURE_LEN]);
+        let ed_sig = self.ed25519.sign(message);
+        out[..ED25519_SIGNATURE_LEN].copy_from_slice(&ed_sig.to_bytes());
+        let mldsa_sig = self
+            .mldsa
+            .expanded_key()
+            .sign_deterministic(message, b"")
+            .expect("empty context is valid for ML-DSA-65");
+        out[ED25519_SIGNATURE_LEN..].copy_from_slice(mldsa_sig.encode().as_slice());
+        Signature::from_boxed(out)
     }
 }
 
@@ -131,13 +384,13 @@ impl fmt::Debug for HostIdentity {
     }
 }
 
-const FINGERPRINT_TAG: &[u8] = b"bunny-hole/host-fingerprint/v1";
+const FINGERPRINT_TAG: &[u8] = b"bunny-hole/host-fingerprint/v2";
 
 /// Full-length host key fingerprint for first-use trust confirmation (C02 shows it
 /// with the management origin): `sha256:` followed by 64 lowercase hex digits of
-/// SHA-256 over a purpose tag and the key.
+/// SHA-256 over a purpose tag and the hybrid key.
 pub fn host_fingerprint(host: &PublicKey) -> String {
-    let mut message = Vec::with_capacity(FINGERPRINT_TAG.len() + 34);
+    let mut message = Vec::with_capacity(FINGERPRINT_TAG.len() + 2 + PUBLIC_KEY_LEN);
     push_bytes(&mut message, FINGERPRINT_TAG);
     message.extend_from_slice(host.as_bytes());
     format!("sha256:{}", hex(&Sha256::digest(&message)))
@@ -159,13 +412,13 @@ impl fmt::Display for VerificationPhrase {
     }
 }
 
-const PHRASE_TAG: &[u8] = b"bunny-hole/verification-phrase/v1";
+const PHRASE_TAG: &[u8] = b"bunny-hole/verification-phrase/v2";
 
 /// Derive the phrase a human compares between the requesting terminal and the
 /// approval screen. Connector and host call this same pure function with the host
 /// key from the pinned descriptor and the device key, so it binds both.
 pub fn verification_phrase(host: &PublicKey, device: &PublicKey) -> VerificationPhrase {
-    let mut message = Vec::with_capacity(PHRASE_TAG.len() + 66);
+    let mut message = Vec::with_capacity(PHRASE_TAG.len() + 2 + 2 * PUBLIC_KEY_LEN);
     push_bytes(&mut message, PHRASE_TAG);
     message.extend_from_slice(host.as_bytes());
     message.extend_from_slice(device.as_bytes());
@@ -184,8 +437,8 @@ pub const MAX_LABEL: usize = 64;
 pub const MAX_SKEW: u64 = 60;
 pub const REQUEST_LIFETIME: u64 = 300;
 
-const ENROLL_TAG: &[u8] = b"bunny-hole/enrollment-request/v1";
-const STATUS_TAG: &[u8] = b"bunny-hole/enrollment-status/v1";
+const ENROLL_TAG: &[u8] = b"bunny-hole/enrollment-request/v2";
+const STATUS_TAG: &[u8] = b"bunny-hole/enrollment-status/v2";
 
 /// Device label: 1–64 bytes of printable ASCII without leading or trailing space.
 pub fn valid_label(label: &str) -> bool {
@@ -296,7 +549,7 @@ impl VerifiedEnrollmentRequest {
         device_key: &[u8],
         label: &str,
         issued_at: u64,
-        signature: &[u8; 64],
+        signature: &Signature,
         now: u64,
     ) -> Result<Self, RequestError> {
         let device = PublicKey::from_slice(device_key).map_err(RequestError::MalformedKey)?;
@@ -309,7 +562,7 @@ impl VerifiedEnrollmentRequest {
             return Err(RequestError::BadSignature);
         }
         Ok(Self {
-            host: *host,
+            host: host.clone(),
             device,
             label: label.to_owned(),
         })
@@ -334,7 +587,7 @@ impl VerifiedStatusQuery {
         device_key: &[u8],
         enrollment: EnrollmentId,
         issued_at: u64,
-        signature: &[u8; 64],
+        signature: &Signature,
         now: u64,
     ) -> Result<Self, RequestError> {
         let device = PublicKey::from_slice(device_key).map_err(RequestError::MalformedKey)?;
@@ -344,7 +597,7 @@ impl VerifiedStatusQuery {
             return Err(RequestError::BadSignature);
         }
         Ok(Self {
-            host: *host,
+            host: host.clone(),
             device,
             enrollment,
         })
@@ -382,4 +635,61 @@ pub(crate) fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
         *b = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_identity(byte: u8) -> HostIdentity {
+        HostIdentity::from_seed(&Zeroizing::new([byte; SEED_LEN])).unwrap()
+    }
+
+    #[test]
+    fn hybrid_signature_requires_both_ed25519_and_mldsa65() {
+        let id = test_identity(7);
+        let pk = id.public_key();
+        let message = b"bunny-hole hybrid signature test";
+        let sig = id.sign(message);
+        assert!(pk.verify(message, &sig));
+        assert!(!pk.verify(b"different message", &sig));
+
+        // Flip a byte in the Ed25519 slice; ML-DSA-65 remains valid.
+        let mut bad_ed = *sig.as_bytes();
+        bad_ed[0] ^= 0x01;
+        assert!(!pk.verify(message, &Signature::from_bytes(bad_ed)));
+
+        // Flip a byte in the ML-DSA-65 slice; Ed25519 remains valid.
+        let mut bad_mldsa = *sig.as_bytes();
+        bad_mldsa[ED25519_SIGNATURE_LEN] ^= 0x01;
+        assert!(!pk.verify(message, &Signature::from_bytes(bad_mldsa)));
+    }
+
+    #[test]
+    fn owner_key_commitment_and_offline_proof_roundtrip_and_reject_noncanonical() {
+        let owner = test_identity(11);
+        let other = test_identity(12);
+        let commitment = OwnerKeyCommitment::from_public_key(&owner.public_key());
+        assert!(commitment.matches(&owner.public_key()));
+        assert!(!commitment.matches(&other.public_key()));
+        assert_eq!(commitment.to_string().len(), 64);
+
+        let proof = OfflineOwnerProof {
+            public_key: owner.public_key(),
+            signature: owner.sign(b"offline proof"),
+        };
+        let encoded = proof.encode();
+        assert_eq!(encoded.len(), OfflineOwnerProof::ENCODED_LEN);
+        assert_eq!(OfflineOwnerProof::decode(&encoded), Some(proof.clone()));
+
+        // Mutate the last character's unused trailing bits to produce non-canonical base64url.
+        let mut chars: Vec<char> = encoded.chars().collect();
+        let last = chars.pop().unwrap();
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let idx = alphabet.iter().position(|&c| c as char == last).unwrap();
+        chars.push(alphabet[idx ^ 1] as char);
+        let non_canonical: String = chars.into_iter().collect();
+        assert_ne!(non_canonical, encoded);
+        assert!(OfflineOwnerProof::decode(&non_canonical).is_none());
+    }
 }

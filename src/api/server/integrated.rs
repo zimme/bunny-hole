@@ -3,7 +3,7 @@ use super::{Management, provision::active};
 use crate::{
     client::commands::Publication,
     config::IntegratedConfig,
-    identity::{Clock, SystemClock, effective_uid},
+    identity::{Clock, PublicKey, SystemClock},
     provision::{
         Authority, Error, Intent, Ledger, Outcome, ProviderError, SignedIntent, WorkerConfig,
         bunny::{BunnyProvider, ProcessOutput, Runner},
@@ -11,12 +11,9 @@ use crate::{
         reconcile,
     },
 };
-use ed25519_dalek::VerifyingKey;
 use std::{
     collections::HashMap,
-    fs::OpenOptions,
     io::{self, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     sync::Arc,
     time::Duration,
@@ -25,22 +22,7 @@ use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 fn private_file(path: &Path, ledger: bool) -> io::Result<std::fs::File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(ledger)
-        .create(ledger)
-        .mode(0o600)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file()
-        || meta.nlink() != 1
-        || Some(meta.uid()) != effective_uid()
-        || meta.mode() & 0o7777 != 0o600
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(file)
+    crate::fs_private::open_private_file(path, ledger, ledger, true)
 }
 
 fn file_key(path: &Path) -> io::Result<Zeroizing<String>> {
@@ -113,7 +95,7 @@ struct Publisher<R> {
     config: WorkerConfig,
     dns: u64,
     ledger: Ledger,
-    host: VerifyingKey,
+    host: PublicKey,
 }
 impl<R: Runner> Publisher<R> {
     fn publish(&mut self, live: &mut Live<'_>, intent: &Intent) -> Result<Outcome, Error> {
@@ -213,8 +195,7 @@ pub(super) fn start(
                 _ => return Err(failed()),
             };
             let runner = NativeRunner::new(key).map_err(|_| failed())?;
-            let host = VerifyingKey::from_bytes(site.identity.public_key().as_bytes())
-                .map_err(|_| failed())?;
+            let host = site.identity.public_key();
             private_file(&path, true).map_err(|_| failed())?;
             let ledger = Ledger::open(path.to_str().ok_or_else(failed)?).map_err(|_| failed())?;
             let mut publisher = Publisher {

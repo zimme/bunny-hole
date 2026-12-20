@@ -51,8 +51,9 @@ cp src/api/server/application.rs "$work/src/api/server/application.rs"
 
 sed 's/if !self$/if false \&\& !self/' src/api/server/integrated.rs > "$work/src/api/server/integrated.rs"
 require_failed_test api::server::integrated::tests::delayed_provider_calls_are_fenced_even_for_certificate_gets --lib
-sed 's/|| meta.mode() \& 0o7777 != 0o600/|| false/' src/api/server/integrated.rs > "$work/src/api/server/integrated.rs"
+sed 's/meta.mode() \& 0o7777 == 0o600/true/' src/fs_private.rs > "$work/src/fs_private.rs"
 require_failed_test api::server::integrated::tests::file_key_rejects_links_exposure_and_multiple_lines --lib
+cp src/fs_private.rs "$work/src/fs_private.rs"
 cp src/api/server/integrated.rs "$work/src/api/server/integrated.rs"
 
 sed 's/if isolated || zone != Some(domain)/if isolated/' src/config.rs > "$work/src/config.rs"
@@ -114,9 +115,12 @@ sed 's/"enrollment-access-extension"/"enrollment-grants"/' src/policy/mod.rs > "
 require_failed_test one_extension_binds_the_ordered_batch_and_rolls_back_conflicts --test grants
 cp src/policy/mod.rs "$work/src/policy/mod.rs"
 
-sed 's/if spec.private_network {/if false {/' src/policy/store.rs > "$work/src/policy/store.rs"
+sed 's/if spec.private_network {/if false {/' src/policy/store/grants.rs > "$work/src/policy/store/grants.rs"
 require_failed_test initial_permissions_reject_private_origins_ranges_and_reserved_names --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 sed 's/if ports.contains(\&port)/if !ports.is_empty()/' src/config.rs > "$work/src/config.rs"
 require_failed_test public_ports_are_exact_separate_and_opt_in --test config
@@ -166,7 +170,7 @@ rm -rf "$work/src"
 cp -R src "$work/"
 cp -R tests/fixtures "$work/tests/"
 
-sed 's/if !descriptor.host_key.verify(payload, signature) {/if false {/' \
+sed 's/if !descriptor.host_key.verify(payload, &signature) {/if false {/' \
   src/identity/descriptor.rs > "$work/src/identity/descriptor.rs"
 require_failed_test tampered_descriptor_fixture_is_rejected --test enrollment
 cp src/identity/descriptor.rs "$work/src/identity/descriptor.rs"
@@ -187,7 +191,7 @@ require_failed_test status_is_visible_only_to_the_requesting_key --test enrollme
 cp src/store/enrollment.rs "$work/src/store/enrollment.rs"
 
 # Strict Ed25519 verification rejects small-order R that cofactorless verify accepts.
-sed 's/key.verify_strict(message, &Signature::from_bytes(signature))/ed25519_dalek::Verifier::verify(\&key, message, \&Signature::from_bytes(signature))/' \
+sed 's/key.verify_strict(message, &Ed25519Signature::from_bytes(ed_sig_bytes))/ed25519_dalek::Verifier::verify(\&key, message, \&Ed25519Signature::from_bytes(ed_sig_bytes))/' \
   src/identity/mod.rs > "$work/src/identity/mod.rs"
 require_failed_test small_order_r_signature_is_rejected --test enrollment
 cp src/identity/mod.rs "$work/src/identity/mod.rs"
@@ -390,40 +394,58 @@ cp -R src "$work/"
 # The transactional status check: a revoked enrollment, grant or request never
 # authorizes a later session issuance or provisioning callback.
 sed "s/\"r.status = 'approved' AND g.status = 'active' AND e.status = 'active'\"/\"1\"/" \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test revocation_wins_against_delayed_confirmation_session_issuance_and_provisioning --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # An owner command authorizes only its own action (role confusion).
 sed 's/if command.action() != action {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test owner_actions_cannot_stand_in_for_each_other --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # A passkey revoked after verification no longer authorizes a mutation.
 sed 's/if !command.signer_is_active(tx).map_err(owner_error)? {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test a_passkey_revoked_after_verification_cannot_change_policy --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # A confirmation binds the exact request digest (target substitution).
 sed 's/if command.subject() != subject {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test a_confirmation_binds_exactly_one_request --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # The expected revision must be current (compare-and-set).
 sed 's/if command.expected_revision() != revision {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test stale_revisions_are_rejected_for_every_owner_mutation --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Overlapping grants are refused by the store and, independently, by the schema.
 # Both the early check and schema error translation use this scope predicate.
 sed 's/(existing, proposed) => existing.overlaps(proposed)/(existing, proposed) => false/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/grants.rs > "$work/src/policy/store/grants.rs"
 require_failed_test overlapping_grants_are_rejected_across_enrollments --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 sed "s/SELECT RAISE(ABORT, 'overlapping grant');/SELECT 1;/" \
   src/store/v7.sql > "$work/src/store/v7.sql"
@@ -432,11 +454,13 @@ cp src/store/v7.sql "$work/src/store/v7.sql"
 
 # Grants per enrollment are bounded. The store witness removes both its check and
 # its naming of the schema refusal.
-sed -e 's/if held >= MAX_GRANTS as usize {/if false {/' \
-  -e 's/^        >= MAX_GRANTS as usize$/        > usize::MAX - 1/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+sed 's/if held >= MAX_GRANTS as usize {/if false {/' \
+  src/policy/store/grants.rs > "$work/src/policy/store/grants.rs"
+sed 's/^        >= MAX_GRANTS as usize$/        > usize::MAX - 1/' \
+  src/policy/store/requests.rs > "$work/src/policy/store/requests.rs"
 require_failed_test grants_per_enrollment_are_bounded --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
 
 # Management names, the apex and infrastructure ports are never granted.
 sed 's/^        reserved.check(&self.scope)$/        Ok(())/' \
@@ -451,33 +475,48 @@ require_failed_test private_network_destinations_need_consent_and_a_permitting_g
 cp src/policy/mod.rs "$work/src/policy/mod.rs"
 
 sed 's/if spec.private_network \&\& !grant.spec.private_network {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/requests.rs > "$work/src/policy/store/requests.rs"
 require_failed_test private_network_destinations_need_consent_and_a_permitting_grant --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Open requests per grant are bounded by its quota.
 sed 's/if open >= grant.spec.quota {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/requests.rs > "$work/src/policy/store/requests.rs"
 require_failed_test quotas_bound_open_requests_under_contention --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # A replayed operation with changed contents is a conflict, never a substitution.
 sed 's/if raw.intent != \*intent.as_bytes() {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/requests.rs > "$work/src/policy/store/requests.rs"
 require_failed_test replayed_operations_are_idempotent_and_reject_changed_targets --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Only the enrollment's own key may request or release its routes.
 sed 's/if e.device != \*device {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test a_device_cannot_act_on_another_enrollment --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # An authorization ends exclusively at its expiry, even before a write sweeps it.
 sed 's/if now >= view.expires_at || now >= from_sql(grant_expires)? {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test expiry_is_exclusive_and_time_cannot_revive_anything --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Schema: route request terminal states, grant cascade and revocation work queue.
 sed "s/SELECT RAISE(ABORT, 'route request state is terminal');/SELECT 1;/" \
@@ -499,9 +538,12 @@ cp src/store/v3.sql "$work/src/store/v3.sql"
 
 # A presented decision whose terms differ from the stored ones is refused.
 sed 's/if !current.same_terms(authorization) {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test policy::store::tests::a_substituted_decision_fails_the_recheck --lib
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Cloud metadata inside a private range is never routable.
 sed 's/IpAddr::V6(v6) if DENIED_V6.contains(&v6) =>/IpAddr::V6(v6) if false =>/' \
@@ -517,57 +559,84 @@ cp src/policy/mod.rs "$work/src/policy/mod.rs"
 
 # A confirmation must arrive within the confirmation window.
 sed 's/Some((now + CONFIRMATION_WINDOW).min(expires_at))/Some(expires_at)/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/requests.rs > "$work/src/policy/store/requests.rs"
 require_failed_test a_long_route_must_be_confirmed_within_the_confirmation_window --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # A clock reading far beyond the durable high-water mark is refused.
 sed 's/if now > high.saturating_add(MAX_CLOCK_JUMP as i64) {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test a_wrong_clock_cannot_end_policy_or_purge_history --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Retention is measured from the previous high-water mark, never a fresh jump.
 sed 's/            high.min(now)$/            now/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test a_wrong_clock_cannot_end_policy_or_purge_history --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Device audit is capped per enrollment.
 sed 's/AND enrollment = ?2 AND seq <= (/AND seq <= (/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test device_audit_is_capped_per_enrollment --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Pending cleanup work pushes back on the device causing it.
 sed 's/if backlog >= MAX_PENDING_CLEANUP {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/requests.rs > "$work/src/policy/store/requests.rs"
 require_failed_test ended_requests_and_cleanup_work_stay_bounded --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Ended requests per enrollment are bounded.
 sed 's/LIMIT -1 OFFSET ?2)/LIMIT 0 OFFSET ?2)/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test ended_requests_and_cleanup_work_stay_bounded --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Ended requests are purged after retention.
 sed 's/         AND expires_at < ?1$/         AND 0 AND ?1/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test ended_requests_are_purged_after_retention --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # A stored request is verified against its digest on every read.
 sed 's/if view.compute_digest() != view.digest {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/requests.rs > "$work/src/policy/store/requests.rs"
 require_failed_test a_tampered_stored_request_is_refused_on_read --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Revoking a revoked enrollment changes and audits nothing.
 sed 's/if e.status == "revoked" {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/grants.rs > "$work/src/policy/store/grants.rs"
 require_failed_test session_issuance_checks_the_enrollment_inside_its_transaction --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Granted web names lie inside the configured zone.
 sed 's/if !name.is_under(&self.zone) {/if false {/' \
@@ -592,7 +661,7 @@ rm -rf "$work/src"
 cp -R src "$work/"
 
 # The host verifies the device proof before anything else is decided.
-sed 's/if !device.verify(&device_proof_message(&transcript), &signature.0) {/if false {/' \
+sed 's/if !device.verify(&device_proof_message(&transcript), &presented_signature) {/if false {/' \
   src/session/handshake.rs > "$work/src/session/handshake.rs"
 require_failed_test bad_proofs_are_refused_before_any_enrollment_status_is_revealed --test sessions
 cp src/session/handshake.rs "$work/src/session/handshake.rs"
@@ -879,9 +948,12 @@ require_failed_test route_lease_requires_current_enrollment_session_and_verified
 cp src/routes.rs "$work/src/routes.rs"
 
 # Retention must not remove requests still referenced by quarantined reservations.
-sed 's/AND id NOT IN (SELECT request FROM route_reservations)//' src/policy/store.rs > "$work/src/policy/store.rs"
+sed 's/AND id NOT IN (SELECT request FROM route_reservations)//' src/policy/store/mod.rs > "$work/src/policy/store/mod.rs"
 require_failed_test temporary_lease_expiry_fences_route_and_quarantines_binding_until_cleanup --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Superseded handles cannot reserve even a previously unused binding.
 sed 's/ || !session.is_current()//' src/routes.rs > "$work/src/routes.rs"
@@ -940,14 +1012,18 @@ cp src/api/server/owner.rs "$work/src/api/server/owner.rs"
 sed 's/if input.subject != hex(subject.as_bytes())/if false/' src/client/bootstrap.rs > "$work/src/client/bootstrap.rs"
 require_failed_test dashboard::first_passkey_requires_offline_signature_and_cannot_replace_an_owner --test owner
 cp src/client/bootstrap.rs "$work/src/client/bootstrap.rs"
-sed 's/s.next == token \&\& s.filter == query.status/s.next == token/' src/api/server/devices.rs > "$work/src/api/server/devices.rs"
+sed 's/s.next == token \&\& s.filter == query.status/s.next == token/' src/api/server/devices/mod.rs > "$work/src/api/server/devices/mod.rs"
 require_failed_test api::server::devices::tests::snapshots_are_immutable_query_bound_and_single_use --lib
-cp src/api/server/devices.rs "$work/src/api/server/devices.rs"
+cp src/api/server/devices/mod.rs "$work/src/api/server/devices/mod.rs"
+cp src/api/server/devices/commands.rs "$work/src/api/server/devices/commands.rs"
+cp src/api/server/devices/serialize.rs "$work/src/api/server/devices/serialize.rs"
 
 # Grant requests must bind the actual terms to the challenged digest.
-sed 's/if subject != expected_subject {/if false {/' src/api/server/devices.rs > "$work/src/api/server/devices.rs"
+sed 's/if subject != expected_subject {/if false {/' src/api/server/devices/commands.rs > "$work/src/api/server/devices/commands.rs"
 require_failed_test dashboard::passkey_dashboard_requires_session_csrf_and_fresh_device_proof --test owner
-cp src/api/server/devices.rs "$work/src/api/server/devices.rs"
+cp src/api/server/devices/mod.rs "$work/src/api/server/devices/mod.rs"
+cp src/api/server/devices/commands.rs "$work/src/api/server/devices/commands.rs"
+cp src/api/server/devices/serialize.rs "$work/src/api/server/devices/serialize.rs"
 
 # A cancelled HTTP request cannot release a still-running database job.
 sed 's/let _permit = permit;/drop(permit);/' src/api/server.rs > "$work/src/api/server.rs"
@@ -972,16 +1048,21 @@ require_failed_test api::server::tests::private_der_requires_owner_only_regular_
 cp src/api/server.rs "$work/src/api/server.rs"
 
 # Denial requires a distinct signed action and remains distinguishable from release.
-sed 's/OwnerAction::DenyRequest/OwnerAction::ConfirmRequest/' src/policy/store.rs > "$work/src/policy/store.rs"
+sed 's/OwnerAction::DenyRequest/OwnerAction::ConfirmRequest/' src/policy/store/requests.rs > "$work/src/policy/store/requests.rs"
 require_failed_test owner_denial_is_terminal_and_advances_the_current_enrollment_revision --test grants
-sed 's/if self.denied {/if false {/' src/policy/store.rs > "$work/src/policy/store.rs"
+sed 's/if self.denied {/if false {/' src/policy/store/requests.rs > "$work/src/policy/store/requests.rs"
 require_failed_test owner_denial_is_terminal_and_advances_the_current_enrollment_revision --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # A page token cannot follow the owner to another device.
-sed 's/s.enrollment == enrollment/true/' src/api/server/devices.rs > "$work/src/api/server/devices.rs"
+sed 's/s.enrollment == enrollment/true/' src/api/server/devices/mod.rs > "$work/src/api/server/devices/mod.rs"
 require_failed_test dashboard::route_request_dashboard_is_enrollment_scoped_and_decisions_need_fresh_proofs --test owner
-cp src/api/server/devices.rs "$work/src/api/server/devices.rs"
+cp src/api/server/devices/mod.rs "$work/src/api/server/devices/mod.rs"
+cp src/api/server/devices/commands.rs "$work/src/api/server/devices/commands.rs"
+cp src/api/server/devices/serialize.rs "$work/src/api/server/devices/serialize.rs"
 
 # C03: local peer ownership and request boundary.
 sed 's/if Some(actual) != expected {/if false {/' src/client/ipc.rs > "$work/src/client/ipc.rs"
@@ -1026,7 +1107,7 @@ require_failed_test dashboard::passkey_dashboard_requires_session_csrf_and_fresh
 cp src/api/server/owner.rs "$work/src/api/server/owner.rs"
 
 # Replacing the transport certificate must invalidate the host signature.
-sed 's/if !pin.verify(\&message, signature) {/if false {/' src/identity/quic_discovery.rs > "$work/src/identity/quic_discovery.rs"
+sed 's/if !pin.verify(\&message, &signature) {/if false {/' src/identity/quic_discovery.rs > "$work/src/identity/quic_discovery.rs"
 require_failed_test identity::quic_discovery::tests::swapping_certificate_or_descriptor_is_rejected --lib
 cp src/identity/quic_discovery.rs "$work/src/identity/quic_discovery.rs"
 
@@ -1066,7 +1147,7 @@ cp src/provision/mod.rs "$work/src/provision/mod.rs"
 sed 's/if now.abs_diff(poll.issued) > 30/if false/' \
   src/provision/snapshot.rs > "$work/src/provision/snapshot.rs"
 require_failed_test provision::snapshot::tests::poll_requires_fresh_worker_signature_and_pinned_host --lib
-sed 's/|| !worker.verify(/|| false \&\& !worker.verify(/' \
+sed 's/|| !worker_key.verify(/|| false \&\& !worker_key.verify(/' \
   src/provision/snapshot.rs > "$work/src/provision/snapshot.rs"
 require_failed_test provision::snapshot::tests::poll_requires_fresh_worker_signature_and_pinned_host --lib
 sed 's/\[SNAPSHOT, nonce\].concat()/[SNAPSHOT, \&nonce.map(|_| 0)].concat()/' \
@@ -1128,9 +1209,12 @@ cp src/client/commands.rs "$work/src/client/commands.rs"
 
 # Trusted HTTP approval binds fresh passkey authority, the deployment zone and all limits.
 sed 's/if !matches!(command.signer(), CommandSigner::Passkey(_)) {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/grants.rs > "$work/src/policy/store/grants.rs"
 require_failed_test trusted_http_needs_a_fresh_passkey_over_the_exact_terms_and_transition --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 sed 's/if reserved.trusted_http_zone() != Some(\&self.zone) {/if false {/' \
   src/policy/mod.rs > "$work/src/policy/mod.rs"
 require_failed_test trusted_http_needs_a_fresh_passkey_over_the_exact_terms_and_transition --test grants
@@ -1154,17 +1238,26 @@ sed 's/if protected_http_label(label) {/if false {/' \
 require_failed_test trusted_http_requests_are_exact_temporary_loopback_and_respect_ownership --test grants
 cp src/policy/mod.rs "$work/src/policy/mod.rs"
 sed 's/if foreign_grant {/if false {/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/grants.rs > "$work/src/policy/store/grants.rs"
 require_failed_test trusted_http_requests_are_exact_temporary_loopback_and_respect_ownership --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 sed 's/\&\& trusted_http_name_in_use(conn, enrollment, name)?/\&\& false/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/grants.rs > "$work/src/policy/store/grants.rs"
 require_failed_test trusted_http_requests_are_exact_temporary_loopback_and_respect_ownership --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 sed 's/\.filter(|g| !matches!(g.spec.scope, GrantScope::HttpDynamic(_)))/.filter(|_| true)/' \
-  src/policy/store.rs > "$work/src/policy/store.rs"
+  src/policy/store/requests.rs > "$work/src/policy/store/requests.rs"
 require_failed_test trusted_http_needs_a_fresh_passkey_over_the_exact_terms_and_transition --test grants
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 
 # Invalid controller discovery cannot be treated as authoritative.
 sed 's/if !valid_scale || !valid_deploy {/if !valid_scale \&\& !valid_deploy {/' src/controllers/compose.rs > "$work/src/controllers/compose.rs"
@@ -1237,27 +1330,41 @@ cp src/controllers/mod.rs "$work/src/controllers/mod.rs"
 sed 's/for (key, revision) in withdrawn {/for (key, revision) in withdrawn.iter().take(0) {/' src/controllers/status.rs > "$work/src/controllers/status.rs"
 require_failed_test controllers::status::tests::withdrawal_replaces_programmed_status_only_after_removal --lib
 cp src/controllers/status.rs "$work/src/controllers/status.rs"
-sed 's/rustix::process::geteuid().as_raw()/u32::MAX/' src/identity/keyfile.rs > "$work/src/identity/keyfile.rs"
+sed 's/rustix::process::geteuid().as_raw()/u32::MAX/' src/fs_private.rs > "$work/src/fs_private.rs"
 require_failed_test identity::keyfile::effective_identity_matches_the_kernel_file_owner --lib
-cp src/identity/keyfile.rs "$work/src/identity/keyfile.rs"
+cp src/fs_private.rs "$work/src/fs_private.rs"
 
 # Atomic persistent HTTP route replacement requires schema v8, automatic grant, and exact staged target.
 sed 's/WHEN NEW.request <> OLD.request AND NOT (/WHEN 0 AND NOT (/' src/store/v8.sql > "$work/src/store/v8.sql"
 require_failed_test schema_v8_blocks_unauthorized_reservation_transfers --test grants
 cp src/store/v8.sql "$work/src/store/v8.sql"
-sed 's/if grant.spec.consent != Consent::Automatic {/if false {/' src/policy/store.rs > "$work/src/policy/store.rs"
+sed 's/if grant.spec.consent != Consent::Automatic {/if false {/' src/policy/store/requests.rs > "$work/src/policy/store/requests.rs"
 require_failed_test atomic_http_route_replacement_swaps_reservation_and_preserves_old_route_on_refusal --test sessions
-sed 's/if spec.private_network \&\& !grant.spec.private_network {/if false {/' src/policy/store.rs > "$work/src/policy/store.rs"
+sed 's/if spec.private_network \&\& !grant.spec.private_network {/if false {/' src/policy/store/requests.rs > "$work/src/policy/store/requests.rs"
 require_failed_test atomic_http_route_replacement_swaps_reservation_and_preserves_old_route_on_refusal --test sessions
-cp src/policy/store.rs "$work/src/policy/store.rs"
+cp src/policy/store/mod.rs "$work/src/policy/store/mod.rs"
+cp src/policy/store/grants.rs "$work/src/policy/store/grants.rs"
+cp src/policy/store/requests.rs "$work/src/policy/store/requests.rs"
+cp src/policy/store/queries.rs "$work/src/policy/store/queries.rs"
 sed 's/\&\& entry.local == local/\&\& true/' src/api/server/listener.rs > "$work/src/api/server/listener.rs"
 require_failed_test api::server::listener::tests::staged_replacement_is_single_use_exact_and_bounded --lib
 cp src/api/server/listener.rs "$work/src/api/server/listener.rs"
 
+
+# Post-quantum hybrid TLS 1.3 key exchange and dual Ed25519 + ML-DSA-65 verification.
+sed 's/&pq_kx::X25519_MLKEM768,//' src/tls_config/mod.rs > "$work/src/tls_config/mod.rs"
+require_failed_test tls_config::pq_kx::tests::tls13_negotiates_hybrid_x25519_mlkem768_by_default --lib
+cp src/tls_config/mod.rs "$work/src/tls_config/mod.rs"
+sed 's/ed_ok && mldsa_ok/mldsa_ok/' src/identity/mod.rs > "$work/src/identity/mod.rs"
+require_failed_test identity::tests::hybrid_signature_requires_both_ed25519_and_mldsa65 --lib
+sed 's/ed_ok && mldsa_ok/ed_ok/' src/identity/mod.rs > "$work/src/identity/mod.rs"
+require_failed_test identity::tests::hybrid_signature_requires_both_ed25519_and_mldsa65 --lib
+cp src/identity/mod.rs "$work/src/identity/mod.rs"
+
 # O02: a skipped or removed witness must not pass silently.
 declared=$(grep -c '^require_failed_test ' "$0")
-[ "$rejected" -ge 235 ] && [ "$rejected" -eq "$declared" ] || {
-  echo "Expected $declared mutation witnesses (at least 235), ran $rejected" >&2
+[ "$rejected" -ge 238 ] && [ "$rejected" -eq "$declared" ] || {
+  echo "Expected $declared mutation witnesses (at least 238), ran $rejected" >&2
   exit 1
 }
 

@@ -11,14 +11,47 @@ mod snapshot;
 pub(crate) use snapshot::{authenticate_poll, signed_snapshot};
 pub use snapshot::{snapshot_request, verify_snapshot};
 
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use crate::identity::{HostIdentity, PublicKey, SIGNATURE_LEN, Signature};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::sync::Mutex;
 
-const INTENT_TAG: &[u8] = b"bunny-hole/provision-intent/v1";
+const INTENT_TAG: &[u8] = b"bunny-hole/provision-intent/v2";
 const MAX_ID_LEN: usize = 256;
 const MAX_RETRY_SECONDS: u64 = 300;
 const CLAIM_LEASE_SECONDS: u64 = 60;
+
+/// Typed state-machine states for provisioning intents stored in the ledger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntentState {
+    Pending,
+    Ready,
+    Released,
+    Blocked,
+    Quarantined,
+}
+
+impl IntentState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Ready => "ready",
+            Self::Released => "released",
+            Self::Blocked => "blocked",
+            Self::Quarantined => "quarantined",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "ready" => Some(Self::Ready),
+            "released" => Some(Self::Released),
+            "blocked" => Some(Self::Blocked),
+            "quarantined" => Some(Self::Quarantined),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Operation {
@@ -78,10 +111,10 @@ impl Intent {
         out
     }
 
-    pub fn sign(&self, key: &SigningKey) -> SignedIntent {
+    pub fn sign(&self, key: &HostIdentity) -> SignedIntent {
         SignedIntent {
             intent: self.clone(),
-            signature: key.sign(&self.signing_bytes()).to_bytes(),
+            signature: key.sign(&self.signing_bytes()),
         }
     }
 }
@@ -89,16 +122,17 @@ impl Intent {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SignedIntent {
     pub intent: Intent,
-    pub signature: [u8; 64],
+    pub signature: Signature,
 }
 
 impl SignedIntent {
-    /// Strict Ed25519 verification. Call this at the authenticated queue/API boundary.
-    pub fn verify(&self, host_key: &VerifyingKey) -> Result<(), Error> {
-        let signature = Signature::from_bytes(&self.signature);
-        host_key
-            .verify_strict(&self.intent.signing_bytes(), &signature)
-            .map_err(|_| Error::Unauthenticated)
+    /// Hybrid Ed25519 + ML-DSA-65 verification. Call this at the authenticated queue/API boundary.
+    pub fn verify(&self, host_key: &PublicKey) -> Result<(), Error> {
+        if host_key.verify(&self.intent.signing_bytes(), &self.signature) {
+            Ok(())
+        } else {
+            Err(Error::Unauthenticated)
+        }
     }
 }
 
@@ -294,34 +328,36 @@ impl Ledger {
 
     fn initialize(connection: Connection) -> Result<Self, Error> {
         connection.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=FULL;
-             CREATE TABLE IF NOT EXISTS provision_intents (
-               id BLOB PRIMARY KEY CHECK(length(id)=32), route_id BLOB NOT NULL CHECK(length(route_id)=32), operation TEXT NOT NULL,
-               hostname TEXT NOT NULL, grant_id BLOB NOT NULL CHECK(length(grant_id)=16),
-               grant_revision INTEGER NOT NULL, route_revision INTEGER NOT NULL,
-               session_generation INTEGER NOT NULL, signature BLOB NOT NULL CHECK(length(signature)=64),
-               state TEXT NOT NULL CHECK(state IN ('pending','ready','released','blocked','quarantined')),
-               attempts INTEGER NOT NULL DEFAULT 0, next_attempt INTEGER NOT NULL DEFAULT 0,
-               dns_id TEXT, hostname_id TEXT, tls_id TEXT
-             );
-             CREATE TABLE IF NOT EXISTS provision_routes (
-               route_id BLOB PRIMARY KEY CHECK(length(route_id)=32), grant_id BLOB NOT NULL CHECK(length(grant_id)=16),
-               hostname TEXT NOT NULL, grant_revision INTEGER NOT NULL, route_revision INTEGER NOT NULL,
-               session_generation INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','ready','releasing','released','blocked','quarantined')),
-               dns_id TEXT, hostname_id TEXT, tls_id TEXT
-             );
-             CREATE TABLE IF NOT EXISTS provision_claims (
-               route_id BLOB PRIMARY KEY CHECK(length(route_id)=32), owner BLOB NOT NULL CHECK(length(owner)=16),
-               expires_at INTEGER NOT NULL
-             );"
+            &format!(
+                "PRAGMA journal_mode=WAL;
+                 PRAGMA synchronous=FULL;
+                 CREATE TABLE IF NOT EXISTS provision_intents (
+                   id BLOB PRIMARY KEY CHECK(length(id)=32), route_id BLOB NOT NULL CHECK(length(route_id)=32), operation TEXT NOT NULL,
+                   hostname TEXT NOT NULL, grant_id BLOB NOT NULL CHECK(length(grant_id)=16),
+                   grant_revision INTEGER NOT NULL, route_revision INTEGER NOT NULL,
+                   session_generation INTEGER NOT NULL, signature BLOB NOT NULL CHECK(length(signature)={SIGNATURE_LEN}),
+                   state TEXT NOT NULL CHECK(state IN ('pending','ready','released','blocked','quarantined')),
+                   attempts INTEGER NOT NULL DEFAULT 0, next_attempt INTEGER NOT NULL DEFAULT 0,
+                   dns_id TEXT, hostname_id TEXT, tls_id TEXT
+                 );
+                 CREATE TABLE IF NOT EXISTS provision_routes (
+                   route_id BLOB PRIMARY KEY CHECK(length(route_id)=32), grant_id BLOB NOT NULL CHECK(length(grant_id)=16),
+                   hostname TEXT NOT NULL, grant_revision INTEGER NOT NULL, route_revision INTEGER NOT NULL,
+                   session_generation INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','ready','releasing','released','blocked','quarantined')),
+                   dns_id TEXT, hostname_id TEXT, tls_id TEXT
+                 );
+                 CREATE TABLE IF NOT EXISTS provision_claims (
+                   route_id BLOB PRIMARY KEY CHECK(length(route_id)=32), owner BLOB NOT NULL CHECK(length(owner)=16),
+                   expires_at INTEGER NOT NULL
+                 );"
+            )
         ).map_err(|_| Error::Storage)?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
     }
 
-    fn admit(&self, signed: &SignedIntent) -> Result<String, Error> {
+    fn admit(&self, signed: &SignedIntent) -> Result<IntentState, Error> {
         let intent = &signed.intent;
         let mut conn = self.connection.lock().map_err(|_| Error::Storage)?;
         let tx = conn.transaction().map_err(|_| Error::Storage)?;
@@ -337,11 +373,11 @@ impl Ledger {
                 && u64::try_from(gr).ok() == Some(intent.grant_revision)
                 && u64::try_from(rr).ok() == Some(intent.route_revision)
                 && u64::try_from(sg).ok() == Some(intent.session_generation)
-                && sig.as_slice() == signed.signature;
+                && sig.as_slice() == signed.signature.as_bytes();
             if !same {
                 return Err(Error::Conflict);
             }
-            let state = tx
+            let state: String = tx
                 .query_row(
                     "SELECT state FROM provision_intents WHERE id=?1",
                     params![intent.id.as_slice()],
@@ -349,7 +385,7 @@ impl Ledger {
                 )
                 .map_err(|_| Error::Storage)?;
             tx.commit().map_err(|_| Error::Storage)?;
-            return Ok(state);
+            return IntentState::parse(&state).ok_or(Error::Storage);
         }
         let (gr, rr, sg) = (
             sql_u64(intent.grant_revision)?,
@@ -386,24 +422,24 @@ impl Ledger {
             tx.execute("UPDATE provision_routes SET state='releasing',grant_revision=?2,route_revision=?3,session_generation=?4 WHERE route_id=?1 AND state IN ('pending','ready','releasing')", params![intent.route_id.as_slice(),gr,rr,sg]).map_err(|_| Error::Storage)?;
         }
         tx.execute("INSERT INTO provision_intents (id,route_id,operation,hostname,grant_id,grant_revision,route_revision,session_generation,signature,state) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'pending')",
-            params![intent.id.as_slice(),intent.route_id.as_slice(),intent.operation.as_str(),intent.hostname,intent.grant_id.as_slice(),gr,rr,sg,signed.signature.as_slice()]).map_err(|_| Error::Storage)?;
+            params![intent.id.as_slice(),intent.route_id.as_slice(),intent.operation.as_str(),intent.hostname,intent.grant_id.as_slice(),gr,rr,sg,signed.signature.as_bytes().as_slice()]).map_err(|_| Error::Storage)?;
         tx.commit().map_err(|_| Error::Storage)?;
-        Ok("pending".to_owned())
+        Ok(IntentState::Pending)
     }
 
-    fn set_state(&self, id: &[u8; 32], state: &str) -> Result<(), Error> {
+    fn set_state(&self, id: &[u8; 32], state: IntentState) -> Result<(), Error> {
         let conn = self.connection.lock().map_err(|_| Error::Storage)?;
         conn.execute(
             "UPDATE provision_intents SET state=?2 WHERE id=?1",
-            params![id.as_slice(), state],
+            params![id.as_slice(), state.as_str()],
         )
         .map_err(|_| Error::Storage)?;
         let route_state = match state {
-            "ready" => Some("ready"),
-            "released" => Some("released"),
-            "blocked" => Some("blocked"),
-            "quarantined" => Some("quarantined"),
-            _ => None,
+            IntentState::Ready => Some("ready"),
+            IntentState::Released => Some("released"),
+            IntentState::Blocked => Some("blocked"),
+            IntentState::Quarantined => Some("quarantined"),
+            IntentState::Pending => None,
         };
         if let Some(route_state) = route_state {
             conn.execute("UPDATE provision_routes SET state=?2 WHERE route_id=(SELECT route_id FROM provision_intents WHERE id=?1)", params![id.as_slice(),route_state]).map_err(|_| Error::Storage)?;
@@ -575,6 +611,13 @@ impl Ledger {
             .map_err(|_| Error::Storage)
     }
 
+    /// Typed ledger state for state-machine dispatch.
+    pub fn intent_state(&self, id: &[u8; 32]) -> Result<Option<IntentState>, Error> {
+        self.state(id)?
+            .map(|s| IntentState::parse(&s).ok_or(Error::Storage))
+            .transpose()
+    }
+
     /// Sanitized owned resource IDs, in DNS/hostname/TLS order.
     pub fn resource_ids(&self, route_id: &[u8; 32]) -> Result<[Option<String>; 3], Error> {
         self.connection
@@ -637,7 +680,7 @@ pub fn reconcile<P: Provider, A: Authority>(
     config: &WorkerConfig,
     ledger: &Ledger,
     signed: &SignedIntent,
-    host_key: &VerifyingKey,
+    host_key: &PublicKey,
     provider: &mut P,
     authority: &mut A,
     now: u64,
@@ -651,23 +694,24 @@ pub fn reconcile<P: Provider, A: Authority>(
         ));
     };
     let state = ledger.admit(signed)?;
-    match state.as_str() {
-        "ready" if authority.current(intent).map_err(|_| Error::Storage)? && claim.renew()? => {
+    match state {
+        IntentState::Ready
+            if authority.current(intent).map_err(|_| Error::Storage)? && claim.renew()? =>
+        {
             return Ok(Outcome::Ready);
         }
-        "released"
+        IntentState::Released
             if authority.current(intent).map_err(|_| Error::Storage)? && claim.renew()? =>
         {
             return Ok(Outcome::Released);
         }
-        "ready" | "released" => {
-            ledger.set_state(&intent.id, "blocked")?;
+        IntentState::Ready | IntentState::Released => {
+            ledger.set_state(&intent.id, IntentState::Blocked)?;
             return Ok(Outcome::Blocked);
         }
-        "quarantined" => return Ok(Outcome::Quarantined),
-        "blocked" => return Ok(Outcome::Blocked),
-        "pending" => {}
-        _ => return Err(Error::Storage),
+        IntentState::Quarantined => return Ok(Outcome::Quarantined),
+        IntentState::Blocked => return Ok(Outcome::Blocked),
+        IntentState::Pending => {}
     }
     if !ledger.due(&intent.id, now)? {
         return Ok(Outcome::RetryAt(ledger.next_attempt(&intent.id)?));
@@ -677,7 +721,7 @@ pub fn reconcile<P: Provider, A: Authority>(
         Operation::Ensure => {
             for kind in ResourceKind::ENSURE_ORDER {
                 if !authority.current(intent).map_err(|_| Error::Storage)? {
-                    ledger.set_state(&intent.id, "blocked")?;
+                    ledger.set_state(&intent.id, IntentState::Blocked)?;
                     return Ok(Outcome::Blocked);
                 }
                 let recorded = ledger.resource_id(&intent.route_id, kind)?;
@@ -691,7 +735,7 @@ pub fn reconcile<P: Provider, A: Authority>(
                 };
                 match observation {
                     Observation::Foreign | Observation::Ambiguous => {
-                        ledger.set_state(&intent.id, "quarantined")?;
+                        ledger.set_state(&intent.id, IntentState::Quarantined)?;
                         return Ok(Outcome::Quarantined);
                     }
                     Observation::Owned(id) => {
@@ -705,7 +749,7 @@ pub fn reconcile<P: Provider, A: Authority>(
                     Observation::Absent => {
                         // The authorization recheck is immediately adjacent to the write.
                         if !authority.current(intent).map_err(|_| Error::Storage)? {
-                            ledger.set_state(&intent.id, "blocked")?;
+                            ledger.set_state(&intent.id, IntentState::Blocked)?;
                             return Ok(Outcome::Blocked);
                         }
                         if !claim.renew()? {
@@ -737,7 +781,7 @@ pub fn reconcile<P: Provider, A: Authority>(
                                         return provider_failure(ledger, &intent.id, now, error);
                                     }
                                     Ok(Observation::Foreign | Observation::Ambiguous) | Err(_) => {
-                                        ledger.set_state(&intent.id, "quarantined")?;
+                                        ledger.set_state(&intent.id, IntentState::Quarantined)?;
                                         return Ok(Outcome::Quarantined);
                                     }
                                 }
@@ -752,12 +796,12 @@ pub fn reconcile<P: Provider, A: Authority>(
                 ));
             }
             if !authority.current(intent).map_err(|_| Error::Storage)? {
-                ledger.set_state(&intent.id, "blocked")?;
+                ledger.set_state(&intent.id, IntentState::Blocked)?;
                 return Ok(Outcome::Blocked);
             }
             match provider.verify_public(config, &intent.hostname, true) {
                 Ok(true) => {
-                    ledger.set_state(&intent.id, "ready")?;
+                    ledger.set_state(&intent.id, IntentState::Ready)?;
                     Ok(Outcome::Ready)
                 }
                 Ok(false) => ledger.retry(&intent.id, now),
@@ -770,13 +814,13 @@ pub fn reconcile<P: Provider, A: Authority>(
                     continue;
                 };
                 if !authority.current(intent).map_err(|_| Error::Storage)? {
-                    ledger.set_state(&intent.id, "blocked")?;
+                    ledger.set_state(&intent.id, IntentState::Blocked)?;
                     return Ok(Outcome::Blocked);
                 }
                 match provider.observe_id(kind, config, intent, &id) {
                     Err(error) => return provider_failure(ledger, &intent.id, now, error),
                     Ok(Observation::Foreign | Observation::Ambiguous) => {
-                        ledger.set_state(&intent.id, "quarantined")?;
+                        ledger.set_state(&intent.id, IntentState::Quarantined)?;
                         return Ok(Outcome::Quarantined);
                     }
                     Ok(Observation::Absent) => {
@@ -789,7 +833,7 @@ pub fn reconcile<P: Provider, A: Authority>(
                     }
                     Ok(Observation::Owned(_)) => {
                         if !authority.current(intent).map_err(|_| Error::Storage)? {
-                            ledger.set_state(&intent.id, "blocked")?;
+                            ledger.set_state(&intent.id, IntentState::Blocked)?;
                             return Ok(Outcome::Blocked);
                         }
                         if !claim.renew()? {
@@ -819,7 +863,7 @@ pub fn reconcile<P: Provider, A: Authority>(
                                     return provider_failure(ledger, &intent.id, now, error);
                                 }
                                 Ok(Observation::Foreign | Observation::Ambiguous) | Err(_) => {
-                                    ledger.set_state(&intent.id, "quarantined")?;
+                                    ledger.set_state(&intent.id, IntentState::Quarantined)?;
                                     return Ok(Outcome::Quarantined);
                                 }
                             },
@@ -833,12 +877,12 @@ pub fn reconcile<P: Provider, A: Authority>(
                 ));
             }
             if !authority.current(intent).map_err(|_| Error::Storage)? {
-                ledger.set_state(&intent.id, "blocked")?;
+                ledger.set_state(&intent.id, IntentState::Blocked)?;
                 return Ok(Outcome::Blocked);
             }
             match provider.verify_public(config, &intent.hostname, false) {
                 Ok(true) => {
-                    ledger.set_state(&intent.id, "released")?;
+                    ledger.set_state(&intent.id, IntentState::Released)?;
                     Ok(Outcome::Released)
                 }
                 Ok(false) => ledger.retry(&intent.id, now),
@@ -857,11 +901,11 @@ fn provider_failure(
     match error {
         ProviderError::Transient => ledger.retry(id, now),
         ProviderError::Denied => {
-            ledger.set_state(id, "blocked")?;
+            ledger.set_state(id, IntentState::Blocked)?;
             Ok(Outcome::Blocked)
         }
         ProviderError::InvalidResponse => {
-            ledger.set_state(id, "quarantined")?;
+            ledger.set_state(id, IntentState::Quarantined)?;
             Ok(Outcome::Quarantined)
         }
     }

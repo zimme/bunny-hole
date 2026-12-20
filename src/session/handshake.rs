@@ -372,12 +372,12 @@ impl HostAuthenticator {
         if (max_datagram_bytes > 0) != offer.datagrams() {
             return Err(HandshakeError::Protocol);
         }
-        let device = PublicKey::from_slice(&device_key.0)
+        let device = PublicKey::from_slice(device_key.0.as_slice())
             .map_err(|_| HandshakeError::AuthenticationFailed)?;
         let enrollment = EnrollmentId(enrollment.0);
         let transcript = Transcript {
             host: self.identity.public_key(),
-            device: device_key.0,
+            device: device.clone(),
             enrollment,
             session,
             nonce,
@@ -388,7 +388,9 @@ impl HostAuthenticator {
             connector_max_datagram_bytes: max_datagram_bytes,
             challenge_ms,
         };
-        if !device.verify(&device_proof_message(&transcript), &signature.0) {
+        let presented_signature = crate::identity::Signature::from_slice(signature.0.as_slice())
+            .map_err(|_| HandshakeError::AuthenticationFailed)?;
+        if !device.verify(&device_proof_message(&transcript), &presented_signature) {
             return Err(HandshakeError::AuthenticationFailed);
         }
 
@@ -458,7 +460,7 @@ impl HostAuthenticator {
                 session,
                 generation: issued.issue.generation,
                 expires_in_ms: admission_ms,
-                signature: Opaque(host_signature),
+                signature: crate::transport::OpaqueBox(host_signature.into_bytes()),
             },
             limits,
             deadline,
@@ -628,8 +630,8 @@ impl<K: DeviceSigner> ConnectorAuthenticator<K> {
         };
         let device = self.signer.device_key();
         let transcript = Transcript {
-            host: self.host,
-            device,
+            host: self.host.clone(),
+            device: device.clone(),
             enrollment: self.enrollment,
             session,
             nonce: nonce.0,
@@ -641,14 +643,20 @@ impl<K: DeviceSigner> ConnectorAuthenticator<K> {
             challenge_ms: expires_in_ms,
         };
         let signature = self.signer.sign_proof(&device_proof_message(&transcript));
+        let mut device_bytes = vec![0u8; crate::identity::PUBLIC_KEY_LEN];
+        device_bytes.copy_from_slice(device.as_bytes());
+        let device_box: Box<[u8; crate::identity::PUBLIC_KEY_LEN]> = device_bytes
+            .into_boxed_slice()
+            .try_into()
+            .expect("fixed public key length");
         send(
             control,
             &Message::Authenticate {
                 enrollment: Opaque(*self.enrollment.as_bytes()),
-                device_key: Opaque(device),
+                device_key: crate::transport::OpaqueBox(device_box),
                 max_streams,
                 max_datagram_bytes,
-                signature: Opaque(signature),
+                signature: crate::transport::OpaqueBox(signature.into_bytes()),
             },
             limits,
             Instant::now() + phase_timeout,
@@ -709,9 +717,11 @@ impl<K: DeviceSigner> ConnectorAuthenticator<K> {
             max_datagram_bytes: datagram_bytes,
             admission_ms,
         };
+        let admission_sig = crate::identity::Signature::from_slice(signature.0.as_slice())
+            .map_err(|_| HandshakeError::AuthenticationFailed)?;
         let signed_by_host = self
             .host
-            .verify(&admission_message(&transcript, &terms), &signature.0);
+            .verify(&admission_message(&transcript, &terms), &admission_sig);
         if !signed_by_host {
             return Err(HandshakeError::AuthenticationFailed);
         }

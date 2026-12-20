@@ -1,5 +1,9 @@
 use super::*;
-use crate::{api::server, config::HostConfig, identity::PublicKey};
+use crate::{
+    api::server,
+    config::HostConfig,
+    identity::{HostIdentity, OwnerKeyCommitment, SEED_LEN},
+};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -102,12 +106,11 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         provision_public_key: None,
         websocket_hosts: ["api.example.test".to_owned()].into_iter().collect(),
         public_http: transport == crate::identity::descriptor::Transport::Wss,
-        owner_public_key: PublicKey::from_slice(
-            ed25519_dalek::SigningKey::from_bytes(&[13; 32])
-                .verifying_key()
-                .as_bytes(),
-        )
-        .unwrap(),
+        owner_public_key: OwnerKeyCommitment::from_public_key(
+            &HostIdentity::from_seed(&zeroize::Zeroizing::new([13; SEED_LEN]))
+                .unwrap()
+                .public_key(),
+        ),
     };
     drop(backend);
     let host = tokio::spawn(server::run(config.clone()));
@@ -192,9 +195,9 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     let viewer_port = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ingress = viewer_port.local_addr().unwrap();
     {
-        use crate::identity::{VerifiedStatusQuery, status_request_message};
+        use crate::identity::{OfflineOwnerProof, VerifiedStatusQuery, status_request_message};
         use crate::owner::{ObjectDigest, OwnerAction, OwnerAuthority, RelyingParty};
-        use ed25519_dalek::Signer;
+        let owner_id = HostIdentity::from_seed(&zeroize::Zeroizing::new([13; SEED_LEN])).unwrap();
         let mut stored = crate::store::open_host_state(
             &config.state_dir,
             &mut OsEntropy,
@@ -230,11 +233,13 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
                 &mut OsEntropy,
             )
             .unwrap();
-        let signature = ed25519_dalek::SigningKey::from_bytes(&[13; 32])
-            .sign(&cmd.message(&pin.host_key))
-            .to_bytes();
+        let signature = owner_id.sign(&cmd.message(&pin.host_key));
+        let proof = OfflineOwnerProof {
+            public_key: owner_id.public_key(),
+            signature,
+        };
         let proof = owner
-            .finish_key_command(&mut stored.store, &cmd.ceremony, &signature, now)
+            .finish_key_command(&mut stored.store, &cmd.ceremony, &proof, now)
             .unwrap();
         stored.store.approve_device(proof, &id, now).unwrap();
         use crate::policy::{GrantScope, GrantSpec, Hostname, PortRange, Reserved};
@@ -315,11 +320,13 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
                     &mut OsEntropy,
                 )
                 .unwrap();
-            let sig = ed25519_dalek::SigningKey::from_bytes(&[13; 32])
-                .sign(&cmd.message(&pin.host_key))
-                .to_bytes();
+            let sig = owner_id.sign(&cmd.message(&pin.host_key));
+            let proof = OfflineOwnerProof {
+                public_key: owner_id.public_key(),
+                signature: sig,
+            };
             let proof = owner
-                .finish_key_command(&mut stored.store, &cmd.ceremony, &sig, now)
+                .finish_key_command(&mut stored.store, &cmd.ceremony, &proof, now)
                 .unwrap();
             let reserved = Reserved::new(
                 Hostname::parse("example.test").unwrap(),

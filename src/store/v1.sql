@@ -1,7 +1,7 @@
 -- Schema version 1: host identity binding and device enrollments.
 CREATE TABLE host_identity (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    public_key BLOB NOT NULL CHECK (length(public_key) = 32)
+    public_key BLOB NOT NULL CHECK (length(public_key) = 1984)
 ) STRICT;
 
 CREATE TRIGGER host_identity_immutable BEFORE UPDATE ON host_identity
@@ -16,7 +16,7 @@ END;
 
 CREATE TABLE enrollments (
     id BLOB PRIMARY KEY CHECK (length(id) = 16),
-    public_key BLOB NOT NULL UNIQUE CHECK (length(public_key) = 32),
+    public_key BLOB NOT NULL UNIQUE CHECK (length(public_key) = 1984),
     label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 64),
     status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'revoked')),
     created_at INTEGER NOT NULL CHECK (created_at >= 0),
@@ -53,7 +53,7 @@ END;
 -- Append-only record of every revoked key. It survives any enrollment row change
 -- and blocks a new enrollment for that key.
 CREATE TABLE revoked_keys (
-    public_key BLOB PRIMARY KEY CHECK (length(public_key) = 32),
+    public_key BLOB PRIMARY KEY CHECK (length(public_key) = 1984),
     revoked_at_enrollment BLOB NOT NULL CHECK (length(revoked_at_enrollment) = 16)
 ) STRICT;
 

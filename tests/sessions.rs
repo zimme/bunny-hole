@@ -13,6 +13,9 @@ use bunny_hole::identity::{
     Clock, EnrollmentId, Entropy, EntropyUnavailable, HostIdentity, OsEntropy, PublicKey,
     VerifiedEnrollmentRequest, enrollment_request_message,
 };
+use bunny_hole::identity::{
+    OfflineOwnerProof, OwnerKeyCommitment, PUBLIC_KEY_LEN, SEED_LEN, SIGNATURE_LEN, Signature,
+};
 use bunny_hole::owner::{ObjectDigest, OwnerAction, OwnerAuthority, RelyingParty};
 use bunny_hole::policy::{
     Authorization, Destination, GrantScope, GrantSpec, Hostname, OperationId, PolicyError,
@@ -34,13 +37,13 @@ use bunny_hole::store::{EnrollmentView, PENDING_LIFETIME, Store, open_host_state
 use bunny_hole::stream::{ReliableSession, StreamError};
 use bunny_hole::transport::{
     Capabilities, CloseReason, Generation, HEADER_LEN, Limits, LimitsConfig, Message, Opaque,
-    SessionId, Transport, decode_frame, encode_frame,
+    OpaqueBox, SessionId, Transport, decode_frame, encode_frame,
 };
-use ed25519_dalek::{Signer, SigningKey};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
+use zeroize::Zeroizing;
 
 const NOW: u64 = 1_800_000_000;
 const BUSY: Duration = Duration::from_millis(100);
@@ -200,12 +203,63 @@ impl Drop for TempDir {
     }
 }
 
-fn owner_key() -> SigningKey {
-    SigningKey::from_bytes(&[9; 32])
+#[derive(Clone)]
+struct TestKey(Arc<HostIdentity>);
+
+impl TestKey {
+    fn new(seed: u8) -> Self {
+        Self(Arc::new(
+            HostIdentity::from_seed(&Zeroizing::new([seed; SEED_LEN])).unwrap(),
+        ))
+    }
+
+    fn public_key(&self) -> PublicKey {
+        self.0.public_key()
+    }
+
+    fn sign(&self, message: &[u8]) -> Signature {
+        self.0.sign(message)
+    }
 }
 
-fn public(key: &SigningKey) -> PublicKey {
-    PublicKey::from_slice(key.verifying_key().as_bytes()).unwrap()
+impl DeviceSigner for TestKey {
+    fn device_key(&self) -> PublicKey {
+        self.0.public_key()
+    }
+
+    fn sign_proof(&self, message: &[u8]) -> Signature {
+        self.0.sign(message)
+    }
+}
+
+fn boxed_pk(pk: &PublicKey) -> OpaqueBox<PUBLIC_KEY_LEN> {
+    let mut b = vec![0u8; PUBLIC_KEY_LEN];
+    b.copy_from_slice(pk.as_bytes());
+    OpaqueBox(b.into_boxed_slice().try_into().unwrap())
+}
+
+fn boxed_sig(sig: &Signature) -> OpaqueBox<SIGNATURE_LEN> {
+    OpaqueBox(sig.clone().into_bytes())
+}
+
+fn owner_key() -> TestKey {
+    TestKey::new(9)
+}
+
+fn owner_commitment() -> OwnerKeyCommitment {
+    OwnerKeyCommitment::from_public_key(&owner_key().public_key())
+}
+
+fn owner_proof(message: &[u8]) -> OfflineOwnerProof {
+    let key = owner_key();
+    OfflineOwnerProof {
+        public_key: key.public_key(),
+        signature: key.sign(message),
+    }
+}
+
+fn public(key: &TestKey) -> PublicKey {
+    key.public_key()
 }
 
 fn limits(f: impl FnOnce(&mut LimitsConfig)) -> Limits {
@@ -225,7 +279,7 @@ fn config(phase_ms: u64, challenge_ms: u64, admission_ms: u64) -> HandshakeConfi
 
 #[derive(Clone)]
 struct Device {
-    key: SigningKey,
+    key: TestKey,
     enrollment: EnrollmentId,
     view: EnrollmentView,
 }
@@ -284,7 +338,7 @@ impl World {
         let mut state = open_host_state(&state_dir, &mut Constant(7), BUSY).unwrap();
         let rp = RelyingParty::for_management_host(RP_ID).unwrap();
         let (owner, _) =
-            OwnerAuthority::bootstrap(&mut state.store, public(&owner_key()), rp, NOW).unwrap();
+            OwnerAuthority::bootstrap(&mut state.store, owner_commitment(), rp, NOW).unwrap();
         let store = Arc::new(Mutex::new(state.store));
         let identity = Arc::new(state.identity);
         let clock = FakeClock(Arc::new(AtomicU64::new(NOW)));
@@ -354,14 +408,14 @@ impl World {
             .owner
             .begin_key_command(&mut store, action, subject, revision, NOW, &mut self.ids)
             .unwrap();
-        let signature = owner_key().sign(&request.message(&host)).to_bytes();
+        let proof = owner_proof(&request.message(&host));
         self.owner
-            .finish_key_command(&mut store, &request.ceremony, &signature, NOW)
+            .finish_key_command(&mut store, &request.ceremony, &proof, NOW)
             .unwrap()
     }
 
     fn enroll(&mut self, seed: u8) -> Device {
-        let key = SigningKey::from_bytes(&[seed; 32]);
+        let key = TestKey::new(seed);
         let device = public(&key);
         let host = self.host_key();
         let message = enrollment_request_message(&host, &device, "laptop", NOW);
@@ -370,7 +424,7 @@ impl World {
             device.as_bytes(),
             "laptop",
             NOW,
-            &key.sign(&message).to_bytes(),
+            &key.sign(&message),
             NOW,
         )
         .unwrap();
@@ -428,7 +482,7 @@ impl World {
             .count()
     }
 
-    fn auth(&self, device: &Device) -> ConnectorAuthenticator<SigningKey> {
+    fn auth(&self, device: &Device) -> ConnectorAuthenticator<TestKey> {
         self.auth_with(device.enrollment, device.key.clone())
     }
 
@@ -586,16 +640,16 @@ async fn closed_reason_confirming(
 
 /// A signer that claims one public key and signs with another.
 struct Lying {
-    claimed: [u8; 32],
-    key: SigningKey,
+    claimed: PublicKey,
+    key: TestKey,
 }
 
 impl DeviceSigner for Lying {
-    fn device_key(&self) -> [u8; 32] {
-        self.claimed
+    fn device_key(&self) -> PublicKey {
+        self.claimed.clone()
     }
-    fn sign_proof(&self, message: &[u8]) -> [u8; 64] {
-        self.key.sign(message).to_bytes()
+    fn sign_proof(&self, message: &[u8]) -> Signature {
+        self.key.sign(message)
     }
 }
 
@@ -695,13 +749,13 @@ async fn bad_proofs_are_refused_before_any_enrollment_status_is_revealed() {
     let device = w.active_device(1);
     let revoked = w.active_device(2);
     w.revoke(&revoked);
-    let attacker = SigningKey::from_bytes(&[66; 32]);
+    let attacker = TestKey::new(66);
 
     // Claims the device's key, signs with another: for an active and a revoked
     // enrollment the outcome is the same, so status leaks only to the key holder.
     for target in [&device, &revoked] {
         let lying = Lying {
-            claimed: target.public().as_bytes().to_owned(),
+            claimed: target.public(),
             key: attacker.clone(),
         };
         let (h, c) = refused(&w, &w.auth_with(target.enrollment, lying)).await;
@@ -713,25 +767,36 @@ async fn bad_proofs_are_refused_before_any_enrollment_status_is_revealed() {
         assert!(!c.permits_retry());
     }
 
-    // A malformed (small-order) key is refused the same way.
-    let mut identity = [0u8; 32];
-    identity[0] = 1;
-    let weak = Lying {
-        claimed: identity,
-        key: attacker.clone(),
-    };
-    let (h, _) = refused(&w, &w.auth_with(device.enrollment, weak)).await;
-    assert_eq!(h, HandshakeError::AuthenticationFailed);
+    // A malformed (small-order) key sent on the wire is refused the same way.
+    let mut bad_bytes = attacker.public_key().as_bytes().to_vec();
+    bad_bytes[..32].fill(0);
+    bad_bytes[0] = 1;
+    let bad_box: Box<[u8; PUBLIC_KEY_LEN]> = bad_bytes.into_boxed_slice().try_into().unwrap();
+    let enrollment = device.enrollment;
+    let (_, reason, admitted) = manual_client(
+        &w,
+        move |_| Message::Authenticate {
+            enrollment: Opaque(*enrollment.as_bytes()),
+            device_key: OpaqueBox(bad_box.clone()),
+            max_streams: 1,
+            max_datagram_bytes: 0,
+            signature: OpaqueBox(Box::new([0; SIGNATURE_LEN])),
+        },
+        Duration::ZERO,
+    )
+    .await;
+    assert!(!admitted);
+    assert_eq!(reason, Some(CloseReason::AuthenticationFailed));
     assert_eq!(w.sessions.active_sessions(), 0);
 }
 
 #[tokio::test]
 async fn proof_is_bound_to_every_transcript_field() {
-    let device = SigningKey::from_bytes(&[1; 32]);
-    let host = public(&SigningKey::from_bytes(&[2; 32]));
+    let device = TestKey::new(1);
+    let host = public(&TestKey::new(2));
     let base = Transcript {
-        host,
-        device: device.verifying_key().to_bytes(),
+        host: host.clone(),
+        device: device.public_key(),
         enrollment: EnrollmentId::parse("enr_0102030405060708090a0b0c0d0e0f10").unwrap(),
         session: SessionId::new([3; 16]).unwrap(),
         nonce: [4; 32],
@@ -742,14 +807,15 @@ async fn proof_is_bound_to_every_transcript_field() {
         connector_max_datagram_bytes: 0,
         challenge_ms: 30_000,
     };
-    let signature = device.sign(&device_proof_message(&base)).to_bytes();
+    let signature = device.sign(&device_proof_message(&base));
     let key = public(&device);
     assert!(key.verify(&device_proof_message(&base), &signature));
-    let other_host = public(&SigningKey::from_bytes(&[9; 32]));
+    let other_host = public(&TestKey::new(9));
+    let other_device = public(&TestKey::new(8));
     type Mutation = Box<dyn Fn(&mut Transcript)>;
     let mutations: Vec<Mutation> = vec![
-        Box::new(move |t| t.host = other_host),
-        Box::new(|t| t.device = [8; 32]),
+        Box::new(move |t| t.host = other_host.clone()),
+        Box::new(move |t| t.device = other_device.clone()),
         Box::new(|t| {
             t.enrollment = EnrollmentId::parse("enr_ffffffffffffffffffffffffffffffff").unwrap()
         }),
@@ -763,7 +829,7 @@ async fn proof_is_bound_to_every_transcript_field() {
         Box::new(|t| t.challenge_ms = 60_000),
     ];
     for mutate in &mutations {
-        let mut t = base;
+        let mut t = base.clone();
         mutate(&mut t);
         assert!(!key.verify(&device_proof_message(&t), &signature));
     }
@@ -777,13 +843,11 @@ async fn proof_is_bound_to_every_transcript_field() {
         admission_ms: 30_000,
     };
     assert!(!key.verify(&admission_message(&base, &terms), &signature));
-    let enrollment = device
-        .sign(&enrollment_request_message(&host, &key, "laptop", NOW))
-        .to_bytes();
+    let enrollment = device.sign(&enrollment_request_message(&host, &key, "laptop", NOW));
     assert!(!key.verify(&device_proof_message(&base), &enrollment));
     // The admission binds the generation and negotiated terms too.
-    let admitting = SigningKey::from_bytes(&[2; 32]);
-    let admission = admitting.sign(&admission_message(&base, &terms)).to_bytes();
+    let admitting = TestKey::new(2);
+    let admission = admitting.sign(&admission_message(&base, &terms));
     assert!(host.verify(&admission_message(&base, &terms), &admission));
     for t in [
         AdmissionTerms {
@@ -898,7 +962,7 @@ async fn a_proof_replayed_on_another_connection_fails_even_with_repeated_nonces(
     let (first, _, admitted) = manual_client(
         &w,
         move |ctx| {
-            let m = authenticate_for(host_key, &dev, ctx);
+            let m = authenticate_for(host_key.clone(), &dev, ctx);
             *keep.lock().unwrap() = Some(m.clone());
             m
         },
@@ -916,7 +980,7 @@ async fn a_proof_replayed_on_another_connection_fails_even_with_repeated_nonces(
 fn authenticate_for(host: PublicKey, device: &Device, ctx: &QuicStreamContext) -> Message {
     let t = Transcript {
         host,
-        device: device.public().as_bytes().to_owned(),
+        device: device.public(),
         enrollment: device.enrollment,
         session: ctx.session,
         nonce: ctx.nonce,
@@ -929,10 +993,10 @@ fn authenticate_for(host: PublicKey, device: &Device, ctx: &QuicStreamContext) -
     };
     Message::Authenticate {
         enrollment: Opaque(*device.enrollment.as_bytes()),
-        device_key: Opaque(t.device),
+        device_key: boxed_pk(&t.device),
         max_streams: 128,
         max_datagram_bytes: 0,
-        signature: Opaque(device.key.sign(&device_proof_message(&t)).to_bytes()),
+        signature: boxed_sig(&device.key.sign(&device_proof_message(&t))),
     }
 }
 
@@ -942,9 +1006,10 @@ async fn fresh_challenges_differ_per_connection() {
     let device = w.active_device(1);
     let dev = device.clone();
     let key = w.host_key();
+    let key_a = key.clone();
     let (a, _, ok_a) = manual_client(
         &w,
-        move |ctx| authenticate_for(key, &dev, ctx),
+        move |ctx| authenticate_for(key_a, &dev, ctx),
         Duration::ZERO,
     )
     .await;
@@ -987,9 +1052,10 @@ async fn a_proof_after_the_challenge_expired_is_refused() {
     let key = w.host_key();
     let dev = device.clone();
     let started = Instant::now();
+    let key_a = key.clone();
     let (_, reason, admitted) = manual_client(
         &w,
-        move |ctx| authenticate_for(key, &dev, ctx),
+        move |ctx| authenticate_for(key_a, &dev, ctx),
         Duration::from_millis(400),
     )
     .await;
@@ -1021,10 +1087,10 @@ async fn transport_substitution_and_out_of_order_frames_are_protocol_errors() {
         // Authenticate before any challenge.
         Message::Authenticate {
             enrollment: Opaque(*device.enrollment.as_bytes()),
-            device_key: Opaque(*device.public().as_bytes()),
+            device_key: boxed_pk(&device.public()),
             max_streams: 1,
             max_datagram_bytes: 0,
-            signature: Opaque([0; 64]),
+            signature: OpaqueBox(Box::new([0; SIGNATURE_LEN])),
         },
         Message::Ping { nonce: 1 },
     ] {
@@ -1148,7 +1214,7 @@ async fn connector_verifies_order_session_and_admission_signature() {
                 session: s,
                 generation: Generation::new(1).unwrap(),
                 expires_in_ms: 30_000,
-                signature: Opaque([7; 64]),
+                signature: OpaqueBox(Box::new([7; SIGNATURE_LEN])),
             },
         ]
     })
@@ -1165,7 +1231,7 @@ async fn connector_verifies_order_session_and_admission_signature() {
                 session: SessionId::new([0x33; 16]).unwrap(),
                 generation: Generation::new(1).unwrap(),
                 expires_in_ms: 30_000,
-                signature: Opaque([7; 64]),
+                signature: OpaqueBox(Box::new([7; SIGNATURE_LEN])),
             },
         ]
     })
@@ -1302,7 +1368,7 @@ async fn out_of_order_completion_and_late_release_never_displace_the_newer_sessi
     // Two handshakes complete authentication, older first, but neither has bound yet.
     async fn admit(
         w: &World,
-        auth: &ConnectorAuthenticator<SigningKey>,
+        auth: &ConnectorAuthenticator<TestKey>,
     ) -> (
         bunny_hole::quic::PendingConnection,
         bunny_hole::session::HostAdmission,
@@ -1368,7 +1434,7 @@ async fn a_newer_handshake_that_never_binds_leaves_the_live_session_in_place() {
     let live = w.live(&device).await;
     async fn authenticated(
         w: &World,
-        auth: &ConnectorAuthenticator<SigningKey>,
+        auth: &ConnectorAuthenticator<TestKey>,
     ) -> (
         bunny_hole::quic::PendingConnection,
         bunny_hole::session::HostAdmission,
@@ -1720,10 +1786,10 @@ async fn revocation_during_the_handshake_wins() {
                     &mut Seeded(900),
                 )
                 .unwrap();
-            let signature = owner_key().sign(&request.message(&host)).to_bytes();
+            let proof = owner_proof(&request.message(&host));
             let command = w
                 .owner
-                .finish_key_command(&mut store, &request.ceremony, &signature, NOW)
+                .finish_key_command(&mut store, &request.ceremony, &proof, NOW)
                 .unwrap();
             store
                 .revoke_device(command, &device.enrollment, NOW)
@@ -2355,7 +2421,7 @@ async fn hello_and_authenticate_must_agree_on_datagrams() {
         move |ctx| {
             let t = Transcript {
                 host: host_key,
-                device: device.public().as_bytes().to_owned(),
+                device: device.public(),
                 enrollment: device.enrollment,
                 session: ctx.session,
                 nonce: ctx.nonce,
@@ -2368,10 +2434,10 @@ async fn hello_and_authenticate_must_agree_on_datagrams() {
             };
             Message::Authenticate {
                 enrollment: Opaque(*device.enrollment.as_bytes()),
-                device_key: Opaque(device.public().as_bytes().to_owned()),
+                device_key: boxed_pk(&device.public()),
                 max_streams: 128,
                 max_datagram_bytes: 1200,
-                signature: Opaque(device.key.sign(&device_proof_message(&t)).to_bytes()),
+                signature: boxed_sig(&device.key.sign(&device_proof_message(&t))),
             }
         },
         Duration::ZERO,
@@ -2412,7 +2478,7 @@ async fn no_handshake_secret_or_transcript_value_reaches_debug_output() {
     let mut w = World::new("redaction");
     let device = w.active_device(1);
     let marker_nonce = [0xab; 32];
-    let marker_sig = [0xcd; 64];
+    let marker_sig = [0xcd; SIGNATURE_LEN];
     let messages = [
         Message::Challenge {
             session: SessionId::new([0xef; 16]).unwrap(),
@@ -2421,16 +2487,16 @@ async fn no_handshake_secret_or_transcript_value_reaches_debug_output() {
         },
         Message::Authenticate {
             enrollment: Opaque(*device.enrollment.as_bytes()),
-            device_key: Opaque(*device.public().as_bytes()),
+            device_key: boxed_pk(&device.public()),
             max_streams: 1,
             max_datagram_bytes: 0,
-            signature: Opaque(marker_sig),
+            signature: OpaqueBox(Box::new(marker_sig)),
         },
         Message::Admission {
             session: SessionId::new([0xef; 16]).unwrap(),
             generation: Generation::new(1).unwrap(),
             expires_in_ms: 1,
-            signature: Opaque(marker_sig),
+            signature: OpaqueBox(Box::new(marker_sig)),
         },
     ];
     let mut out = format!("{messages:?}");

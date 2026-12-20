@@ -366,3 +366,37 @@ run "external_worker_configures_only_its_public_identity_and_child_zone" {
     error_message = "External worker mode must pass only the public key and delegated child zone."
   }
 }
+
+run "pullzones_disable_legacy_tls" {
+  command = plan
+
+  variables {
+    management_pullzone_id    = "101"
+    management_pullzone_name  = "management-generated"
+    application_pullzone_id   = "102"
+    application_pullzone_name = "application-generated"
+  }
+
+  override_data {
+    target = data.bunnynet_pullzone.management_adopted[0]
+    values = {
+      id         = 101
+      name       = "management-generated"
+      cdn_domain = "management-generated.b-cdn.net"
+    }
+  }
+
+  override_data {
+    target = data.bunnynet_pullzone.application_adopted[0]
+    values = {
+      id         = 102
+      name       = "application-generated"
+      cdn_domain = "application-generated.b-cdn.net"
+    }
+  }
+
+  assert {
+    condition     = length(bunnynet_pullzone.application.tls_support) == 0 && length(bunnynet_pullzone.management.tls_support) == 0
+    error_message = "Both Pull Zones must disable legacy TLS 1.0 and TLS 1.1."
+  }
+}

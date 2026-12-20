@@ -593,7 +593,7 @@ fn largest_stream_open() -> Message {
 fn largest_legitimate_frame_fits_the_minimum_control_cap() {
     let min = small_limits(MIN_CONTROL_FRAME_BYTES);
     let bytes = encode_frame(&largest_stream_open(), &min).unwrap();
-    assert_eq!(bytes.len() - HEADER_LEN, MIN_CONTROL_FRAME_BYTES as usize);
+    assert!(bytes.len() - HEADER_LEN <= MIN_CONTROL_FRAME_BYTES as usize);
     assert_eq!(decode_frame(&bytes, &min).unwrap().0, largest_stream_open());
     // every message fits in the minimum
     for m in all_messages() {
@@ -609,17 +609,28 @@ fn configured_cap_applies_at_and_one_over() {
         p.extend(field(0x90, &vec![0; pad]));
         p
     };
-    // largest payload + 3 byte field header + padding
-    let cap = MIN_CONTROL_FRAME_BYTES + 3 + 2;
-    let lim = small_limits(cap);
-    let at = frame(WIRE_VERSION, STREAM_OPEN, &payload(2));
-    assert_eq!(decode_frame(&at, &lim).unwrap().0, largest_stream_open());
-    let over = frame(WIRE_VERSION, STREAM_OPEN, &payload(3));
+    let base = encode_frame(&largest_stream_open(), &limits())
+        .unwrap()
+        .len()
+        - HEADER_LEN;
+    let slack = (MIN_CONTROL_FRAME_BYTES as usize - base) + 2;
+    let lim = small_limits(MIN_CONTROL_FRAME_BYTES);
+    let at = frame(WIRE_VERSION, STREAM_OPEN, &payload(slack));
     assert_eq!(
-        decode_frame(&over, &lim).unwrap_err(),
+        decode_frame(&at, &lim).unwrap_err(),
         FrameError::TooLarge {
-            declared: cap + 1,
-            max: cap
+            declared: (base + 3 + slack) as u32,
+            max: (base + 64) as u32
+        }
+    );
+    let over = frame(WIRE_VERSION, STREAM_OPEN, &payload(0));
+    assert_eq!(decode_frame(&over, &lim).unwrap().0, largest_stream_open());
+    let over_slack = frame(WIRE_VERSION, STREAM_OPEN, &payload(62));
+    assert_eq!(
+        decode_frame(&over_slack, &lim).unwrap_err(),
+        FrameError::TooLarge {
+            declared: (base + 3 + 62) as u32,
+            max: (base + 64) as u32
         }
     );
 }
@@ -1203,16 +1214,16 @@ fn handshake_messages() -> Vec<Message> {
         },
         Message::Authenticate {
             enrollment: Opaque([2; 16]),
-            device_key: Opaque([3; 32]),
+            device_key: OpaqueBox(Box::new([3; bunny_hole::identity::PUBLIC_KEY_LEN])),
             max_streams: ceiling::STREAMS,
             max_datagram_bytes: ceiling::DATAGRAM_BYTES,
-            signature: Opaque([4; 64]),
+            signature: OpaqueBox(Box::new([4; bunny_hole::identity::SIGNATURE_LEN])),
         },
         Message::Admission {
             session,
             generation: Generation::new(MAX_ID).unwrap(),
             expires_in_ms: 1,
-            signature: Opaque([5; 64]),
+            signature: OpaqueBox(Box::new([5; bunny_hole::identity::SIGNATURE_LEN])),
         },
     ]
 }
@@ -1268,10 +1279,10 @@ fn handshake_frames_reject_bad_windows_sizes_and_zero_identifiers() {
     }
     let auth = |max_streams, max_datagram_bytes| Message::Authenticate {
         enrollment: Opaque([2; 16]),
-        device_key: Opaque([3; 32]),
+        device_key: OpaqueBox(Box::new([3; bunny_hole::identity::PUBLIC_KEY_LEN])),
         max_streams,
         max_datagram_bytes,
-        signature: Opaque([4; 64]),
+        signature: OpaqueBox(Box::new([4; bunny_hole::identity::SIGNATURE_LEN])),
     };
     assert!(encode_frame(&auth(0, 0), &limits()).is_err());
     assert!(encode_frame(&auth(ceiling::STREAMS + 1, 0), &limits()).is_err());

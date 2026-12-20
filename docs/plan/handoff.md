@@ -4,6 +4,30 @@ Updated 2026-12-18. Read this with the
 [queue](README.md). The queue rows carry the evidence links; this page carries what the
 rows do not: decisions, open risks, human steps and working practice.
 
+## RC 24 post-quantum and cleanup
+
+Upgraded cryptography to hybrid post-quantum security using pure-Rust FIPS crates
+(`ml-kem 0.3.8`, `ml-dsa 0.1.3`) with no C/CMake additions:
+
+- **Hybrid TLS 1.3 key exchange (`X25519MLKEM768`):** Implemented in
+  [src/tls_config/pq_kx.rs](../../src/tls_config/pq_kx.rs) and enabled by default
+  across QUIC, inner WSS TLS, and outbound HTTPS clients (`https_client_config`),
+  with clean classical `X25519` fallback. Hardened Bunny Pull Zones with
+  `tls_support = []` to disable legacy TLS 1.0/1.1.
+- **Hybrid `Ed25519 + ML-DSA-65` signatures:** Unified in
+  [src/identity/mod.rs](../../src/identity/mod.rs) with `BHK2` keyfiles, v2 domain
+  separation tags, compact 64-hex SHA-256 `OwnerKeyCommitment` values for env/Terraform/SQLite,
+  and 7143-char base64url `OfflineOwnerProof` responses. Both strict Ed25519 and
+  ML-DSA-65 must verify on every signature. Browser WebAuthn passkeys remain
+  classical (`ES256`/`EdDSA`) via a scoped `Ed25519PublicKey` helper.
+- **Clean-code and modularity refactors:** Extracted shared private-filesystem
+  helpers into [src/fs_private.rs](../../src/fs_private.rs), added typed
+  `IntentState` in [src/provision/mod.rs](../../src/provision/mod.rs), split
+  `src/policy/store.rs` into `src/policy/store/{mod,grants,requests,queries}.rs`
+  and `src/api/server/devices.rs` into `src/api/server/devices/{mod,commands,serialize}.rs`,
+  remapped all mutation witnesses in [scripts/check-rust.sh](../../scripts/check-rust.sh),
+  and added 3 new post-quantum mutation witnesses (256 verified sed mutations).
+
 ## RC 20 hosted recovery
 
 [Release](https://github.com/zimme/bunny-hole/actions/runs/50245281536) from

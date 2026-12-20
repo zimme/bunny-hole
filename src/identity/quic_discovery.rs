@@ -1,18 +1,17 @@
 //! A bounded host-signed bundle pairing QUIC endpoint discovery with its TLS certificate.
 //!
 //! Wire format (all lengths big-endian):
-//! `descriptor_len:u16 cert_len:u16 descriptor cert signature[64]`.
+//! `descriptor_len:u16 cert_len:u16 descriptor cert signature[3373]`.
 //! The outer signature covers a domain-separated, length-delimited representation of
 //! both byte strings. The descriptor has its own signature and is verified separately.
 
 use super::descriptor::{Descriptor, Transport};
-use super::{HostIdentity, PublicKey};
+use super::{HostIdentity, PublicKey, SIGNATURE_LEN, Signature};
 
 pub(crate) const PATH: &str = "/.well-known/bunny-hole/quic";
 pub(crate) const CONTENT_TYPE: &str = "application/vnd.bunny-hole.quic";
-const TAG: &[u8] = b"bunny-hole/quic-discovery-bundle/v1";
-pub(crate) const MAX_BUNDLE_BYTES: usize = 4096;
-const SIGNATURE_LEN: usize = 64;
+const TAG: &[u8] = b"bunny-hole/quic-discovery-bundle/v2";
+pub(crate) const MAX_BUNDLE_BYTES: usize = 12288;
 
 /// Sign a descriptor and its matching public TLS certificate as one discovery object.
 pub(crate) fn sign(
@@ -48,7 +47,7 @@ pub(crate) fn sign(
     out.extend_from_slice(descriptor);
     out.extend_from_slice(cert);
     let signed = signing_message(descriptor, cert);
-    out.extend_from_slice(&identity.sign(&signed));
+    out.extend_from_slice(identity.sign(&signed).as_bytes());
     Some(out)
 }
 
@@ -69,9 +68,9 @@ pub(crate) fn verify(data: &[u8], origin: &str, pin: &PublicKey) -> Option<(Desc
     }
     let descriptor = data.get(4..4 + descriptor_len)?;
     let cert = data.get(4 + descriptor_len..payload_len)?;
-    let signature: &[u8; SIGNATURE_LEN] = data.get(payload_len..)?.try_into().ok()?;
+    let signature = Signature::from_slice(data.get(payload_len..)?).ok()?;
     let message = signing_message(descriptor, cert);
-    if !pin.verify(&message, signature) {
+    if !pin.verify(&message, &signature) {
         return None;
     }
     let verified = Descriptor::verify(descriptor, origin, Some(pin)).ok()?;
@@ -108,7 +107,7 @@ mod tests {
     const AUTHORITY: &str = "quic.example.com";
 
     fn make_identity(seed: u8) -> HostIdentity {
-        HostIdentity::from_seed(&Zeroizing::new([seed; 32])).unwrap()
+        HostIdentity::from_seed(&Zeroizing::new([seed; super::super::SEED_LEN])).unwrap()
     }
 
     fn make_descriptor(identity: &HostIdentity, with_quic: bool) -> Vec<u8> {

@@ -13,6 +13,9 @@ use bunny_hole::Consent;
 use bunny_hole::identity::{
     Entropy, EntropyUnavailable, PublicKey, VerifiedEnrollmentRequest, enrollment_request_message,
 };
+use bunny_hole::identity::{
+    HostIdentity, OfflineOwnerProof, OwnerKeyCommitment, SEED_LEN, Signature,
+};
 use bunny_hole::owner::{
     AUDIT_RETENTION, Assertion, Attestation, Bootstrap, CHALLENGE_LIFETIME, CeremonyId,
     CommandSigner, CreationOptions, MAX_AUDIT_FAILURES, MAX_UNBOUND_CHALLENGES, NewSession,
@@ -86,12 +89,34 @@ impl Drop for TempDir {
     }
 }
 
-fn owner_key() -> SigningKey {
-    SigningKey::from_bytes(&[9; 32])
+fn owner_key() -> HostIdentity {
+    HostIdentity::from_seed(&zeroize::Zeroizing::new([9; SEED_LEN])).unwrap()
 }
 
-fn public(key: &SigningKey) -> PublicKey {
-    PublicKey::from_slice(key.verifying_key().as_bytes()).unwrap()
+fn hybrid_key(byte: u8) -> HostIdentity {
+    HostIdentity::from_seed(&zeroize::Zeroizing::new([byte; SEED_LEN])).unwrap()
+}
+
+fn owner_commitment() -> OwnerKeyCommitment {
+    OwnerKeyCommitment::from_public_key(&owner_key().public_key())
+}
+
+fn proof_from(key: &HostIdentity, message: &[u8]) -> OfflineOwnerProof {
+    OfflineOwnerProof {
+        public_key: key.public_key(),
+        signature: key.sign(message),
+    }
+}
+
+fn bad_proof() -> OfflineOwnerProof {
+    OfflineOwnerProof {
+        public_key: owner_key().public_key(),
+        signature: Signature::from_bytes([0; bunny_hole::identity::SIGNATURE_LEN]),
+    }
+}
+
+fn public(key: &HostIdentity) -> PublicKey {
+    key.public_key()
 }
 
 fn rp() -> RelyingParty {
@@ -112,7 +137,7 @@ impl Host {
         let state_dir = dir.path().join("state");
         let mut state = open_host_state(&state_dir, &mut Constant(7), BUSY).unwrap();
         let (owner, outcome) =
-            OwnerAuthority::bootstrap(&mut state.store, public(&owner_key()), rp(), NOW).unwrap();
+            OwnerAuthority::bootstrap(&mut state.store, owner_commitment(), rp(), NOW).unwrap();
         assert_eq!(outcome, Bootstrap::Created);
         Self {
             _dir: dir,
@@ -127,10 +152,8 @@ impl Host {
         self.state.identity.public_key()
     }
 
-    fn sign(&self, request: &ProofRequest) -> [u8; 64] {
-        owner_key()
-            .sign(&request.message(&self.host_key()))
-            .to_bytes()
+    fn sign(&self, request: &ProofRequest) -> OfflineOwnerProof {
+        proof_from(&owner_key(), &request.message(&self.host_key()))
     }
 
     /// Owner key recovery: returns the options of the registration it opens.
@@ -488,18 +511,28 @@ fn owner_key_bootstrap_is_bound_and_a_changed_key_revokes_all_owner_access() {
 
     // The host signing key can never act as the owner key.
     assert_eq!(
-        OwnerAuthority::bootstrap(&mut host.state.store, host_key, rp(), NOW).unwrap_err(),
+        OwnerAuthority::bootstrap(
+            &mut host.state.store,
+            OwnerKeyCommitment::from_public_key(&host_key),
+            rp(),
+            NOW
+        )
+        .unwrap_err(),
         OwnerError::OwnerKeyIsHostKey
     );
     let (_, again) =
-        OwnerAuthority::bootstrap(&mut host.state.store, public(&owner_key()), rp(), NOW).unwrap();
+        OwnerAuthority::bootstrap(&mut host.state.store, owner_commitment(), rp(), NOW).unwrap();
     assert_eq!(again, Bootstrap::Unchanged);
 
     // A different configured key revokes every passkey and session.
-    let replacement = SigningKey::from_bytes(&[10; 32]);
-    let (rotated, outcome) =
-        OwnerAuthority::bootstrap(&mut host.state.store, public(&replacement), rp(), NOW + 1)
-            .unwrap();
+    let replacement = hybrid_key(10);
+    let (rotated, outcome) = OwnerAuthority::bootstrap(
+        &mut host.state.store,
+        OwnerKeyCommitment::from_public_key(&replacement.public_key()),
+        rp(),
+        NOW + 1,
+    )
+    .unwrap();
     assert_eq!(outcome, Bootstrap::Rotated);
     host.owner = rotated;
     assert_eq!(
@@ -532,7 +565,7 @@ fn owner_key_bootstrap_is_bound_and_a_changed_key_revokes_all_owner_access() {
         .owner
         .begin_recovery(&mut host.state.store, NOW + 3, &mut Seeded(902))
         .unwrap();
-    let signature = replacement.sign(&request.message(&host_key)).to_bytes();
+    let signature = proof_from(&replacement, &request.message(&host_key));
     host.owner
         .finish_recovery(
             &mut host.state.store,
@@ -546,7 +579,7 @@ fn owner_key_bootstrap_is_bound_and_a_changed_key_revokes_all_owner_access() {
 
 #[test]
 fn proof_messages_bind_every_field_and_are_length_delimited() {
-    let host = public(&SigningKey::from_bytes(&[1; 32]));
+    let host = public(&hybrid_key(1));
     let scope = bunny_hole::owner::ProofScope {
         purpose: Purpose::Command,
         action: Some(OwnerAction::ApproveEnrollment),
@@ -554,7 +587,7 @@ fn proof_messages_bind_every_field_and_are_length_delimited() {
         revision: 7,
     };
     let base = owner_proof_message(&host, &scope, &[5; 32], 99);
-    let other_host = public(&SigningKey::from_bytes(&[2; 32]));
+    let other_host = public(&hybrid_key(2));
     let variants = [
         owner_proof_message(&other_host, &scope, &[5; 32], 99),
         owner_proof_message(
@@ -631,7 +664,7 @@ fn owner_key_proof_for_another_purpose_is_rejected() {
     let mut wrong = request.scope;
     wrong.purpose = Purpose::Recovery;
     let message = owner_proof_message(&host.host_key(), &wrong, &request.nonce, request.expires_at);
-    let signature = owner_key().sign(&message).to_bytes();
+    let signature = proof_from(&owner_key(), &message);
     assert_eq!(
         host.owner
             .finish_key_command(&mut host.state.store, &request.ceremony, &signature, NOW)
@@ -695,7 +728,7 @@ fn owner_key_proof_for_another_purpose_is_rejected() {
 fn a_device_proof_is_never_accepted_as_an_owner_proof() {
     let mut host = Host::new("device-proof");
     let host_key = host.host_key();
-    let device = SigningKey::from_bytes(&[21; 32]);
+    let device = hybrid_key(21);
 
     // The owner key signing a device enrollment message (as if used as a device).
     let request = host
@@ -711,7 +744,7 @@ fn a_device_proof_is_never_accepted_as_an_owner_proof() {
         .unwrap();
     let device_message =
         enrollment_request_message(&host_key, &public(&owner_key()), "laptop", NOW);
-    let signature = owner_key().sign(&device_message).to_bytes();
+    let signature = proof_from(&owner_key(), &device_message);
     assert_eq!(
         host.owner
             .finish_key_command(&mut host.state.store, &request.ceremony, &signature, NOW)
@@ -731,7 +764,7 @@ fn a_device_proof_is_never_accepted_as_an_owner_proof() {
             &mut Seeded(81),
         )
         .unwrap();
-    let signature = device.sign(&request.message(&host_key)).to_bytes();
+    let signature = proof_from(&device, &request.message(&host_key));
     assert_eq!(
         host.owner
             .finish_key_command(&mut host.state.store, &request.ceremony, &signature, NOW)
@@ -848,7 +881,7 @@ fn a_failed_ceremony_still_consumes_its_challenge() {
             .finish_recovery(
                 &mut host.state.store,
                 &request.ceremony,
-                &[0; 64],
+                &bad_proof(),
                 NOW,
                 &mut Seeded(111)
             )
@@ -1068,7 +1101,7 @@ fn challenges_expire_and_unbound_ones_are_bounded() {
 fn simultaneous_approvals_have_exactly_one_winner() {
     let mut host = Host::new("race");
     let host_key = host.host_key();
-    let device = SigningKey::from_bytes(&[30; 32]);
+    let device = hybrid_key(30);
     let device_public = public(&device);
     let message = enrollment_request_message(&host_key, &device_public, "laptop", NOW);
     let request = VerifiedEnrollmentRequest::verify(
@@ -1076,7 +1109,7 @@ fn simultaneous_approvals_have_exactly_one_winner() {
         device_public.as_bytes(),
         "laptop",
         NOW,
-        &device.sign(&message).to_bytes(),
+        &device.sign(&message),
         NOW,
     )
     .unwrap();
@@ -2428,7 +2461,7 @@ fn audit_records_expire_after_the_retention_period() {
 fn a_version_one_database_upgrades_in_place() {
     let dir = TempDir::new("upgrade");
     let path = dir.path().join("host.sqlite3");
-    let host = public(&SigningKey::from_bytes(&[40; 32]));
+    let host = public(&hybrid_key(40));
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -2449,7 +2482,7 @@ fn a_version_one_database_upgrades_in_place() {
     let mut store = Store::open(&path, &host, BUSY).unwrap();
     assert_eq!(store.schema_version(), Ok(8));
     let (_, outcome) =
-        OwnerAuthority::bootstrap(&mut store, public(&owner_key()), rp(), NOW).unwrap();
+        OwnerAuthority::bootstrap(&mut store, owner_commitment(), rp(), NOW).unwrap();
     assert_eq!(outcome, Bootstrap::Created);
 }
 
@@ -2489,14 +2522,14 @@ fn audit_failures_cannot_erase_success_history() {
     };
     let (owner, outcome) = {
         drop(owner);
-        OwnerAuthority::bootstrap(&mut state.store, public(&owner_key()), rp(), NOW).unwrap()
+        OwnerAuthority::bootstrap(&mut state.store, owner_commitment(), rp(), NOW).unwrap()
     };
     assert_eq!(outcome, Bootstrap::Unchanged);
     for i in 0..300u32 {
         let unknown = CeremonyId::parse(&format!("cer_{i:032x}")).unwrap();
         assert_eq!(
             owner
-                .finish_key_command(&mut state.store, &unknown, &[0; 64], NOW)
+                .finish_key_command(&mut state.store, &unknown, &bad_proof(), NOW)
                 .unwrap_err(),
             OwnerError::UnknownCeremony
         );
@@ -2544,7 +2577,7 @@ fn audit_failures_cannot_erase_success_history() {
     }
     let mut state = open_host_state(&state_dir, &mut Constant(7), BUSY).unwrap();
     let (owner, _) =
-        OwnerAuthority::bootstrap(&mut state.store, public(&owner_key()), rp(), NOW).unwrap();
+        OwnerAuthority::bootstrap(&mut state.store, owner_commitment(), rp(), NOW).unwrap();
     let options = owner
         .begin_sign_in(&mut state.store, NOW + 1, &mut Seeded(4002))
         .unwrap();
@@ -3024,7 +3057,7 @@ mod dashboard {
                 state_dir: temp.path().join("server"),
                 management_listen: addr,
                 application_listen: "127.0.0.1:0".parse().unwrap(),
-                owner_public_key: PublicKey::from_slice(&bytes).unwrap(),
+                owner_public_key: OwnerKeyCommitment::from_slice(&bytes).unwrap(),
             },
         ));
         let browser = Browser {
@@ -3034,7 +3067,7 @@ mod dashboard {
         };
         let (status, _, challenge) = browser.send("POST", "passkeys/challenges", None).await;
         assert_eq!(status, 200);
-        let bad = json!({"ceremony":challenge["ceremony"],"signature":"00".repeat(64)});
+        let bad = json!({"ceremony":challenge["ceremony"],"signature":bad_proof().encode()});
         assert_eq!(
             browser.send("POST", "passkeys/options", Some(&bad)).await.0,
             401
@@ -3103,7 +3136,7 @@ mod dashboard {
         let mut auth = Authenticator::es256(17);
         let options = host.recover(now);
         host.register(&options, &auth, now);
-        let device = SigningKey::from_bytes(&[12; 32]);
+        let device = hybrid_key(12);
         let key = public(&device);
         let sig = device.sign(&enrollment_request_message(
             &host.host_key(),
@@ -3116,7 +3149,7 @@ mod dashboard {
             key.as_bytes(),
             "test",
             now,
-            &sig.to_bytes(),
+            &sig,
             now,
         )
         .unwrap();
@@ -3147,7 +3180,7 @@ mod dashboard {
                 state_dir: host.state_dir.clone(),
                 management_listen: addr,
                 application_listen: "127.0.0.1:0".parse().unwrap(),
-                owner_public_key: public(&owner_key()),
+                owner_public_key: owner_commitment(),
             },
         ));
         let mut browser = Browser {
@@ -3561,7 +3594,7 @@ mod dashboard {
         let options = host.recover(now);
         host.register(&options, &auth, now);
         let host_key = host.host_key();
-        let device_key = SigningKey::from_bytes(&[23; 32]);
+        let device_key = hybrid_key(23);
         let device_public = public(&device_key);
         let message = enrollment_request_message(&host_key, &device_public, "route-device", now);
         let signed = VerifiedEnrollmentRequest::verify(
@@ -3569,7 +3602,7 @@ mod dashboard {
             device_public.as_bytes(),
             "route-device",
             now,
-            &device_key.sign(&message).to_bytes(),
+            &device_key.sign(&message),
             now,
         )
         .unwrap();
@@ -3592,7 +3625,7 @@ mod dashboard {
                 &mut host.ids,
             )
             .unwrap();
-        let signature = owner_key().sign(&proof.message(&host_key)).to_bytes();
+        let signature = proof_from(&owner_key(), &proof.message(&host_key));
         let verified = host
             .owner
             .finish_key_command(&mut host.state.store, &proof.ceremony, &signature, now)
@@ -3622,7 +3655,7 @@ mod dashboard {
                 &mut host.ids,
             )
             .unwrap();
-        let signature = owner_key().sign(&proof.message(&host_key)).to_bytes();
+        let signature = proof_from(&owner_key(), &proof.message(&host_key));
         let verified = host
             .owner
             .finish_key_command(&mut host.state.store, &proof.ceremony, &signature, now)
@@ -3676,7 +3709,7 @@ mod dashboard {
                 &mut entropy,
             )
             .unwrap();
-        let other_key = SigningKey::from_bytes(&[24; 32]);
+        let other_key = hybrid_key(24);
         let other_device = public(&other_key);
         let message = enrollment_request_message(&host_key, &other_device, "other", now);
         let signed = VerifiedEnrollmentRequest::verify(
@@ -3684,7 +3717,7 @@ mod dashboard {
             other_device.as_bytes(),
             "other",
             now,
-            &other_key.sign(&message).to_bytes(),
+            &other_key.sign(&message),
             now,
         )
         .unwrap();
@@ -3727,7 +3760,7 @@ mod dashboard {
                 state_dir: host.state_dir.clone(),
                 management_listen: addr,
                 application_listen: "127.0.0.1:0".parse().unwrap(),
-                owner_public_key: public(&owner_key()),
+                owner_public_key: owner_commitment(),
             },
         ));
         let mut browser = Browser {

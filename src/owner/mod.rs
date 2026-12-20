@@ -4,11 +4,11 @@
 //!
 //! Two proof kinds exist:
 //!
-//! - **Offline owner key.** An Ed25519 key configured at deployment
-//!   ([`crate::config::OWNER_PUBLIC_KEY`]) and held by a human-operated client. It
-//!   signs the purpose-separated, length-delimited [`owner_proof_message`] directly.
-//!   It authorizes recovery (first passkey, or after losing every passkey) and owner
-//!   commands without a browser.
+//! - **Offline owner key.** A hybrid Ed25519 + ML-DSA-65 key whose commitment is
+//!   configured at deployment ([`crate::config::OWNER_PUBLIC_KEY`]) and whose
+//!   private key is held by a human-operated client. It signs the purpose-separated,
+//!   length-delimited [`owner_proof_message`] directly. It authorizes recovery
+//!   (first passkey, or after losing every passkey) and owner commands without a browser.
 //! - **Passkeys.** WebAuthn credentials with required user verification, exact
 //!   management origin and RP ID. The WebAuthn challenge is the SHA-256 of the same
 //!   proof message ([`webauthn_challenge`]), so an assertion is bound to host,

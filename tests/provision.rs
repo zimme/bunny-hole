@@ -1,9 +1,14 @@
+use bunny_hole::identity::{HostIdentity, SEED_LEN};
 use bunny_hole::provision::{
     Authority, Error, Intent, Ledger, Observation, Operation, Outcome, Provider, ProviderError,
     ResourceKind, SignedIntent, WorkerConfig, reconcile,
 };
-use ed25519_dalek::SigningKey;
 use std::sync::{Arc, Barrier};
+use zeroize::Zeroizing;
+
+fn host_key(byte: u8) -> HostIdentity {
+    HostIdentity::from_seed(&Zeroizing::new([byte; SEED_LEN])).unwrap()
+}
 
 fn config() -> WorkerConfig {
     WorkerConfig {
@@ -28,7 +33,7 @@ fn intent(id: u8, operation: Operation) -> Intent {
     }
 }
 
-fn signed(i: Intent, key: &SigningKey) -> SignedIntent {
+fn signed(i: Intent, key: &HostIdentity) -> SignedIntent {
     i.sign(key)
 }
 
@@ -154,7 +159,7 @@ impl Provider for FakeProvider {
 fn run<P: Provider>(
     ledger: &Ledger,
     req: &SignedIntent,
-    key: &SigningKey,
+    key: &HostIdentity,
     provider: &mut P,
     authority: &mut FakeAuthority,
     now: u64,
@@ -163,7 +168,7 @@ fn run<P: Provider>(
         &config(),
         ledger,
         req,
-        &key.verifying_key(),
+        &key.public_key(),
         provider,
         authority,
         now,
@@ -200,7 +205,7 @@ fn validates_exact_dedicated_zone_and_reserved_hostname() {
 
 #[test]
 fn signed_intent_reconciles_dns_hostname_and_tls_then_is_idempotent() {
-    let key = SigningKey::from_bytes(&[9; 32]);
+    let key = host_key(9);
     let ledger = Ledger::in_memory().unwrap();
     let request = signed(intent(1, Operation::Ensure), &key);
     let mut provider = FakeProvider {
@@ -241,8 +246,8 @@ fn signed_intent_reconciles_dns_hostname_and_tls_then_is_idempotent() {
 
 #[test]
 fn rejects_forgery_and_idempotency_key_reuse_with_changed_contents() {
-    let key = SigningKey::from_bytes(&[9; 32]);
-    let other = SigningKey::from_bytes(&[8; 32]);
+    let key = host_key(9);
+    let other = host_key(8);
     let ledger = Ledger::in_memory().unwrap();
     let mut provider = FakeProvider::default();
     let mut authority = FakeAuthority {
@@ -255,7 +260,7 @@ fn rejects_forgery_and_idempotency_key_reuse_with_changed_contents() {
             &config(),
             &ledger,
             &request,
-            &other.verifying_key(),
+            &other.public_key(),
             &mut provider,
             &mut authority,
             1
@@ -278,7 +283,7 @@ fn rejects_forgery_and_idempotency_key_reuse_with_changed_contents() {
 
 #[test]
 fn foreign_resource_is_quarantined_without_mutation_or_cleanup() {
-    let key = SigningKey::from_bytes(&[9; 32]);
+    let key = host_key(9);
     let ledger = Ledger::in_memory().unwrap();
     let request = signed(intent(1, Operation::Ensure), &key);
     let mut provider = FakeProvider {
@@ -302,7 +307,7 @@ fn foreign_resource_is_quarantined_without_mutation_or_cleanup() {
 
 #[test]
 fn provider_denial_before_adoption_blocks_without_writing() {
-    let key = SigningKey::from_bytes(&[9; 32]);
+    let key = host_key(9);
     let ledger = Ledger::in_memory().unwrap();
     let request = signed(intent(1, Operation::Ensure), &key);
     let mut provider = FakeProvider {
@@ -326,7 +331,7 @@ fn provider_denial_before_adoption_blocks_without_writing() {
 
 #[test]
 fn timeout_after_create_is_read_back_before_advancing() {
-    let key = SigningKey::from_bytes(&[9; 32]);
+    let key = host_key(9);
     let ledger = Ledger::in_memory().unwrap();
     let request = signed(intent(1, Operation::Ensure), &key);
     let mut provider = FakeProvider {
@@ -354,7 +359,7 @@ fn timeout_after_create_is_read_back_before_advancing() {
 
 #[test]
 fn authorization_is_rechecked_before_writes_and_stale_work_stops() {
-    let key = SigningKey::from_bytes(&[9; 32]);
+    let key = host_key(9);
     let ledger = Ledger::in_memory().unwrap();
     let request = signed(intent(1, Operation::Ensure), &key);
     let mut provider = FakeProvider::default();
@@ -376,7 +381,7 @@ fn authorization_is_rechecked_before_writes_and_stale_work_stops() {
 
 #[test]
 fn revocation_after_dns_creation_stops_before_hostname_or_tls() {
-    let key = SigningKey::from_bytes(&[9; 32]);
+    let key = host_key(9);
     let ledger = Ledger::in_memory().unwrap();
     let request = signed(intent(1, Operation::Ensure), &key);
     let mut provider = FakeProvider::default();
@@ -398,7 +403,7 @@ fn revocation_after_dns_creation_stops_before_hostname_or_tls() {
 
 #[test]
 fn release_deletes_only_ledger_owned_ids_in_reverse_order() {
-    let key = SigningKey::from_bytes(&[9; 32]);
+    let key = host_key(9);
     let ledger = Ledger::in_memory().unwrap();
     let ensure = signed(intent(1, Operation::Ensure), &key);
     let mut provider = FakeProvider {
@@ -433,7 +438,7 @@ fn release_deletes_only_ledger_owned_ids_in_reverse_order() {
 
 #[test]
 fn transient_failures_use_bounded_exponential_retry_and_public_verify_gates_ready() {
-    let key = SigningKey::from_bytes(&[9; 32]);
+    let key = host_key(9);
     let ledger = Ledger::in_memory().unwrap();
     let request = signed(intent(1, Operation::Ensure), &key);
     let mut provider = FakeProvider {
@@ -535,12 +540,12 @@ fn exercise_duplicate_delivery() {
     let db_path = path.to_str().unwrap().to_owned();
     let first_ledger = Ledger::open(&db_path).unwrap();
     let second_ledger = Ledger::open(&db_path).unwrap();
-    let key = SigningKey::from_bytes(&[9; 32]);
+    let key = host_key(9);
     let request = signed(intent(1, Operation::Ensure), &key);
     let gate = Arc::new(Barrier::new(2));
     let first_gate = gate.clone();
     let first_request = request.clone();
-    let first_key = key.clone();
+    let first_key = host_key(9);
     let first = std::thread::spawn(move || {
         let mut provider = BlockingProvider {
             gate: first_gate,

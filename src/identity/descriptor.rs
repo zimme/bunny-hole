@@ -9,12 +9,12 @@
 //! that many ASCII bytes):
 //!
 //! ```text
-//! descriptor = payload signature[64]
-//! payload    = str("bunny-hole/descriptor/v1") u16(protocol_version)
-//!              str(management_origin) host_key[32]
+//! descriptor = payload signature[3373]
+//! payload    = str("bunny-hole/descriptor/v2") u16(protocol_version)
+//!              str(management_origin) host_key[1984]
 //!              u8(endpoint_count) endpoint*
 //! endpoint   = u8(transport: 1 = QUIC, 2 = WSS) str(authority)
-//! signature  = Ed25519(host_key, payload)
+//! signature  = Ed25519+ML-DSA-65(host_key, payload)
 //! ```
 //!
 //! Origins and authorities must already be in the lowercase, default-port-free form
@@ -30,13 +30,13 @@
 
 use crate::discovery::Discovery;
 
-use super::{HostIdentity, PublicKey, push_bytes};
+use super::{HostIdentity, PUBLIC_KEY_LEN, PublicKey, SIGNATURE_LEN, Signature, push_bytes};
 
-pub const PROTOCOL_VERSION: u16 = 1;
-pub const MAX_DESCRIPTOR_BYTES: usize = 2048;
+pub const PROTOCOL_VERSION: u16 = 2;
+pub const MAX_DESCRIPTOR_BYTES: usize = 8192;
 pub const MAX_ENDPOINTS: usize = 8;
 pub const CONTENT_TYPE: &str = "application/vnd.bunny-hole.descriptor";
-const TAG: &[u8] = b"bunny-hole/descriptor/v1";
+const TAG: &[u8] = b"bunny-hole/descriptor/v2";
 const WELL_KNOWN: &str = "/.well-known/bunny-hole";
 
 /// The shared [`crate::transport::Transport`]; its [`Transport::code`] is the
@@ -122,7 +122,7 @@ impl Descriptor {
         }
         let mut out = self.payload();
         let signature = identity.sign(&out);
-        out.extend_from_slice(&signature);
+        out.extend_from_slice(signature.as_bytes());
         if out.len() > MAX_DESCRIPTOR_BYTES {
             return Err(DescriptorError::TooLarge);
         }
@@ -139,13 +139,13 @@ impl Descriptor {
         if bytes.len() > MAX_DESCRIPTOR_BYTES {
             return Err(DescriptorError::TooLarge);
         }
-        if bytes.len() < 64 {
+        if bytes.len() < SIGNATURE_LEN {
             return Err(DescriptorError::Malformed);
         }
-        let (payload, signature) = bytes.split_at(bytes.len() - 64);
+        let (payload, signature) = bytes.split_at(bytes.len() - SIGNATURE_LEN);
         let descriptor = decode(payload)?;
-        let signature: &[u8; 64] = signature.try_into().expect("64 bytes");
-        if !descriptor.host_key.verify(payload, signature) {
+        let signature = Signature::from_slice(signature).map_err(|_| DescriptorError::Malformed)?;
+        if !descriptor.host_key.verify(payload, &signature) {
             return Err(DescriptorError::BadSignature);
         }
         if descriptor.management_origin != fetched_origin {
@@ -168,7 +168,8 @@ fn decode(payload: &[u8]) -> Result<Descriptor, DescriptorError> {
         return Err(DescriptorError::UnsupportedVersion);
     }
     let origin = r.text()?;
-    let host_key = PublicKey::from_slice(r.take(32)?).map_err(|_| DescriptorError::Malformed)?;
+    let host_key =
+        PublicKey::from_slice(r.take(PUBLIC_KEY_LEN)?).map_err(|_| DescriptorError::Malformed)?;
     let count = r.take(1)?[0] as usize;
     let mut endpoints = Vec::with_capacity(count.min(MAX_ENDPOINTS));
     for _ in 0..count {

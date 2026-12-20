@@ -92,8 +92,8 @@ use std::time::Duration;
 /// Longest a challenge or an admission may stay valid.
 pub const MAX_PROOF_WINDOW: Duration = Duration::from_secs(60);
 
-const DEVICE_PROOF_TAG: &[u8] = b"bunny-hole/session-proof/v1";
-const ADMISSION_TAG: &[u8] = b"bunny-hole/session-admission/v1";
+const DEVICE_PROOF_TAG: &[u8] = b"bunny-hole/session-proof/v2";
+const ADMISSION_TAG: &[u8] = b"bunny-hole/session-admission/v2";
 
 /// The connection-specific value both sides sign into the transcript. Implemented by
 /// each transport's pending connection.
@@ -105,20 +105,20 @@ pub trait ChannelBinder {
     fn channel_binding(&self, session: SessionId) -> Option<ChannelBinding>;
 }
 
-/// The connector's device key. Implemented for the Ed25519 signing key; C02 owns its
-/// storage.
+/// The connector's hybrid device key. Implemented for [`crate::identity::HostIdentity`];
+/// C02 owns its storage.
 pub trait DeviceSigner {
-    fn device_key(&self) -> [u8; 32];
-    fn sign_proof(&self, message: &[u8]) -> [u8; 64];
+    fn device_key(&self) -> PublicKey;
+    fn sign_proof(&self, message: &[u8]) -> crate::identity::Signature;
 }
 
-impl DeviceSigner for ed25519_dalek::SigningKey {
-    fn device_key(&self) -> [u8; 32] {
-        self.verifying_key().to_bytes()
+impl DeviceSigner for crate::identity::HostIdentity {
+    fn device_key(&self) -> PublicKey {
+        self.public_key()
     }
 
-    fn sign_proof(&self, message: &[u8]) -> [u8; 64] {
-        ed25519_dalek::Signer::sign(self, message).to_bytes()
+    fn sign_proof(&self, message: &[u8]) -> crate::identity::Signature {
+        self.sign(message)
     }
 }
 
@@ -300,10 +300,10 @@ impl std::error::Error for HandshakeError {}
 
 /// Everything both signatures bind. Built independently by each side from what it
 /// sent and received; any difference makes verification fail.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Transcript {
     pub host: PublicKey,
-    pub device: [u8; 32],
+    pub device: PublicKey,
     pub enrollment: EnrollmentId,
     pub session: SessionId,
     pub nonce: [u8; 32],
@@ -325,7 +325,7 @@ fn transcript_bytes(tag: &[u8], t: &Transcript) -> Vec<u8> {
     let mut m = Vec::with_capacity(256);
     push_bytes(&mut m, tag);
     m.extend_from_slice(t.host.as_bytes());
-    m.extend_from_slice(&t.device);
+    m.extend_from_slice(t.device.as_bytes());
     m.extend_from_slice(t.enrollment.as_bytes());
     m.extend_from_slice(t.session.as_bytes());
     m.extend_from_slice(&t.nonce);

@@ -15,7 +15,7 @@ const sampleRoute = {
 const pending = {
   id: 'enr_112233445566778899aabbccddeeff00', status: 'pending',
   label: 'Server', revision: 3, createdAt: 100, verificationPhrase: '41c9-1be2-2393-71a8',
-  devicePublicKey: 'ffe215ec22161521602b0ce8c332b9ae2430c7a7f3da665fef78516706682adc',
+  devicePublicKey: 'ffe215ec22161521602b0ce8c332b9ae2430c7a7f3da665fef78516706682adc' + '00'.repeat(1952),
 };
 
 test('dashboard runs distinct passkey registration, sign-in, approval, grant and sign-out flows', async () => {
