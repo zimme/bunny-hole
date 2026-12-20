@@ -108,8 +108,15 @@ pub(super) async fn exchange_bounded(
     };
     tokio::pin!(receive);
     tokio::select! {
-        result=&mut receive=>result,
-        done=conn=>{done.map_err(|_|NETWORK)?; receive.await}
+        biased;
+        result = &mut receive => result,
+        done = conn => match receive.await {
+            Ok(body) => Ok(body),
+            Err(_) => {
+                done.map_err(|_| NETWORK)?;
+                Err(NETWORK)
+            }
+        }
     }
 }
 
