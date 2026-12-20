@@ -128,7 +128,7 @@ Configure required reviewers, prevent self-review, restrict deployment branches,
 disable bypass where the GitHub plan supports it before storing credentials there.
 
 The environment holds separate plan, bootstrap and apply keys plus the backend
-credentials (`BUNNY_STATE_ACCESS_KEY_ID` / `BUNNY_STATE_SECRET_ACCESS_KEY` for the
+credentials (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` for the
 default Bunny Storage S3 backend, or `TF_TOKEN_APP_TERRAFORM_IO` for HCP Terraform).
 Follow the
 [template credential guidance](../templates/bunny-deployment/README.md#4-protect-the-github-environment).

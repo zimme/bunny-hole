@@ -59,8 +59,7 @@ python3 scripts/check_contract.py && python3 scripts/test_contract.py
 
 The default `backend.tf.example` uses a private Bunny Storage Zone (S3-compatible API;
 never attach a Pull Zone; credentials via `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`
-or GitHub Environment secrets `BUNNY_STATE_ACCESS_KEY_ID` /
-`BUNNY_STATE_SECRET_ACCESS_KEY`). `backend.hcp.tf.example` remains supported for HCP
+locally and in GitHub Environment secrets). `backend.hcp.tf.example` remains supported for HCP
 Terraform (`TF_TOKEN_APP_TERRAFORM_IO`, Execution mode: Local).
 
 Pull requests run only these secret-free checks. `plan` and `apply` are manual,

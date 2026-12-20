@@ -177,8 +177,8 @@ Before adding secrets, create a GitHub Environment named `production`:
 - require an independent reviewer and prevent self-review;
 - allow deployments only from the protected default branch;
 - disable administrator bypass where your GitHub plan supports it; and
-- add the backend credentials for your chosen backend (`BUNNY_STATE_ACCESS_KEY_ID` and
-  `BUNNY_STATE_SECRET_ACCESS_KEY` for the default Bunny Storage S3 backend, or the
+- add the backend credentials for your chosen backend (`AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY` for the default Bunny Storage S3 backend, or the
   workspace-limited `TF_TOKEN_APP_TERRAFORM_IO` for HCP Terraform) and the separate
   stage secrets below. Existing installations must configure the new names before use.
 

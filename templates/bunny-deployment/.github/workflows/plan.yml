@@ -45,16 +45,16 @@ jobs:
 
       - name: Initialize remote state
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUNNY_STATE_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUNNY_STATE_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           TF_TOKEN_app_terraform_io: ${{ secrets.TF_TOKEN_APP_TERRAFORM_IO }}
         run: terraform -chdir=terraform init -input=false -lockfile=readonly
       - name: Produce a reviewable plan
         shell: bash
         env:
           BUNNYNET_API_KEY: ${{ secrets.BUNNYNET_PLAN_KEY }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUNNY_STATE_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUNNY_STATE_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           TF_TOKEN_app_terraform_io: ${{ secrets.TF_TOKEN_APP_TERRAFORM_IO }}
           OPERATION: ${{ inputs.operation }}
         run: bash scripts/deployment.sh plan
