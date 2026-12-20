@@ -87,7 +87,7 @@ require_failed_test api::server::commands::tests::only_stop_waits_for_a_busy_dat
 cp src/api/server/commands.rs "$work/src/api/server/commands.rs"
 
 sed 's/if executable != "bunny" {/if true {/' src/bin/bunny-hole-provision.rs > "$work/src/bin/bunny-hole-provision.rs"
-require_failed_test tests::provider_writes_require_fresh_authority_after_preflight --bin bunny-hole-provision
+require_failed_test unix_app::tests::provider_writes_require_fresh_authority_after_preflight --bin bunny-hole-provision
 cp src/bin/bunny-hole-provision.rs "$work/src/bin/bunny-hole-provision.rs"
 
 sed 's/!dynamic_http \&\& websocket_hosts.contains(name)/websocket_hosts.contains(name)/' src/api/server/application.rs > "$work/src/api/server/application.rs"
@@ -1066,9 +1066,9 @@ cp src/api/server/devices/serialize.rs "$work/src/api/server/devices/serialize.r
 
 # C03: local peer ownership and request boundary.
 sed 's/if Some(actual) != expected {/if false {/' src/client/ipc.rs > "$work/src/client/ipc.rs"
-require_failed_test client::ipc::tests::rejects_other_and_unknown_users --lib
+require_failed_test client::ipc::unix_ipc::tests::rejects_other_and_unknown_users --lib
 sed 's/if md.mode() \& 0o077 != 0 {/if false {/' src/client/ipc.rs > "$work/src/client/ipc.rs"
-require_failed_test client::ipc::tests::private_socket_ownership_survives_replacement --lib
+require_failed_test client::ipc::unix_ipc::tests::private_socket_ownership_survives_replacement --lib
 cp src/client/ipc.rs "$work/src/client/ipc.rs"
 sed 's/if body.len() > 4096 {/if false {/' src/client/commands.rs > "$work/src/client/commands.rs"
 require_failed_test client::commands::tests::enforces_stream_limit_before_decode --lib
@@ -1177,13 +1177,13 @@ cp src/api/server/provision.rs "$work/src/api/server/provision.rs"
 # The worker must compare current signed contents, and bound the HTTP reply.
 sed 's/current.contains(expected)/current.iter().any(|entry| entry.intent.id == expected.intent.id)/' \
   src/bin/bunny-hole-provision.rs > "$work/src/bin/bunny-hole-provision.rs"
-require_failed_test tests::authority_requires_the_exact_signed_intent --bin bunny-hole-provision
+require_failed_test unix_app::tests::authority_requires_the_exact_signed_intent --bin bunny-hole-provision
 sed 's/(body.len() <= MAX_SNAPSHOT_BYTES).then_some(body.len())/Some(body.len())/' \
   src/bin/bunny-hole-provision.rs > "$work/src/bin/bunny-hole-provision.rs"
-require_failed_test tests::snapshot_response_must_be_http_200_and_bounded --bin bunny-hole-provision
+require_failed_test unix_app::tests::snapshot_response_must_be_http_200_and_bounded --bin bunny-hole-provision
 sed 's/ || meta.mode() \& 0o7777 != 0o600//' \
   src/bin/bunny-hole-provision.rs > "$work/src/bin/bunny-hole-provision.rs"
-require_failed_test tests::identity_read_rejects_non_private_linked_and_malformed_files --bin bunny-hole-provision
+require_failed_test unix_app::tests::identity_read_rejects_non_private_linked_and_malformed_files --bin bunny-hole-provision
 cp src/bin/bunny-hole-provision.rs "$work/src/bin/bunny-hole-provision.rs"
 
 # Discovery cannot authorize private access or prune on a failed listing.
