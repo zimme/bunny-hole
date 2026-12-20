@@ -136,6 +136,7 @@ impl LocalRoutes {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn journal_requires_matching_pairing_private_file_and_explicit_start() {
     use std::os::unix::fs::PermissionsExt;

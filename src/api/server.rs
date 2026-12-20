@@ -897,6 +897,7 @@ async fn serve_authenticated<S: ReliableSession + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     #[test]
     fn private_der_requires_owner_only_regular_files() {
         use std::os::unix::fs::PermissionsExt;

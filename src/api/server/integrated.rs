@@ -219,6 +219,7 @@ pub(super) fn start(
 mod tests {
     use super::*;
     use crate::provision::Operation;
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     struct Fake(usize);
@@ -280,6 +281,7 @@ mod tests {
         );
         assert_eq!(fake.0, 1);
     }
+    #[cfg(unix)]
     #[test]
     fn file_key_rejects_links_exposure_and_multiple_lines() {
         let mut suffix = [0; 12];

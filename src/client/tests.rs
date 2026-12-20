@@ -69,14 +69,16 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     let private = dir.join("private.der");
     fs::create_dir_all(&dir).unwrap();
     fs::write(&public, cert.cert.der()).unwrap();
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&private)
-        .unwrap()
-        .write_all(&cert.signing_key.serialize_der())
-        .unwrap();
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        opts.open(&private)
+            .unwrap()
+            .write_all(&cert.signing_key.serialize_der())
+            .unwrap();
+    }
     let app_bind = if transport == crate::identity::descriptor::Transport::Wss {
         "0.0.0.0:0"
     } else {
@@ -165,15 +167,20 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         Err(STATE)
     );
     assert_eq!(fs::read(&pin).unwrap(), original);
+    #[cfg(unix)]
     assert_eq!(fs::metadata(&registered).unwrap().mode() & 0o777, 0o600);
     fs::remove_file(&registered).unwrap();
-    std::os::unix::fs::symlink(&pin, &registered).unwrap();
-    assert_eq!(
-        status::query(&state, roots.clone(), address).await,
-        Err(STATE)
-    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&pin, &registered).unwrap();
+        assert_eq!(
+            status::query(&state, roots.clone(), address).await,
+            Err(STATE)
+        );
+    }
     persist(&state.join("pairing"), "registered", &saved, true).unwrap();
     assert_eq!(fs::read(&pin).unwrap(), original);
+    #[cfg(unix)]
     assert_eq!(fs::metadata(&pin).unwrap().mode() & 0o777, 0o600);
     assert_eq!(
         pair(

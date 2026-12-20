@@ -1,19 +1,22 @@
 //! Interactive first pairing with one pinned management origin per state directory.
 use crate::discovery::Discovery;
+#[cfg(unix)]
+use crate::identity::effective_uid;
 use crate::identity::{
     EnrollmentId, OsEntropy,
     descriptor::{CONTENT_TYPE, Descriptor, MAX_DESCRIPTOR_BYTES},
-    effective_uid, enrollment_request_message, hex, host_fingerprint, load_or_create,
-    verification_phrase,
+    enrollment_request_message, hex, host_fingerprint, load_or_create, verification_phrase,
 };
 use bytes::Bytes;
 use http::{Request, Uri, header};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper_util::rt::TokioIo;
 #[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{ErrorKind, Read, Write},
     path::Path,
     sync::Arc,

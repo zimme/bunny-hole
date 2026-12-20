@@ -14,6 +14,7 @@ pub use enrollment::{
 };
 
 use std::fmt;
+#[cfg(unix)]
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::ErrorKind;
 #[cfg(unix)]

@@ -9,7 +9,9 @@
 //! mode 0600 or stricter, owned by this process's effective user.
 
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -17,6 +19,7 @@ use std::path::Path;
 
 use zeroize::Zeroizing;
 
+#[cfg(unix)]
 use crate::fs_private::effective_uid;
 
 use super::{Entropy, HostIdentity, SEED_LEN, hex};
@@ -135,6 +138,7 @@ fn remove_abandoned(dir: &Path) -> Result<(), IdentityError> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn effective_identity_matches_the_kernel_file_owner() {
     let mut random = [0; 16];

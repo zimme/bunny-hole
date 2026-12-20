@@ -76,7 +76,7 @@ Decisions and forwarding
   connector restart loses pending temporary start context, so check status before retrying.
 
 No command prints a private key. owner-init prints the 64-hex SHA-256 commitment to the
-hybrid Ed25519 + ML-DSA-65 owner key; owner-passkey prints a one-time authorization proof.
+hybrid Ed25519 + ML-DSA-65 owner key; owner-passkey prints a one-time authorization signature.
 Treat that proof as secret and use it only in the matching dashboard ceremony. Treat
 enrollment phrases and host fingerprints as pairing information; do not put them in logs
 or public tickets. See docs/development.md for runtime, transport and host provisioning.";
