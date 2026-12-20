@@ -386,14 +386,19 @@ impl fmt::Debug for HostIdentity {
 
 const FINGERPRINT_TAG: &[u8] = b"bunny-hole/host-fingerprint/v2";
 
+/// Raw 32-byte SHA-256 digest underlying [`host_fingerprint`].
+pub fn host_fingerprint_digest(host: &PublicKey) -> [u8; 32] {
+    let mut message = Vec::with_capacity(FINGERPRINT_TAG.len() + 2 + PUBLIC_KEY_LEN);
+    push_bytes(&mut message, FINGERPRINT_TAG);
+    message.extend_from_slice(host.as_bytes());
+    Sha256::digest(&message).into()
+}
+
 /// Full-length host key fingerprint for first-use trust confirmation (C02 shows it
 /// with the management origin): `sha256:` followed by 64 lowercase hex digits of
 /// SHA-256 over a purpose tag and the hybrid key.
 pub fn host_fingerprint(host: &PublicKey) -> String {
-    let mut message = Vec::with_capacity(FINGERPRINT_TAG.len() + 2 + PUBLIC_KEY_LEN);
-    push_bytes(&mut message, FINGERPRINT_TAG);
-    message.extend_from_slice(host.as_bytes());
-    format!("sha256:{}", hex(&Sha256::digest(&message)))
+    format!("sha256:{}", hex(&host_fingerprint_digest(host)))
 }
 
 /// A 64-bit verification phrase, `xxxx-xxxx-xxxx-xxxx` in lowercase hex.

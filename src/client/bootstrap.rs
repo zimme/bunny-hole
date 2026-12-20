@@ -1,12 +1,12 @@
 //! Offline owner operations. Only the public key and a short-lived first-passkey
 //! signature ever leave the operator's private directory.
 use crate::identity::{
-    OfflineOwnerProof, OsEntropy, OwnerKeyCommitment, PUBLIC_KEY_LEN, PublicKey, decode_hex, hex,
-    host_fingerprint, load_or_create,
+    OfflineOwnerProof, OsEntropy, OwnerKeyCommitment, decode_hex, hex, host_fingerprint_digest,
+    load_or_create,
 };
 use crate::owner::{
     CHALLENGE_LIFETIME, CeremonyId, ObjectDigest, OwnerAction, ProofScope, Purpose,
-    owner_proof_message,
+    owner_proof_message_for_host_digest,
 };
 use serde::Deserialize;
 use std::{
@@ -43,14 +43,12 @@ pub fn authorize(
     line: &str,
     confirm: impl FnOnce(&str) -> bool,
 ) -> Result<String, &'static str> {
-    if line.len() > 8192 {
+    if line.len() > 2048 {
         return Err(INVALID);
     }
     let input: Challenge = serde_json::from_str(line).map_err(|_| INVALID)?;
     CeremonyId::parse(&input.ceremony).ok_or(INVALID)?;
-    let host =
-        PublicKey::from_slice(&decode_hex::<PUBLIC_KEY_LEN>(&input.host_key).ok_or(INVALID)?)
-            .map_err(|_| INVALID)?;
+    let host_digest = decode_hex::<32>(&input.host_key).ok_or(INVALID)?;
     let nonce = decode_hex::<32>(&input.nonce).ok_or(INVALID)?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -65,7 +63,8 @@ pub fn authorize(
         return Err(INVALID);
     }
     let signer = key(state, false)?;
-    if host == signer.public_key() || !confirm(&host_fingerprint(&host)) {
+    let fingerprint = format!("sha256:{}", hex(&host_digest));
+    if host_digest == host_fingerprint_digest(&signer.public_key()) || !confirm(&fingerprint) {
         return Err("first passkey authorization declined");
     }
     let scope = ProofScope {
@@ -74,8 +73,8 @@ pub fn authorize(
         subject: Some(subject),
         revision: 0,
     };
-    let signature = signer.sign(&owner_proof_message(
-        &host,
+    let signature = signer.sign(&owner_proof_message_for_host_digest(
+        &host_digest,
         &scope,
         &nonce,
         input.expires_at,

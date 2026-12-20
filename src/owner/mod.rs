@@ -30,7 +30,7 @@ mod webauthn;
 
 pub use proof::{
     CeremonyId, ObjectDigest, OwnerAction, ProofRequest, ProofScope, Purpose, owner_proof_message,
-    webauthn_challenge,
+    owner_proof_message_for_host_digest, webauthn_challenge,
 };
 pub use service::{
     AUDIT_RETENTION, AuditRecord, Bootstrap, CHALLENGE_LIFETIME, CredentialView,

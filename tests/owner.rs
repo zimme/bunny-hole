@@ -642,7 +642,7 @@ fn proof_messages_bind_every_field_and_are_length_delimited() {
         assert_ne!(variant, &base);
         assert_ne!(webauthn_challenge(variant), webauthn_challenge(&base));
     }
-    assert!(base.starts_with(b"\x00\x19bunny-hole/owner-proof/v1\x00\x07command"));
+    assert!(base.starts_with(b"\x00\x19bunny-hole/owner-proof/v2\x00\x07command"));
 }
 
 #[test]
@@ -3067,6 +3067,8 @@ mod dashboard {
         };
         let (status, _, challenge) = browser.send("POST", "passkeys/challenges", None).await;
         assert_eq!(status, 200);
+        assert_eq!(challenge["hostKey"].as_str().unwrap().len(), 64);
+        assert!(challenge.to_string().len() < 512);
         let bad = json!({"ceremony":challenge["ceremony"],"signature":bad_proof().encode()});
         assert_eq!(
             browser.send("POST", "passkeys/options", Some(&bad)).await.0,

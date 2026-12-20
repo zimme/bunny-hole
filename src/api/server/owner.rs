@@ -527,7 +527,7 @@ async fn first_passkey(
                 let request=match owner.begin_key_command(store,OwnerAction::RegisterPasskey,subject,revision,now,&mut OsEntropy){
                     Ok(v)=>v,Err(e)=>return owner_status(e)
                 };
-                answer(200,json!({"ceremony":request.ceremony.to_string(),"hostKey":hex(store.host_key().as_bytes()),
+                answer(200,json!({"ceremony":request.ceremony.to_string(),"hostKey":hex(&crate::identity::host_fingerprint_digest(store.host_key())),
                     "subject":hex(subject.as_bytes()),"expectedRevision":revision,"nonce":hex(&request.nonce),"expiresAt":request.expires_at}))
             }
             Setup::Verify(id, proof) => {

@@ -9,7 +9,7 @@ use crate::store::EnrollmentView;
 
 /// Distinct from every device message tag (`bunny-hole/enrollment-*`,
 /// `bunny-hole/host-*`, descriptor): a device proof can never parse as an owner proof.
-const OWNER_PROOF_TAG: &[u8] = b"bunny-hole/owner-proof/v1";
+const OWNER_PROOF_TAG: &[u8] = b"bunny-hole/owner-proof/v2";
 const OBJECT_DIGEST_TAG: &[u8] = b"bunny-hole/owner-object/v1";
 
 /// What a proof is for. Part of every signed message and WebAuthn challenge.
@@ -215,10 +215,11 @@ impl fmt::Debug for ProofRequest {
     }
 }
 
-/// Exact bytes the offline owner key signs. Every field is length delimited and
-/// present, so no two distinct scopes share an encoding.
-pub fn owner_proof_message(
-    host: &PublicKey,
+/// Exact bytes the offline owner key signs, binding the compact 32-byte host
+/// fingerprint digest so interactive terminal challenges stay small. Every field
+/// is length delimited and present, so no two distinct scopes share an encoding.
+pub fn owner_proof_message_for_host_digest(
+    host_digest: &[u8; 32],
     scope: &ProofScope,
     nonce: &[u8; 32],
     expires_at: u64,
@@ -226,13 +227,28 @@ pub fn owner_proof_message(
     let mut m = Vec::with_capacity(256);
     push_bytes(&mut m, OWNER_PROOF_TAG);
     push_bytes(&mut m, scope.purpose.tag());
-    push_bytes(&mut m, host.as_bytes());
+    push_bytes(&mut m, host_digest);
     push_bytes(&mut m, scope.action.map_or("", |a| a.as_str()).as_bytes());
     push_bytes(&mut m, scope.subject.as_ref().map_or(&[][..], |d| &d.0[..]));
     push_bytes(&mut m, &scope.revision.to_be_bytes());
     push_bytes(&mut m, nonce);
     push_bytes(&mut m, &expires_at.to_be_bytes());
     m
+}
+
+/// Exact bytes the offline owner key signs for a full host public key.
+pub fn owner_proof_message(
+    host: &PublicKey,
+    scope: &ProofScope,
+    nonce: &[u8; 32],
+    expires_at: u64,
+) -> Vec<u8> {
+    owner_proof_message_for_host_digest(
+        &crate::identity::host_fingerprint_digest(host),
+        scope,
+        nonce,
+        expires_at,
+    )
 }
 
 /// The WebAuthn challenge for a proof message: its SHA-256.
