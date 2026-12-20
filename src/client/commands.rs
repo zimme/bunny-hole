@@ -950,7 +950,7 @@ async fn replace_http_call(
                 routes.0.remove(&new_id);
                 return Reply::RefusedV1;
             }
-            registry.forget(&pred_id);
+            registry.retire_replaced(&pred_id, &new_id, Duration::from_secs(5));
             Reply::ServingV1 {
                 publication,
                 request,

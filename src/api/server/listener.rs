@@ -84,6 +84,7 @@ pub(super) fn lease_seconds(auth: &Authorization, reservation: &Reservation, now
 pub(super) struct Routes {
     active: HashMap<RequestId, RouteWorker>,
     staged: HashMap<RequestId, StagedReplacement>,
+    draining: Vec<(Arc<CancelTrigger>, watch::Sender<Instant>, JoinHandle<()>)>,
 }
 
 pub(super) struct StagedReplacement {
@@ -99,6 +100,7 @@ struct RouteWorker {
     authorization: Authorization,
     cancel: Arc<CancelTrigger>,
     deadline: watch::Sender<Instant>,
+    drain: Option<tokio::sync::oneshot::Sender<CancelToken>>,
     task: JoinHandle<()>,
 }
 
@@ -173,6 +175,7 @@ impl Routes {
         deadline: watch::Sender<Instant>,
         task: JoinHandle<()>,
     ) {
+        self.draining.retain(|(_, _, task)| !task.is_finished());
         super::record(super::Event::RouteInstalled);
         self.active.insert(
             *authorization.request(),
@@ -180,6 +183,29 @@ impl Routes {
                 authorization,
                 cancel,
                 deadline,
+                drain: None,
+                task,
+            },
+        );
+    }
+
+    pub fn install_drainable(
+        &mut self,
+        authorization: Authorization,
+        cancel: Arc<CancelTrigger>,
+        deadline: watch::Sender<Instant>,
+        drain: tokio::sync::oneshot::Sender<CancelToken>,
+        task: JoinHandle<()>,
+    ) {
+        self.draining.retain(|(_, _, task)| !task.is_finished());
+        super::record(super::Event::RouteInstalled);
+        self.active.insert(
+            *authorization.request(),
+            RouteWorker {
+                authorization,
+                cancel,
+                deadline,
+                drain: Some(drain),
                 task,
             },
         );
@@ -231,6 +257,7 @@ impl Routes {
     }
 
     pub async fn stop(&mut self, id: &RequestId) {
+        self.draining.retain(|(_, _, task)| !task.is_finished());
         self.staged.retain(|_, entry| entry.predecessor != *id);
         if let Some(worker) = self.active.remove(id) {
             worker.cancel.cancel(CloseReason::RouteGone);
@@ -239,13 +266,36 @@ impl Routes {
         }
     }
 
+    pub async fn retire_replaced(&mut self, id: &RequestId, successor_cancel: CancelToken) {
+        self.draining.retain(|(_, _, task)| !task.is_finished());
+        self.staged.retain(|_, entry| entry.predecessor != *id);
+        if let Some(worker) = self.active.remove(id) {
+            if let Some(tx) = worker.drain
+                && tx.send(successor_cancel).is_ok()
+            {
+                self.draining
+                    .push((worker.cancel, worker.deadline, worker.task));
+            } else {
+                worker.cancel.cancel(CloseReason::RouteGone);
+                let _ = worker.task.await;
+                super::record(super::Event::RouteStopped);
+            }
+        }
+    }
+
     pub async fn shutdown(&mut self, reason: CloseReason) {
         self.staged.clear();
         for worker in self.active.values() {
             worker.cancel.cancel(reason);
         }
+        for (cancel, _, _) in &self.draining {
+            cancel.cancel(reason);
+        }
         for (_, worker) in self.active.drain() {
             let _ = worker.task.await;
+        }
+        for (_, _, task) in self.draining.drain(..) {
+            let _ = task.await;
         }
     }
 }
@@ -256,6 +306,10 @@ impl Drop for Routes {
         for worker in self.active.values() {
             worker.cancel.cancel(CloseReason::Cancelled);
             worker.task.abort();
+        }
+        for (cancel, _, task) in self.draining.drain(..) {
+            cancel.cancel(CloseReason::Cancelled);
+            task.abort();
         }
     }
 }

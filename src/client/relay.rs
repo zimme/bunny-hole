@@ -165,6 +165,44 @@ impl Registry {
             cancel_registration(entry, CloseReason::Cancelled);
         }
     }
+
+    pub fn retire_replaced(&self, old_id: &RequestId, new_id: &RequestId, grace: Duration) {
+        let new_cancel = {
+            let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let new_cancel = entries.get(new_id).map(|entry| entry.cancel.clone());
+            let Some(old) = entries.get_mut(old_id) else {
+                return;
+            };
+            old.renew_at = None;
+            let limit = Instant::now() + grace;
+            old.expires.send_if_modified(|expires| {
+                if limit < *expires {
+                    *expires = limit;
+                    true
+                } else {
+                    false
+                }
+            });
+            new_cancel
+        };
+        let registry = self.clone();
+        let old_id = *old_id;
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = async {
+                    match new_cancel {
+                        Some(mut cancel) => {
+                            let _ = cancel.cancelled().await;
+                        }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {},
+                _ = tokio::time::sleep(grace) => {},
+            }
+            registry.forget(&old_id);
+        });
+    }
     fn target(
         &self,
         id: RequestId,

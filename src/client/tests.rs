@@ -834,7 +834,49 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         )
         .await
         .unwrap();
-        // Eligible atomic replacement switches live traffic immediately to origin B.
+        // Eligible atomic replacement drains in-flight origin A requests while
+        // routing new requests immediately to origin B with zero gap.
+        let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let inflight = tokio::spawn({
+            let viewer_addr = app;
+            async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut viewer = TcpStream::connect(viewer_addr).await.unwrap();
+                viewer
+                    .write_all(
+                        b"GET /swap HTTP/1.1\r\nHost: persist.example.test\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                let mut reply = String::new();
+                viewer.read_to_string(&mut reply).await.unwrap();
+                reply
+            }
+        });
+        let origin_a_task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut service, _) = origin.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                assert!(head.len() < 8192);
+                head.push(service.read_u8().await.unwrap());
+            }
+            assert!(head.starts_with(b"GET /swap "));
+            let _ = arrived_tx.send(());
+            let _ = release_rx.await;
+            let body = b"origin-a-drained";
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            service.write_all(header.as_bytes()).await.unwrap();
+            service.write_all(body).await.unwrap();
+        });
+        timeout(Duration::from_secs(5), arrived_rx)
+            .await
+            .unwrap()
+            .unwrap();
         let (new_id, swap_status) = super::commands::replace_persistent_http(
             &local,
             old_id,
@@ -850,25 +892,109 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         .unwrap();
         assert_ne!(new_id, old_id);
         assert_eq!(swap_status, super::commands::PersistentStatus::Active);
+        // New request hits origin B while origin A is still held mid-flight.
         timeout(
             Duration::from_secs(5),
             probe_http(app, &origin_b, b"origin-b"),
         )
         .await
         .unwrap();
+        // Release the in-flight origin A request and confirm it drains cleanly.
+        let _ = release_tx.send(());
+        let drained_reply = timeout(Duration::from_secs(5), inflight)
+            .await
+            .unwrap()
+            .unwrap();
+        timeout(Duration::from_secs(5), origin_a_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            drained_reply.starts_with("HTTP/1.1 200 OK"),
+            "{drained_reply}"
+        );
+        assert!(
+            drained_reply.ends_with("origin-a-drained"),
+            "{drained_reply}"
+        );
+
+        // Stopping the successor route immediately cancels any draining predecessor request.
+        let origin_c = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_c = std::num::NonZeroU16::new(origin_c.local_addr().unwrap().port()).unwrap();
+        let (arrived_b_tx, arrived_b_rx) = tokio::sync::oneshot::channel();
+        let (hold_b_tx, hold_b_rx) = tokio::sync::oneshot::channel::<()>();
+        let inflight_b = tokio::spawn({
+            let viewer_addr = app;
+            async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut viewer = TcpStream::connect(viewer_addr).await.unwrap();
+                viewer
+                    .write_all(
+                        b"GET /swap HTTP/1.1\r\nHost: persist.example.test\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                let mut reply = String::new();
+                viewer.read_to_string(&mut reply).await.unwrap();
+                reply
+            }
+        });
+        let origin_b_held = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let (mut service, _) = origin_b.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                assert!(head.len() < 8192);
+                head.push(service.read_u8().await.unwrap());
+            }
+            let _ = arrived_b_tx.send(());
+            let _ = hold_b_rx.await;
+        });
+        timeout(Duration::from_secs(5), arrived_b_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let (third_id, third_status) = super::commands::replace_persistent_http(
+            &local,
+            new_id,
+            crate::policy::OperationId::from_bytes([0xc3; 16]),
+            super::commands::PersistentRoute::Http {
+                local: port_c,
+                private_ip: None,
+                name: "persist".into(),
+                zone: "example.test".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(third_status, super::commands::PersistentStatus::Active);
         assert!(
             submit(&local, status())
                 .await
                 .unwrap()
                 .ends_with(" Released")
         );
-        let new_request = new_id.to_string();
+        let third_request = third_id.to_string();
         assert!(
-            submit(&local, crate::cli::parse(&["stop", &new_request]).unwrap())
-                .await
-                .unwrap()
-                .ends_with(" Released")
+            submit(
+                &local,
+                crate::cli::parse(&["stop", &third_request]).unwrap()
+            )
+            .await
+            .unwrap()
+            .ends_with(" Released")
         );
+        let cancelled_reply = timeout(Duration::from_secs(2), inflight_b)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !cancelled_reply.starts_with("HTTP/1.1 200 OK"),
+            "stopping successor must cancel draining predecessor: {cancelled_reply}"
+        );
+        let _ = hold_b_tx.send(());
+        let _ = origin_b_held.await;
+        let _ = origin_c;
     }
     connector.abort();
     let _ = connector.await;

@@ -10,6 +10,7 @@ use crate::{
     routes::lease_ended,
     stream::{ReliableSession, ReliableStream, StreamError},
 };
+use http_body_util::BodyExt;
 use std::{
     collections::{BTreeSet, HashMap},
     future::Future,
@@ -17,10 +18,20 @@ use std::{
     net::Ipv4Addr,
     num::NonZeroU16,
     pin::Pin,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Poll},
     time::Duration,
 };
-use tokio::{io::AsyncWriteExt, sync::watch, time::Instant};
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{Notify, oneshot, watch},
+    time::Instant,
+};
+
+const REPLACE_DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(super) struct Registry(Mutex<HashMap<String, Weak<Lease>>>);
@@ -71,6 +82,55 @@ struct Lease {
     auth: Authorization,
     cancel: CancelToken,
     dynamic_http: bool,
+    in_flight: AtomicUsize,
+    drained: Notify,
+}
+impl Lease {
+    fn enter_in_flight(self: &Arc<Self>) -> InFlightGuard {
+        self.in_flight.fetch_add(1, Ordering::AcqRel);
+        InFlightGuard(Arc::clone(self))
+    }
+
+    async fn wait_drained(&self) {
+        loop {
+            let notified = self.drained.notified();
+            if self.in_flight.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+struct InFlightGuard(Arc<Lease>);
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if self.0.in_flight.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.drained.notify_waiters();
+        }
+    }
+}
+struct GuardedBody {
+    body: http_bridge::ProxyBody,
+    _guard: InFlightGuard,
+}
+impl hyper::body::Body for GuardedBody {
+    type Data = bytes::Bytes;
+    type Error = <http_bridge::ProxyBody as hyper::body::Body>::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
+    }
 }
 struct Registration(Arc<Lease>, Arc<super::Management>, String);
 impl Drop for Registration {
@@ -134,6 +194,8 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                     auth,
                     cancel,
                     dynamic_http,
+                    in_flight: AtomicUsize::new(0),
+                    drained: Notify::new(),
                 });
                 {
                     let mut map = site.application.0.lock().ok()?;
@@ -298,6 +360,8 @@ impl<S: ReliableSession + 'static> Runtime<S> {
                     auth,
                     cancel,
                     dynamic_http: false,
+                    in_flight: AtomicUsize::new(0),
+                    drained: Notify::new(),
                 });
                 {
                     let mut map = site.application.0.lock().ok()?;
@@ -307,8 +371,9 @@ impl<S: ReliableSession + 'static> Runtime<S> {
             })
             .await?;
         let auth = registration.0.auth.clone();
+        let successor_cancel = registration.0.cancel.clone();
         self.install_http_worker(registration, trigger, auth, started, seconds, routes);
-        routes.stop(&predecessor).await;
+        routes.retire_replaced(&predecessor, successor_cancel).await;
         Some(seconds)
     }
 
@@ -322,6 +387,8 @@ impl<S: ReliableSession + 'static> Runtime<S> {
         routes: &mut Routes,
     ) {
         let mut cancel = registration.0.cancel.clone();
+        let lease = registration.0.clone();
+        let (drain_tx, drain_rx) = oneshot::channel::<CancelToken>();
         let (deadline, expires) = watch::channel(started + Duration::from_secs(seconds));
         let trigger = Arc::new(trigger);
         let task_trigger = trigger.clone();
@@ -346,13 +413,23 @@ impl<S: ReliableSession + 'static> Runtime<S> {
             };
             tokio::select! {
                 _ = cancel.cancelled() => {},
-                _ = lease_ended(expires) => {},
+                _ = lease_ended(expires.clone()) => {},
                 _ = check_policy => {},
+                Ok(mut successor_cancel) = drain_rx => {
+                    tokio::select! {
+                        biased;
+                        _ = successor_cancel.cancelled() => {},
+                        _ = lease.wait_drained() => {},
+                        _ = lease_ended(expires) => {},
+                        _ = tokio::time::sleep(REPLACE_DRAIN_GRACE) => {},
+                    }
+                    super::record(super::Event::RouteStopped);
+                }
             }
             task_trigger.cancel(crate::transport::CloseReason::RouteGone);
             drop(registration);
         });
-        routes.install(auth, trigger, deadline, task);
+        routes.install_drainable(auth, trigger, deadline, drain_tx, task);
     }
 }
 fn viewer_route(
@@ -383,49 +460,139 @@ impl Registry {
         }
     }
 
+    fn current_entry(
+        &self,
+        name: &str,
+        websocket_hosts: &BTreeSet<String>,
+    ) -> Option<(Arc<Lease>, HttpRoute, InFlightGuard)> {
+        let lease = self.0.lock().ok()?.get(name)?.upgrade()?;
+        lease.gate.status().is_none().then_some(())?;
+        let route = viewer_route(name, lease.dynamic_http, websocket_hosts)?;
+        let guard = lease.enter_in_flight();
+        Some((lease, route, guard))
+    }
+
+    async fn resolve_live(
+        &self,
+        name: &str,
+        websocket_hosts: &BTreeSet<String>,
+    ) -> Option<(Arc<Lease>, HttpRoute, InFlightGuard)> {
+        for _ in 0..3 {
+            let (lease, route, guard) = self.current_entry(name, websocket_hosts)?;
+            if !lease.cancel.is_cancelled() && lease.runtime.current(&lease.auth).await {
+                return Some((lease, route, guard));
+            }
+            drop(guard);
+            let replaced = self
+                .0
+                .lock()
+                .ok()
+                .and_then(|map| map.get(name)?.upgrade())
+                .is_some_and(|next| !Arc::ptr_eq(&next, &lease));
+            if !replaced {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn successor_candidate(
+        &self,
+        name: &str,
+        previous: &Arc<Lease>,
+    ) -> Option<(Arc<Lease>, InFlightGuard)> {
+        let next = self.0.lock().ok()?.get(name)?.upgrade()?;
+        if Arc::ptr_eq(&next, previous) || next.gate.status().is_some() {
+            return None;
+        }
+        let guard = next.enter_in_flight();
+        Some((next, guard))
+    }
+
     pub(super) async fn serve(
         &self,
         req: http::Request<hyper::body::Incoming>,
         websocket_hosts: &BTreeSet<String>,
     ) -> http::Response<http_bridge::ProxyBody> {
-        let lookup = || {
-            let raw = req.headers().get(http::header::HOST)?.to_str().ok()?;
-            let name = http_bridge::exact_public_host(raw)
-                .ok()?
-                .to_ascii_lowercase();
-            let lease = self.0.lock().ok()?.get(&name)?.upgrade()?;
-            lease.gate.status().is_none().then_some(())?;
-            let route = viewer_route(&name, lease.dynamic_http, websocket_hosts)?;
-            Some((lease, route))
-        };
-        let Some((lease, route)) = lookup() else {
+        let Some(name) = req
+            .headers()
+            .get(http::header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|raw| http_bridge::exact_public_host(raw).ok())
+            .map(str::to_ascii_lowercase)
+        else {
             return http_bridge::empty_response(http::StatusCode::NOT_FOUND);
         };
-        if lease.cancel.is_cancelled() || !lease.runtime.current(&lease.auth).await {
+        let Some((lease, route, guard)) = self.resolve_live(&name, websocket_hosts).await else {
             return http_bridge::empty_response(http::StatusCode::NOT_FOUND);
-        }
+        };
         let mut cancel = lease.cancel.clone();
-        let for_stream = lease.clone();
+        let active = Arc::new(Mutex::new((lease, guard)));
+        let for_stream = active.clone();
+        let registry = self;
+        let host_name = name.clone();
         let mut response = http_bridge::forward_request(
             req,
             route,
             move |_| {
-                let lease = for_stream.clone();
+                let active = for_stream.clone();
+                let host_name = host_name.clone();
                 async move {
-                    let runtime = &lease.runtime;
-                    if lease.cancel.is_cancelled() || !runtime.current(&lease.auth).await {
-                        return Err(io::ErrorKind::PermissionDenied.into());
+                    let mut current = active
+                        .lock()
+                        .map_err(|_| io::ErrorKind::PermissionDenied)?
+                        .0
+                        .clone();
+                    if current.cancel.is_cancelled()
+                        || !current.runtime.current(&current.auth).await
+                    {
+                        let Some((next, next_guard)) =
+                            registry.successor_candidate(&host_name, &current)
+                        else {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        };
+                        if next.cancel.is_cancelled() || !next.runtime.current(&next.auth).await {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
+                        if let Ok(mut slot) = active.lock() {
+                            *slot = (next.clone(), next_guard);
+                        }
+                        current = next;
                     }
-                    let mut stream = runtime
+                    let mut stream = current
+                        .runtime
                         .open()
                         .await
                         .map_err(|_| io::ErrorKind::ConnectionAborted)?;
-                    if lease.cancel.is_cancelled() || !runtime.current(&lease.auth).await {
-                        return Err(io::ErrorKind::PermissionDenied.into());
+                    if current.cancel.is_cancelled()
+                        || !current.runtime.current(&current.auth).await
+                    {
+                        let Some((next, next_guard)) =
+                            registry.successor_candidate(&host_name, &current)
+                        else {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        };
+                        if next.cancel.is_cancelled() || !next.runtime.current(&next.auth).await {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
+                        if let Ok(mut slot) = active.lock() {
+                            *slot = (next.clone(), next_guard);
+                        }
+                        current = next;
+                        stream = current
+                            .runtime
+                            .open()
+                            .await
+                            .map_err(|_| io::ErrorKind::ConnectionAborted)?;
+                        if current.cancel.is_cancelled()
+                            || !current.runtime.current(&current.auth).await
+                        {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
                     }
                     let mut bytes = [0; 22];
                     bytes[..4].copy_from_slice(b"BHH1");
-                    bytes[4..20].copy_from_slice(lease.auth.request().as_bytes());
+                    bytes[4..20].copy_from_slice(current.auth.request().as_bytes());
                     bytes[20..].copy_from_slice(&80u16.to_be_bytes());
                     stream.write_all(&bytes).await?;
                     Ok(stream)
@@ -435,17 +602,35 @@ impl Registry {
             &mut cancel,
         )
         .await;
+        let final_lease = active.lock().ok().map(|slot| slot.0.clone());
         // An authorization loss during stream open is a retired route. Preserve
         // genuine upstream failures while the exact route remains authorized.
-        if response.status() == http::StatusCode::BAD_GATEWAY
-            && (lease.cancel.is_cancelled() || !lease.runtime.current(&lease.auth).await)
-        {
-            return http_bridge::empty_response(http::StatusCode::NOT_FOUND);
+        if response.status() == http::StatusCode::BAD_GATEWAY {
+            let lost = match final_lease {
+                Some(ref lease) => {
+                    lease.cancel.is_cancelled() || !lease.runtime.current(&lease.auth).await
+                }
+                None => true,
+            };
+            if lost {
+                return http_bridge::empty_response(http::StatusCode::NOT_FOUND);
+            }
         }
         response.headers_mut().insert(
             http::header::CACHE_CONTROL,
             http::HeaderValue::from_static("no-store"),
         );
+        if let Ok(slot) = active.lock() {
+            let guard = slot.0.enter_in_flight();
+            drop(slot);
+            return response.map(|body| {
+                GuardedBody {
+                    body,
+                    _guard: guard,
+                }
+                .boxed_unsync()
+            });
+        }
         response
     }
 }
