@@ -123,20 +123,11 @@ run "full_plan_reports_the_adoption_gate_for_sentinels" {
 run "adopted_external_dns_can_plan_hostname_tls" {
   command = plan
 
-  override_data {
-    target = data.bunnynet_pullzone.management_adopted[0]
-    values = {
-      id   = 101
-      name = "management-generated"
-    }
-  }
-
-  override_data {
-    target = data.bunnynet_pullzone.application_adopted[0]
-    values = {
-      id   = 102
-      name = "application-generated"
-    }
+  plan_options {
+    target = [
+      bunnynet_pullzone_hostname.management,
+      bunnynet_pullzone_hostname.application,
+    ]
   }
 
   variables {
@@ -146,15 +137,11 @@ run "adopted_external_dns_can_plan_hostname_tls" {
     application_hostnames = [
       "app.hole.example",
     ]
-    management_pullzone_id    = "101"
-    management_pullzone_name  = "management-generated"
-    application_pullzone_id   = "102"
-    application_pullzone_name = "application-generated"
-    image_tag                 = "0.1.0"
-    image_digest              = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    owner_public_key          = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    dns_zone_domain           = null
-    enable_hostname_tls       = true
+    image_tag           = "0.1.0"
+    image_digest        = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    owner_public_key    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    dns_zone_domain     = null
+    enable_hostname_tls = true
   }
 
   assert {

@@ -4,6 +4,11 @@
 set -euo pipefail
 umask 077
 : "${BUNNYNET_API_KEY:?Missing the Bunny key for this operation}"
+TF_BIN="${TF_BIN:-terraform}"
+[[ "$TF_BIN" == terraform || "$TF_BIN" == tofu ]] || {
+  echo "Unsupported TF_BIN '$TF_BIN'; expected terraform or tofu." >&2
+  exit 1
+}
 mode="${1:?Expected plan or apply}"
 [[ "$mode" == plan || "$mode" == apply ]]
 [[ "${OPERATION:?Expected bootstrap or apply}" == bootstrap || "$OPERATION" == apply ]]
@@ -36,32 +41,32 @@ fi
 plan_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/bunny-hole-plan.XXXXXX")"
 trap 'rm -rf "$plan_dir"' EXIT
 plan_path="$plan_dir/reviewed.tfplan"
-if [[ "$OPERATION" == "bootstrap" ]] && ! terraform -chdir=terraform state show bunnynet_compute_container_app.host >/dev/null 2>&1; then
+if [[ "$OPERATION" == "bootstrap" ]] && ! "$TF_BIN" -chdir=terraform state show bunnynet_compute_container_app.host >/dev/null 2>&1; then
   echo 'Initial bootstrap is required; this plan contains only the Magic Container app.' >&2
-  terraform -chdir=terraform plan -no-color -lock-timeout=5m \
+  "$TF_BIN" -chdir=terraform plan -no-color -lock-timeout=5m \
     -target=bunnynet_compute_container_app.host \
     -out="$plan_path"
 elif [[ "$OPERATION" == "bootstrap" ]]; then
   echo 'The host exists; refresh-only bootstrap plan will be followed by Pull Zone adoption.' >&2
-  terraform -chdir=terraform plan -no-color -lock-timeout=5m \
+  "$TF_BIN" -chdir=terraform plan -no-color -lock-timeout=5m \
     -refresh-only \
     -target=bunnynet_compute_container_app.host \
     -out="$plan_path"
 else
-  if ! terraform -chdir=terraform state show bunnynet_compute_container_app.host >/dev/null 2>&1; then
+  if ! "$TF_BIN" -chdir=terraform state show bunnynet_compute_container_app.host >/dev/null 2>&1; then
     echo 'Initial bootstrap is required; run Plan deployment with operation=bootstrap first.' >&2
     exit 1
   fi
   for zone in management application; do
-    terraform -chdir=terraform state show "bunnynet_pullzone.${zone}" >/dev/null 2>&1 || {
+    "$TF_BIN" -chdir=terraform state show "bunnynet_pullzone.${zone}" >/dev/null 2>&1 || {
       echo "Pull Zone ${zone} is not adopted; run Plan deployment with operation=bootstrap first." >&2
       exit 1
     }
   done
-  terraform -chdir=terraform plan -no-color -lock-timeout=5m \
+  "$TF_BIN" -chdir=terraform plan -no-color -lock-timeout=5m \
     -out="$plan_path"
 fi
-terraform -chdir=terraform show -json "$plan_path" |
+"$TF_BIN" -chdir=terraform show -json "$plan_path" |
   jq -S 'del(.timestamp)' > "$plan_dir/reviewed.json"
 actual_plan_sha256="$(sha256sum "$plan_dir/reviewed.json" | cut -d ' ' -f1)"
 if [[ "$mode" == plan ]]; then
@@ -76,7 +81,7 @@ test "$actual_plan_sha256" = "$REVIEWED_PLAN_SHA256" || {
   exit 1
 }
 bash scripts/verify-tip.sh
-terraform -chdir=terraform apply -auto-approve "$plan_path"
+"$TF_BIN" -chdir=terraform apply -auto-approve "$plan_path"
 [[ "$OPERATION" == bootstrap ]] || exit 0
 
 adopt_pullzone() {
@@ -84,17 +89,17 @@ adopt_pullzone() {
   local output_name="$2"
   local endpoint_id state_list state_output state_id
 
-  endpoint_id="$(terraform -chdir=terraform output -raw "$output_name")"
+  endpoint_id="$("$TF_BIN" -chdir=terraform output -raw "$output_name")"
   [[ "$endpoint_id" =~ ^[1-9][0-9]*$ ]] || {
     echo "$output_name did not return one valid Pull Zone ID" >&2
     return 1
   }
-  state_list="$(terraform -chdir=terraform state list)" || {
+  state_list="$("$TF_BIN" -chdir=terraform state list)" || {
     echo "Unable to inspect Terraform state for $resource; refusing adoption." >&2
     return 1
   }
   if printf '%s\n' "$state_list" | grep -Fqx -- "$resource"; then
-    state_output="$(terraform -chdir=terraform state show -no-color "$resource")" || {
+    state_output="$("$TF_BIN" -chdir=terraform state show -no-color "$resource")" || {
       echo "Unable to read Terraform state for $resource; refusing adoption." >&2
       return 1
     }
@@ -109,7 +114,7 @@ adopt_pullzone() {
     fi
     echo "$resource already adopts the endpoint-generated Pull Zone $endpoint_id."
   else
-    terraform -chdir=terraform import "$resource" "$endpoint_id"
+    "$TF_BIN" -chdir=terraform import "$resource" "$endpoint_id"
   fi
 }
 
@@ -117,5 +122,5 @@ adopt_pullzone bunnynet_pullzone.management bootstrap_management_pullzone_id
 adopt_pullzone bunnynet_pullzone.application bootstrap_application_pullzone_id
 {
   echo '## Safe bootstrap handoff'
-  terraform -chdir=terraform output -json bootstrap_handoff | jq -S .
+  "$TF_BIN" -chdir=terraform output -json bootstrap_handoff | jq -S .
 } >> "$GITHUB_STEP_SUMMARY"

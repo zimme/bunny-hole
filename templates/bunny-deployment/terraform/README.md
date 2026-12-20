@@ -36,12 +36,20 @@ out of files and agent conversations: the provider reads it only from `BUNNYNET_
 in a private shell or a protected CI environment. Use the
 [stage-specific key guidance](../README.md#4-protect-the-github-environment).
 
-The HCP Terraform backend is the checked-in example. Copy it and replace its
-organization placeholder before `terraform init`. Copy the public deployment
-configuration to the filename required by the protected workflows:
+This directory works with both **Terraform** (`>= 1.9.0, < 2.0.0`, default `1.16.2` in
+`../.terraform-version`) and **OpenTofu** (`>= 1.9.0, < 2.0.0`) using the same
+committed `.terraform.lock.hcl` (`registry.terraform.io/bunnyway/bunnynet`). Substitute
+`tofu` for `terraform` below (and set `TF_BIN=tofu` for `scripts/deployment.sh`).
+
+The default `backend.tf.example` uses a private Bunny Storage Zone via its
+S3-compatible API (credentials via `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`; never
+attach a Pull Zone). For HCP Terraform instead, copy `backend.hcp.tf.example` to
+`backend.tf`.
+
+Copy the backend and public deployment configuration files:
 
 ```sh
-cp backend.tf.example backend.tf
+cp backend.tf.example backend.tf # or backend.hcp.tf.example for HCP Terraform
 cp deployment.auto.tfvars.json.example deployment.auto.tfvars.json
 ```
 
@@ -51,8 +59,8 @@ the hybrid `Ed25519 + ML-DSA-65` offline owner key printed by `bunny-hole owner-
 the private owner terminal, using a private absolute `BUNNY_HOLE_STATE_DIR`. Never put
 the owner private key, passkey response, connector state, registry token, or Bunny API
 key in a tfvars file. See [the template README](../README.md#3-configure-public-inputs)
-for HCP Terraform workspace prerequisites (Execution mode: Local) and optional
-`terraform.tfvars` overrides.
+for Bunny Storage S3 setup, optional OpenTofu state encryption, HCP Terraform workspace
+prerequisites (Execution mode: Local), and optional `terraform.tfvars` overrides.
 
 ## Bootstrap and adopt the auto-generated Pull Zones
 

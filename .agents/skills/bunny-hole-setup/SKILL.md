@@ -52,6 +52,11 @@ template `README.md`. Load only the reference needed for the task:
   `enable_hostname_tls=false`, verify DNS propagation, then enable hostname TLS in a
   separate reviewed apply. Bind GitHub applies to the reviewed commit SHA and canonical
   plan digest; never upload plans or state as artifacts.
+- **IaC & state:** works with both Terraform and OpenTofu (`TF_BIN=tofu`) using the
+  committed lockfile (`registry.terraform.io/bunnyway/bunnynet`). Default remote state
+  uses a private Bunny Storage Zone S3 backend (`backend.tf.example`; never attach a Pull
+  Zone; optional OpenTofu client-side state encryption). HCP Terraform remains supported
+  via `backend.hcp.tf.example` (Execution mode: Local).
 - **Approvals:** PR checks stay read-only and secret-free. Require fresh explicit approval
   before every `terraform plan` (real backend), `apply`, import, DNS/TLS/CDN change,
   image replacement, rollback, revocation, or destroy.

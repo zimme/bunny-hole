@@ -44,11 +44,13 @@ release to create a consumer repository. Extract it into an empty directory, the
 edits. Configure those files, then follow the template's protected plan/review/apply
 procedure. Setup performs no live operation.
 
-The template pins Terraform in `.terraform-version` and `BunnyWay/bunnynet` in
-`terraform/versions.tf` and its provider lockfile because the official provider exposes
-the required application, Pull Zone, hostname, managed-TLS, and Bunny DNS resources. It
-consumes the already published host image; it does not rebuild this project or grant a
-consumer repository permission to publish upstream artifacts.
+The template supports both Terraform (`>= 1.9.0, < 2.0.0`, default `1.16.2` in
+`.terraform-version`) and OpenTofu (`>= 1.9.0, < 2.0.0`, via `TF_BIN=tofu`) using
+`registry.terraform.io/bunnyway/bunnynet` in `terraform/versions.tf` and its provider
+lockfile because the official provider exposes the required application, Pull Zone,
+hostname, managed-TLS, and Bunny DNS resources. It consumes the already published host
+image; it does not rebuild this project or grant a consumer repository permission to
+publish upstream artifacts.
 
 ## Declared topology
 
@@ -125,11 +127,14 @@ protected default branch and use a pre-created `production` GitHub Environment.
 Configure required reviewers, prevent self-review, restrict deployment branches, and
 disable bypass where the GitHub plan supports it before storing credentials there.
 
-The environment holds separate plan, bootstrap and apply keys plus the HCP token. Follow
-the
+The environment holds separate plan, bootstrap and apply keys plus the backend
+credentials (`BUNNY_STATE_ACCESS_KEY_ID` / `BUNNY_STATE_SECRET_ACCESS_KEY` for the
+default Bunny Storage S3 backend, or `TF_TOKEN_APP_TERRAFORM_IO` for HCP Terraform).
+Follow the
 [template credential guidance](../templates/bunny-deployment/README.md#4-protect-the-github-environment).
-HCP Terraform is the example encrypted, locked remote-state service; another secure
-backend is valid when its authentication and workflow mapping are deliberately adapted.
+A private Bunny Storage Zone via its S3-compatible API is the default remote-state
+backend (`backend.tf.example`, keeping state inside Bunny; never attach a Pull Zone).
+HCP Terraform remains supported via `backend.hcp.tf.example`.
 
 No workflow uploads state or a saved plan, comments a plan on a pull request, or runs
 untrusted code with secrets. Plan and apply both use the protected default branch. Apply

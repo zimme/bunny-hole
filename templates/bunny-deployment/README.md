@@ -99,25 +99,34 @@ Copy and commit the two non-secret configuration files:
 bash scripts/setup.sh
 ```
 
-The helper creates only missing files and preserves existing configuration. Supply the
-backend organization/workspace, application name, region, management hostname (default
+The helper creates only missing files and preserves existing configuration. By default,
+`terraform/backend.tf` uses a private **Bunny Storage Zone** via its S3-compatible API
+(keeping runtime, DNS, TLS, and remote state inside Bunny). Never attach a Pull Zone to
+your state Storage Zone. Replace `REPLACE_WITH_BUNNY_STATE_STORAGE_ZONE` and
+`REPLACE_WITH_BUNNY_STORAGE_REGION` (e.g. `se`, `de`, `uk`, `ny`, `la`, `sg`, `syd`,
+`jh`), and pass the zone name as `AWS_ACCESS_KEY_ID` and its read/write password as
+`AWS_SECRET_ACCESS_KEY` via environment variables only (never in `backend.tf`). Verify
+whether your Bunny Storage region supports conditional writes (`If-None-Match: *`) before
+enabling `use_lockfile = true`. With OpenTofu (1.7+), you can also enable the commented
+client-side `encryption {}` block in `backend.tf`.
+
+To use **HCP Terraform** instead, copy `terraform/backend.hcp.tf.example` to
+`terraform/backend.tf`, set the organization/workspace, and confirm in HCP workspace
+Settings that **Execution mode is Local** (not Remote or Agent). The workflows run
+Terraform/OpenTofu locally on the runner with saved plan files while HCP stores and
+locks the state; the `cloud` backend cannot encode that setting.
+
+Supply the application name, region, management hostname (default
 `bunny-hole.example.com`), exact application hostnames, verified release version/digest,
-and owner public key. The management hostname must begin with `bunny-hole.`; Terraform
-sets `BUNNY_HOLE_DOMAIN` to the remaining domain. No separate connector hostname exists. The other deployment
-settings have conservative defaults. Replace general `REPLACE_WITH` markers, but retain
-the four `REPLACE_WITH_BOOTSTRAP_*` Pull Zone ID/name sentinels until the protected
-bootstrap workflow records the generated values. Then commit
-`deployment.auto.tfvars.json`: it contains public configuration only and the protected
-workflows require this file to be present in the repository. Keep local overrides such
-as `terraform.tfvars` untracked. Before `terraform init`, create/select the HCP
-Terraform workspace and verify in its Settings that **Execution mode is Local** (not
-Remote or Agent). This is a required prerequisite because the workflows run Terraform
-locally with saved plan files and environment credentials while HCP provides encrypted,
-locked remote state. Saved-plan generation fails closed if the workspace is not
-configured for local execution. The `cloud` backend cannot encode that workspace
-setting. Other secure remote backends are possible, but adapt the workflow credential
-mapping and retain encryption, locking, access control, and backup. Never use local
-state in shared automation or GitHub caches/artifacts for state.
+and owner public key commitment. The management hostname must begin with `bunny-hole.`;
+Terraform sets `BUNNY_HOLE_DOMAIN` to the remaining domain. No separate connector
+hostname exists. The other deployment settings have conservative defaults. Replace
+general `REPLACE_WITH` markers, but retain the four `REPLACE_WITH_BOOTSTRAP_*` Pull Zone
+ID/name sentinels until the protected bootstrap workflow records the generated values.
+Then commit `deployment.auto.tfvars.json`: it contains public configuration only and the
+protected workflows require this file to be present in the repository. Keep local
+overrides such as `terraform.tfvars` untracked. Never use local state in shared
+automation or GitHub caches/artifacts for state.
 
 The deployment variables contain only public configuration: region, the management and
 exact application hostnames, owner public key, release version/digest, management WSS
@@ -168,8 +177,10 @@ Before adding secrets, create a GitHub Environment named `production`:
 - require an independent reviewer and prevent self-review;
 - allow deployments only from the protected default branch;
 - disable administrator bypass where your GitHub plan supports it; and
-- add the workspace-limited HCP token `TF_TOKEN_APP_TERRAFORM_IO` and the separate stage
-  secrets below. Existing installations must configure the new names before use.
+- add the backend credentials for your chosen backend (`BUNNY_STATE_ACCESS_KEY_ID` and
+  `BUNNY_STATE_SECRET_ACCESS_KEY` for the default Bunny Storage S3 backend, or the
+  workspace-limited `TF_TOKEN_APP_TERRAFORM_IO` for HCP Terraform) and the separate
+  stage secrets below. Existing installations must configure the new names before use.
 
 Enter keys privately in the protected environment. The workflow maps only its selected
 secret to `BUNNYNET_API_KEY` for the provider. A missing key stops the operation.
@@ -211,7 +222,9 @@ in state.
 
 ## 5. Validate without credentials
 
-Pull requests and ordinary pushes run only backend-free checks:
+Pull requests and ordinary pushes run only backend-free checks (compatible with both
+Terraform 1.9+ and OpenTofu 1.9+ using the committed `.terraform.lock.hcl`; CI defaults
+to Terraform `1.16.2` from `.terraform-version`):
 
 ```sh
 terraform -chdir=terraform fmt -check -recursive
@@ -219,6 +232,9 @@ terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly
 terraform -chdir=terraform validate -no-color
 python3 scripts/test_workflows.py
 ```
+
+Replace `terraform` with `tofu` (and set `TF_BIN=tofu` when calling
+`scripts/deployment.sh`) to run with OpenTofu.
 
 Mock tests supply their own complete variable baselines, independent of the consumer's
 public configuration. Both stable configurations and explicitly opted-in RC

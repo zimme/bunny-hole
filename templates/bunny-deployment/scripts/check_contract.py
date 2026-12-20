@@ -22,6 +22,8 @@ WORKFLOW_SECRETS = {
     "BUNNYNET_PLAN_KEY",
     "BUNNYNET_BOOTSTRAP_KEY",
     "BUNNYNET_APPLY_KEY",
+    "BUNNY_STATE_ACCESS_KEY_ID",
+    "BUNNY_STATE_SECRET_ACCESS_KEY",
     "TF_TOKEN_APP_TERRAFORM_IO",
 }
 
@@ -188,7 +190,7 @@ def check(root):
             out.append(f"workflow: {name} may not use pull_request_target")
         if re.search(r"TF_LOG|set -x|--debug|\b(?:xtrace)\b", text):
             out.append(f"workflow: {name} enables verbose/trace logging")
-        if name != "check.yml" and re.search(r"\.tfplan|-out=|terraform (?:\S+ )?show(?!\s+-json)", text):
+        if name != "check.yml" and re.search(r"\.tfplan|-out=|(?:terraform|tofu) (?:\S+ )?show(?!\s+-json)", text):
             out.append(f"workflow: {name} references plan or state paths directly")
         if re.search(r"uses:\s*\S+@(?:main|master|latest|v?\d+)\s*(?:#.*)?$", text, re.M) and not re.search(r"@[0-9a-f]{40}", text):
             out.append(f"workflow: {name} uses mutable action references")
@@ -217,7 +219,7 @@ def check(root):
 
     # Scripts must not print or retain plans, state or credentials.
     script = (root / "scripts/deployment.sh").read_text()
-    if re.search(r"set -x|\bcat\b[^\n]*(tfplan|reviewed)|\becho\b[^\n]*BUNNYNET_API_KEY|terraform[^\n]*state pull", script):
+    if re.search(r"set -x|\bcat\b[^\n]*(tfplan|reviewed)|\becho\b[^\n]*BUNNYNET_API_KEY|(?:terraform|tofu|\"\$TF_BIN\")[^\n]*state pull", script):
         out.append("script: deployment.sh prints or pulls plans, state or credentials")
     if 'trap \'rm -rf "$plan_dir"\' EXIT' not in script or "umask 077" not in script:
         out.append("script: deployment.sh must keep plans private (umask 077) and remove them on exit")

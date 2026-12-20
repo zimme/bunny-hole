@@ -204,9 +204,8 @@ run "integrated_provisioning_configures_only_safe_public_values_and_private_file
   }
 
   override_data {
-    target = data.bunnynet_pullzone.application_adopted[0]
+    target = data.bunnynet_pullzone.application_adopted
     values = {
-      id         = 102
       name       = "application-generated"
       cdn_domain = "application-generated.b-cdn.net"
     }
@@ -245,9 +244,8 @@ run "integrated_provisioning_accepts_provider_suffix_cdn_domain" {
   }
 
   override_data {
-    target = data.bunnynet_pullzone.application_adopted[0]
+    target = data.bunnynet_pullzone.application_adopted
     values = {
-      id         = 102
       name       = "application-generated"
       cdn_domain = "b-cdn.net"
     }
@@ -291,9 +289,8 @@ run "integrated_provisioning_rejects_a_different_cdn_target" {
   }
 
   override_data {
-    target = data.bunnynet_pullzone.application_adopted[0]
+    target = data.bunnynet_pullzone.application_adopted
     values = {
-      id         = 102
       name       = "application-generated"
       cdn_domain = "application-generated.b-cdn.net"
     }
@@ -320,9 +317,8 @@ run "integrated_provisioning_rejects_external_worker_key" {
   }
 
   override_data {
-    target = data.bunnynet_pullzone.application_adopted[0]
+    target = data.bunnynet_pullzone.application_adopted
     values = {
-      id         = 102
       name       = "application-generated"
       cdn_domain = "application-generated.b-cdn.net"
     }
@@ -370,29 +366,11 @@ run "external_worker_configures_only_its_public_identity_and_child_zone" {
 run "pullzones_disable_legacy_tls" {
   command = plan
 
-  variables {
-    management_pullzone_id    = "101"
-    management_pullzone_name  = "management-generated"
-    application_pullzone_id   = "102"
-    application_pullzone_name = "application-generated"
-  }
-
-  override_data {
-    target = data.bunnynet_pullzone.management_adopted[0]
-    values = {
-      id         = 101
-      name       = "management-generated"
-      cdn_domain = "management-generated.b-cdn.net"
-    }
-  }
-
-  override_data {
-    target = data.bunnynet_pullzone.application_adopted[0]
-    values = {
-      id         = 102
-      name       = "application-generated"
-      cdn_domain = "application-generated.b-cdn.net"
-    }
+  plan_options {
+    target = [
+      bunnynet_pullzone.application,
+      bunnynet_pullzone.management,
+    ]
   }
 
   assert {

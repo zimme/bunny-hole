@@ -46,7 +46,8 @@ deployment.
 
 ## Validation
 
-Use the Terraform version in `.terraform-version` and the committed provider lockfile:
+Use Terraform (version in `.terraform-version`) or OpenTofu (`>= 1.9.0, < 2.0.0`,
+setting `TF_BIN=tofu` for `scripts/deployment.sh`) with the committed provider lockfile:
 
 ```sh
 terraform -chdir=terraform fmt -check -recursive
@@ -55,6 +56,12 @@ terraform -chdir=terraform validate -no-color
 terraform -chdir=terraform test -no-color
 python3 scripts/check_contract.py && python3 scripts/test_contract.py
 ```
+
+The default `backend.tf.example` uses a private Bunny Storage Zone (S3-compatible API;
+never attach a Pull Zone; credentials via `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`
+or GitHub Environment secrets `BUNNY_STATE_ACCESS_KEY_ID` /
+`BUNNY_STATE_SECRET_ACCESS_KEY`). `backend.hcp.tf.example` remains supported for HCP
+Terraform (`TF_TOKEN_APP_TERRAFORM_IO`, Execution mode: Local).
 
 Pull requests run only these secret-free checks. `plan` and `apply` are manual,
 default-branch workflows. They must remain protected by GitHub Environments and must

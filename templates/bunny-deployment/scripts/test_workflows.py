@@ -231,6 +231,18 @@ echo '{"Id":47,"Domain":"hole.example"}'""")
         self.assertFalse(self.config.exists())
         self.assertEqual(list((self.root / "terraform").glob(".bunny-hole-config.*")), [])
 
+    def test_opentofu_tf_bin_override(self):
+        shutil.copy2(self.bin / "terraform", self.bin / "tofu")
+        (self.bin / "terraform").unlink()
+        self.env["TF_BIN"] = "tofu"
+        self.run_script("deployment", "plan")
+        self.assertIn(" plan ", self.calls())
+
+    def test_invalid_tf_bin_is_rejected(self):
+        self.env["TF_BIN"] = "/bin/sh"
+        self.run_script("deployment", "plan", success=False)
+        self.assertEqual(self.calls(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -46,13 +46,16 @@ and `host_digest`. Verify its GitHub artifact attestation before extraction, the
 false until deliberately configured. Never infer deployment readiness from a candidate
 tag or from public configuration alone.
 
-Never ask for, read, display, store, transform, or handle a Bunny API key, HCP/backend
-credential, registry token, owner private key, passkey response, connector config,
-device key, Kubernetes Secret, session token, raw Terraform state, or binary plan. Do
-not ask the human to type one into an agent-controlled terminal. Pause while they use a
+Never ask for, read, display, store, transform, or handle a Bunny API key, S3 state or
+HCP/backend credential, registry token, owner private key, passkey response, connector
+config, device key, Kubernetes Secret, session token, raw state, or binary plan. Do not
+ask the human to type one into an agent-controlled terminal. Pause while they use a
 separate private terminal, Bunny dashboard, HCP dashboard, or protected GitHub
 Environment. Resume only from public hostnames/URLs, public keys, region, ComVer, image
 digest, resource/Pull Zone/enrollment/route IDs, verification phrase, and health status.
+Both Terraform and OpenTofu (`TF_BIN=tofu`) are supported with the committed lockfile;
+default remote state uses a private Bunny Storage Zone S3 backend (`backend.tf.example`;
+never attach a Pull Zone), with HCP Terraform supported via `backend.hcp.tf.example`.
 
 ## Required review
 

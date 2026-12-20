@@ -1,9 +1,9 @@
 terraform {
-  required_version = "= 1.16.2"
+  required_version = ">= 1.9.0, < 2.0.0"
 
   required_providers {
     bunnynet = {
-      source  = "BunnyWay/bunnynet"
+      source  = "registry.terraform.io/bunnyway/bunnynet"
       version = "= 0.18.2"
     }
   }
