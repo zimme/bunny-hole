@@ -172,8 +172,8 @@ visibility, and screen-reader labels.
 
 ## C06 — Owner approval and device administration UX
 
-**Dependencies:** C05, A03, A04, A05, A07. **Files:** `src/dashboard/approvals.rs`,
-`src/dashboard/devices.rs`, templates and dashboard behavior tests.
+**Dependencies:** C05, A03, A04, A05, A07. **Files:** `dashboard/`,
+`src/api/server/devices/mod.rs`, and dashboard behavior tests.
 
 Implement passkey-authenticated owner actions with CSRF and origin checks. Present the
 immutable request and bind approval proof to host, device key, policy revision, request

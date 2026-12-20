@@ -123,10 +123,11 @@ Zlib or MIT for `tinyvec`/`lru-slab`). Test-only: `rcgen` with `yasna`, `time` a
 small helper crates. `cargo deny` reports duplicate `getrandom` and `syn` versions as
 warnings only. **TLS and QUIC review notes:** TLS 1.3 only (rustls `tls12` is off), no
 system or webpki roots (a single configured trust root), no client certificates, no
-tickets or 0-RTT. ring has no post-quantum key exchange; rustls marks its ring provider
-deprecated for that reason, and `src/quic/tls.rs` allows the deprecation explicitly.
-Switching to `aws-lc-rs` (hybrid post-quantum groups, heavier build and different
-licenses) is an open decision for the operator before any public endpoint exists.
+tickets or 0-RTT. Hybrid post-quantum TLS 1.3 key exchange (`X25519MLKEM768`,
+`0x11ec`) is implemented in pure Rust in `src/tls_config/pq_kx.rs` using `ml-kem` 0.3.8
+and preferred by default in `src/tls_config/mod.rs` across QUIC, inner WSS TLS, and
+outbound HTTPS clients, with classical `ring` `X25519` and `secp256r1` fallback.
+No `aws-lc-rs` or C/CMake TLS dependency is required.
 
 `p256` adds the RustCrypto `ecdsa`, `elliptic-curve`, `primefield`, `primeorder`,
 `crypto-bigint`, `ff`, `group`, `wnaf`, `sec1`, `der`, `const-oid`, `base16ct`,

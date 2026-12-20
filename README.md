@@ -4,14 +4,15 @@ Bunny Hole exposes a local service through a host you control. The `bunny-hole` 
 runs the connector. `bunny-hole-host` serves the dashboard and forwards traffic.
 Both ship together from one [Cargo package](Cargo.toml). Use matching versions.
 
-**Evaluation status.** On one Bunny Magic Container, [hosted checks](docs/plan/handoff.md#rc-15-trusted-device-tests)
-verified HTTPS, SSE, a WebSocket echo on an opted-in hostname, and TCP and UDP
-echoes on specific Anycast mappings. [RC 19](docs/plan/handoff.md#rc-19-hosted-publication)
-also published a fresh hostname through Bunny DNS and managed HTTPS.
-Provisioning requires scoped credentials. These observations cover one deployment.
-[RC 20](docs/plan/handoff.md#rc-20-hosted-recovery) restored a persistent HTTP
-route after connector recreation and host restart. Declarative controllers
-have local process tests with synthetic discovery data.
+**Evaluation status.** On one Bunny Magic Container, hosted checks verified hybrid
+post-quantum security (`X25519MLKEM768` TLS 1.3 key exchange, legacy TLS 1.0/1.1
+disabled, and hybrid `Ed25519 + ML-DSA-65` identities/signatures), HTTPS, SSE, a
+WebSocket echo on an opted-in hostname, TCP and UDP echoes on specific Anycast mappings,
+persistent HTTP recovery, and integrated Bunny DNS/HTTPS (`ForceSSL=true`).
+[RC 25](docs/plan/handoff.md#rc-25-compact-owner-passkey-challenge-and-live-pq-acceptance)
+passed full live acceptance on `test.fridlund.dev` with zero Terraform drift.
+Atomic persistent HTTP route replacement and declarative controllers are covered by
+automated process and mutation-witness tests. Provisioning requires scoped credentials.
 See [local checks](docs/development.md),
 [controllers](docs/controllers.md), [operations](docs/operations.md) and
 [provisioning limits](docs/provisioning.md).

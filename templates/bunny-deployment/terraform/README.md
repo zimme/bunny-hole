@@ -10,9 +10,10 @@ This directory provisions the documented Bunny Hole Magic Containers shape:
 - a management CDN endpoint on container TCP port `8080` for the dashboard, API, and
   connector WSS; and a separate application CDN endpoint on TCP port `8081`;
 - `/healthz` liveness, readiness, and startup probes;
-- adopted Pull Zones with standard routing, disabled caching/error caching/request
-  coalescing/retries, application cookies preserved, and WebSocket upgrades enabled only
-  on the management Pull Zone with an explicit bounded connection limit.
+- adopted Pull Zones with standard routing, legacy TLS 1.0/1.1 disabled
+  (`tls_support = []`), disabled caching/error caching/request coalescing/retries,
+  application cookies preserved, and WebSocket upgrades enabled only on the management
+  Pull Zone with an explicit bounded connection limit.
 
 The Bunny provider does not create the two Pull Zones as ordinary Terraform resources:
 Magic Containers creates them as a side effect of the CDN endpoints. The declarations
@@ -45,30 +46,13 @@ cp deployment.auto.tfvars.json.example deployment.auto.tfvars.json
 ```
 
 Edit `deployment.auto.tfvars.json` with public configuration only and commit it after
-replacing the documented markers. `owner_public_key` is the public Ed25519 key printed by
-`bunny-hole owner-init` in the private owner terminal, using a private absolute
-`BUNNY_HOLE_STATE_DIR`. Only the printed public key belongs in this configuration. Never put the owner private key, passkey
-response, connector state, registry token, or Bunny API key in a tfvars file. The HCL
-`tfvars.example` remains available for an optional local override:
-
-```sh
-cp tfvars.example terraform.tfvars
-chmod 600 terraform.tfvars
-```
-
-Keep `terraform.tfvars` untracked; the protected workflows require the committed
-`deployment.auto.tfvars.json` file.
-
-Before initialization, create/select the HCP Terraform workspace and verify in its
-Settings that **Execution mode is Local** (not Remote or Agent). This is a required
-prerequisite: the protected workflows execute Terraform on the GitHub runner, write
-local plan files, and provide Bunny/HCP credentials through the runner environment; HCP
-still stores and locks the state. The `cloud` backend cannot encode that workspace
-setting. Authenticate the private shell with `terraform login` or configure the
-protected `TF_TOKEN_app_terraform_io` mechanism. State contains resource configuration
-and must be encrypted, access-controlled, locked, backed up, and kept out of pull
-requests. Other secure remote backends may be used only after adapting the backend
-example and the repository's protected workflow.
+replacing the documented markers. `owner_public_key` is the 64-hex SHA-256 commitment to
+the hybrid `Ed25519 + ML-DSA-65` offline owner key printed by `bunny-hole owner-init` in
+the private owner terminal, using a private absolute `BUNNY_HOLE_STATE_DIR`. Never put
+the owner private key, passkey response, connector state, registry token, or Bunny API
+key in a tfvars file. See [the template README](../README.md#3-configure-public-inputs)
+for HCP Terraform workspace prerequisites (Execution mode: Local) and optional
+`terraform.tfvars` overrides.
 
 ## Bootstrap and adopt the auto-generated Pull Zones
 

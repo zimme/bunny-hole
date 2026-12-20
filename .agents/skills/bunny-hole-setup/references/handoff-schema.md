@@ -1,8 +1,8 @@
 # Sanitized handoff schema
 
-Use this small record to resume work without transferring credentials. It is a
-communication contract, not Terraform state and not a deployment authorization. Values
-must be public or intentionally non-sensitive operational facts.
+Use this record to resume work without transferring credentials. It is a communication
+contract, not Terraform state and not deployment authorization. Values must be public or
+intentionally non-sensitive operational facts.
 
 Replace the release placeholders with the exact verified version and image digest; a
 completed handoff must identify immutable artifacts.
@@ -11,7 +11,6 @@ completed handoff must identify immutable artifacts.
 {
   "schema": "bunny-hole-setup/v1",
   "status": "pending-manual-items",
-  "repository": "owner/repository",
   "release": {
     "version": "<verified-published-version>",
     "imageDigest": "sha256:<immutable-tested-digest>",
@@ -19,7 +18,7 @@ completed handoff must identify immutable artifacts.
   },
   "bunny": {
     "applicationId": "public-id",
-    "containerName": "bunny-hole-host",
+    "containerName": "host",
     "region": "public-region",
     "endpointIds": {
       "management": "public-id",
@@ -40,12 +39,13 @@ completed handoff must identify immutable artifacts.
     "healthyAt": "2026-09-12T12:00:00Z"
   },
   "edge": {
-    "managementHostname": "manage.example",
+    "managementHostname": "bunny-hole.example.com",
     "routeHostnames": ["service.example"],
     "tls": "verified",
     "dns": "verified",
     "managementWss": "verified",
-    "cacheDisabled": "verified"
+    "cacheDisabled": "verified",
+    "websockets": "configured-not-verified"
   },
   "enrollment": {
     "id": "public-enrollment-id",
@@ -71,17 +71,17 @@ completed handoff must identify immutable artifacts.
 ## Allowed and forbidden fields
 
 Allowed values are resource IDs, generated Pull Zone names, public CDN domains, public
-hostnames, public keys, immutable image digests, version, region, route IDs,
-verification phrases, booleans describing verified settings, health timestamps, and a
-redacted target summary. Use `null` or omit a value that is unknown. Pull Zone IDs and
-generated names recorded at bootstrap are public inventory; retain both so a later plan
-can prove it is adopting the same zones rather than proposing a replacement.
+hostnames, public keys or commitments, immutable image digests, version, region, route
+IDs, verification phrases, booleans describing verified settings, health timestamps, and
+a redacted target summary. Use `null` or omit an unknown value. Retain the generated
+management and application Pull Zone IDs and names from bootstrap so the full plan can
+prove it is adopting, not replacing, those zones.
 
 Reject a handoff containing any API key, backend credential, registry credential, owner
-private key, device private key, passkey response or credential ID, connector config,
-Kubernetes Secret or token, cookie, session token, raw `tfstate`, plan file, log with
-secret-bearing values, or private origin credentials. Also reject a handoff that asks
-the agent to apply, destroy, approve, or revoke without a new explicit user approval.
+or device private key, passkey response or credential ID, connector config, Kubernetes
+Secret or token, cookie, session token, raw Terraform state, plan file, secret-bearing
+log, or private origin credentials. A handoff never grants authorization to apply,
+import, destroy, approve, or revoke.
 
 Valid statuses are:
 

@@ -63,7 +63,7 @@ ledger contract. No automatic provider deletion occurs in either deployment.
 
 ## Intent contract
 
-`SignedIntent` uses strict Ed25519 verification with a pinned host key and a
+`SignedIntent` uses hybrid `Ed25519 + ML-DSA-65` verification (both algorithms must accept) with a pinned host key and a
 purpose-separated canonical byte encoding. It carries:
 
 - `id`: unique idempotency key for this operation. Re-delivery with different signed

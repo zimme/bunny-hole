@@ -1,8 +1,32 @@
 # Coordinator handoff
 
-Updated 2026-12-18. Read this with the
+Updated 2026-12-20. Read this with the
 [queue](README.md). The queue rows carry the evidence links; this page carries what the
 rows do not: decisions, open risks, human steps and working practice.
+
+## RC 25 compact owner-passkey challenge and live PQ acceptance
+
+Fixed an interactive terminal UX bug caught during live `1.0.0-rc.24` E2E on
+`test.fridlund.dev`: the first-passkey challenge JSON carried the full 3,968-hex hybrid
+`hostKey` (~4,190 B), exceeding POSIX canonical PTY input limits (macOS 1,024 B, Linux
+4,096 B) and `owner-passkey`'s 2,048 B read cap.
+
+- **Compact challenge & proof v2:** `src/api/server/owner.rs` now emits the 64-hex
+  SHA-256 host fingerprint digest (`host_fingerprint_digest`), shrinking the challenge
+  JSON to ~324 B. `src/owner/proof.rs` bumped the tag to `bunny-hole/owner-proof/v2`
+  and delegates `owner_proof_message` to `owner_proof_message_for_host_digest`.
+- **Verification & live E2E:** `7b04046` passed CI (`50572309378`), released as
+  `1.0.0-rc.25` (`50575008506`) with verified SLSA provenance, deployed cleanly from
+  scratch with zero Terraform drift (`terraform plan -detailed-exitcode == 0`,
+  `tls_support = []` accepted by Bunny provider `0.18.2`, `EnableTLS1=False` and
+  `EnableTLS1_1=False` confirmed on both Pull Zones), negotiated `TLSv1.3` with
+  `X25519MLKEM768` while rejecting TLS 1.0/1.1, passed all 10 HTTPS edge probes
+  (5,491 B v2 descriptor `no-store`/`MISS`, 9,302 B v2 QUIC bundle), completed hybrid
+  `owner-passkey` (324 B challenge, 7,143-char proof) + WebAuthn registration + `409`
+  duplicate refusal, hybrid CLI pairing (3,968-hex key) + approval + WSS connector
+  session, persistent HTTP route + crash/restart recovery, and integrated Bunny
+  auto-provisioning (`pq-live.test.fridlund.dev`, `ForceSSL=true`, `301`, `stop` →
+  `404`). All disposable Bunny resources were torn down cleanly.
 
 ## RC 24 post-quantum and cleanup
 
@@ -70,7 +94,7 @@ require live mode, explicit opt-in and a matching GatewayClass.
 Open acceptance work includes a real cluster with scoped RBAC, independent Terraform provisioning and atomic
 replacement. The current reconciler rejects a binding change instead of
 releasing a working route before confirming the replacement. Honor the
-immutable request and reservation constraints in the [policy store](../../src/policy/store.rs)
+immutable request and reservation constraints in the [policy store](../../src/policy/store/mod.rs)
 and [route store](../../src/routes.rs). A replacement must preserve the previous
 worker on denial, stale generation or failed commit. TCP and UDP require
 retaining the bound socket across a change of authorization. Never transfer
@@ -215,7 +239,7 @@ remaining sections record the original handoff.
 | A03           | [owner tests](../../tests/owner.rs)                                                                                                                              | Hand-written WebAuthn verifier (owner decision, see [development](../development.md)); needs an independent security review before the dashboard is exposed. A07 must rate-limit unauthenticated ceremonies per client. |
 | A04           | [grant tests](../../tests/grants.rs)                                                                                                                             | A revoked grant's port can be re-granted before A06 drains cleanup; A06 must quarantine. Owner audit bounded only by age.                                                                                               |
 | R01           | [transport tests](../../tests/transport.rs)                                                                                                                      |                                                                                                                                                                                                                         |
-| R02           | [QUIC tests](../../tests/quic.rs)                                                                                                                                | ring provider has no post-quantum key exchange (operator decision).                                                                                                                                                     |
+| R02           | [QUIC tests](../../tests/quic.rs)                                                                                                                                | Hybrid `X25519MLKEM768` TLS 1.3 key exchange added in RC 24 (`src/tls_config/pq_kx.rs`).                                                                                                                                |
 | R03           | [WSS tests](../../tests/wss.rs)                                                                                                                                  | Channel binding must move to the inner TLS session ([decision](../decisions/wss-inner-tls.md)).                                                                                                                         |
 | A05           | [session tests](../../tests/sessions.rs)                                                                                                                         | See A05 evidence in [control](control.md). Issuance runs SQLite under a std mutex on the async runtime (A07 moves it to `spawn_blocking`). Session issuance is not audited.                                             |
 
@@ -257,7 +281,7 @@ O03 so that only new code is tested.
   `review` in branch protection. None has been confirmed to run on GitHub yet.
 - Decide the Pull Zone topology (O06): the worker key can detach the management hostname
   while it shares a Pull Zone with application hostnames.
-- Decide ring versus a post-quantum key exchange provider before public endpoints.
+- ~~Decide ring versus a post-quantum key exchange provider before public endpoints.~~ Resolved in RC 24 via pure-Rust `X25519MLKEM768` (`src/tls_config/pq_kx.rs`).
 - Approve the hosted report (G2) and the stable release (G3) in GitHub Actions.
 
 ## Working practice that paid off

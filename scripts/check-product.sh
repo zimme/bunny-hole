@@ -28,4 +28,39 @@ fi
 for role in host connector; do
   grep -Fq "ghcr.io/\${{ github.repository }}-$role" "$release"
 done
+cmp -s .agents/skills/bunny-hole-setup/references/handoff-schema.md \
+  templates/bunny-deployment/.agents/skills/bunny-hole-setup/references/handoff-schema.md || {
+  echo 'handoff-schema.md drifted between root and templates/bunny-deployment' >&2
+  exit 1
+}
+# Check relative Markdown links using pure POSIX sh + awk.
+broken_links=0
+for md in $(find AGENTS.md README.md CONTRIBUTING.md SECURITY.md SUPPORT.md npm/README.md \
+  .github/copilot-instructions.md .agents docs templates/bunny-deployment -name '*.md' -type f | sort); do
+  dir=$(dirname "$md")
+  links=$(awk '
+    {
+      line = $0
+      while (match(line, /\]\([^)]+\)/)) {
+        target = substr(line, RSTART + 2, RLENGTH - 3)
+        sub(/^[[:space:]]+/, "", target)
+        sub(/[[:space:]]+$/, "", target)
+        print target
+        line = substr(line, RSTART + RLENGTH)
+      }
+    }
+  ' "$md")
+  for href in $links; do
+    case "$href" in
+      http://*|https://*|mailto:*|\#*) continue ;;
+    esac
+    path="${href%%#*}"
+    [ -n "$path" ] || continue
+    if [ ! -e "$dir/$path" ]; then
+      echo "Broken markdown link in $md -> $href" >&2
+      broken_links=1
+    fi
+  done
+done
+[ "$broken_links" -eq 0 ] || exit 1
 echo 'check-product: ok'

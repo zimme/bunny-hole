@@ -30,8 +30,8 @@ worker process per configured zone and ledger.
 ## Pin both identities
 
 Set `BUNNY_HOLE_PROVISION_STATE_DIR` on the worker and run `bunny-hole-provision --init`.
-It creates `worker.seed` with mode 0600 and prints its public key as lowercase hex.
-Running it again prints the same public key. Configure it on the host as
+It creates `worker.seed` with mode 0600 and prints its 64-hex SHA-256 key commitment
+(`OwnerKeyCommitment`). Running it again prints the same commitment. Configure it on the host as
 `BUNNY_HOLE_PROVISION_PUBLIC_KEY`. Set `BUNNY_HOLE_TRUSTED_HTTP_ZONE` to the same delegated
 zone on both processes. Copy the host's `provision_host_public_key` value from trusted host
 startup logs into the worker's `BUNNY_HOLE_PROVISION_HOST_KEY` setting.
@@ -41,7 +41,7 @@ startup logs into the worker's `BUNNY_HOLE_PROVISION_HOST_KEY` setting.
 | `BUNNY_HOLE_DOMAIN` | Site domain, such as `example.com` |
 | `BUNNY_HOLE_TRUSTED_HTTP_ZONE` | Dedicated direct child, such as `apps.example.com` |
 | `BUNNY_HOLE_PROVISION_STATE_DIR` | Absolute private state directory owned by the worker account |
-| `BUNNY_HOLE_PROVISION_HOST_KEY` | Pinned host Ed25519 public key, 64 lowercase hex characters |
+| `BUNNY_HOLE_PROVISION_HOST_KEY` | Pinned host hybrid `Ed25519 + ML-DSA-65` public key, 3,968 lowercase hex characters (1,984 bytes) |
 | `BUNNY_HOLE_PROVISION_DNS_ZONE_ID` | Numeric Bunny ID for the delegated DNS zone |
 | `BUNNY_HOLE_PROVISION_DNS_TARGET` | Canonical public system or managed CDN hostname listed on the application Pull Zone |
 | `BUNNY_HOLE_PROVISION_PULL_ZONE_ID` | Numeric ID of the application Pull Zone |

@@ -35,7 +35,8 @@ container, `/healthz` probes, and two CDN endpoints. The management endpoint on 
 serves the dashboard/API and connector WSS. The separate application endpoint on port
 8081 serves exact public hostnames. Magic Containers creates a Pull Zone for each endpoint.
 A protected bootstrap adopts those generated zones into Terraform; later plans enforce no
-caching on either zone, WebSocket upgrades only on the management zone, Bunny-managed TLS,
+caching on either zone, legacy TLS 1.0/1.1 disabled (`tls_support = []`), WebSocket
+upgrades only on the management zone, Bunny-managed TLS,
 and optional linked records in an existing Bunny DNS zone.
 
 ## 1. Create the repository
@@ -77,8 +78,9 @@ Select an existing Bunny Hole `MAJOR.MINOR.0` release and verify its provenance.
 separate private terminal, create the owner identity with `bunny-hole owner-init` using a
 private absolute `BUNNY_HOLE_STATE_DIR` on the owner device. See the upstream
 [owner bootstrap procedure](https://github.com/zimme/bunny-hole/blob/main/docs/rfcs/0002-owner-bootstrap.md).
-The command prints only the Ed25519 public key;
-put that public key in the Terraform configuration. Keep the complete `offline-owner`
+The command prints only the 64-hex SHA-256 commitment to the hybrid
+`Ed25519 + ML-DSA-65` offline owner key; put that commitment in the Terraform
+configuration as `owner_public_key`. Keep the complete `offline-owner`
 directory on the owner device and back it up privately. Never copy the private state to
 the host, repository, or agent. Do not use a branch image, `latest`, or an unreviewed
 local build.
@@ -139,7 +141,7 @@ release, choose one of the following:
   same site domain for trusted HTTP. Leave `provision_public_key` unset.
 - Separate worker. Leave `bunny_provision_dns_target` unset. Set
   `worker_dns_zone_domain` and `worker_dns_zone_id` for the worker's dedicated direct
-  child zone, and `provision_public_key` to its Ed25519 public key. Configure and run
+  child zone, and `provision_public_key` to its 64-hex hybrid key commitment. Configure and run
   the worker separately.
 - Reviewed hostname setup. Leave both `bunny_provision_dns_target` and
   `provision_public_key` unset. Continue managing exact hostnames through

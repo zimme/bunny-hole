@@ -6,8 +6,9 @@ Status is implemented locally for evaluation. This supplements the
 ## Trust boundary
 
 The owner runs `bunny-hole owner-init` on a private Linux device with a private,
-absolute `BUNNY_HOLE_STATE_DIR`. The command prints only the lowercase Ed25519 public
-key. Configure that public value as `BUNNY_HOLE_OWNER_PUBLIC_KEY` on the host. Keep the
+absolute `BUNNY_HOLE_STATE_DIR`. The command prints only the 64-hex SHA-256 commitment
+(`OwnerKeyCommitment`) to the hybrid `Ed25519 + ML-DSA-65` offline owner key. Configure
+that public commitment as `BUNNY_HOLE_OWNER_PUBLIC_KEY` on the host. Keep the
 entire `offline-owner` directory on the owner device and back it up privately. Its
 signing seed must never enter a browser, agent conversation, deployment, or log. A host
 restart with a changed owner key revokes existing owner sessions and passkeys. Do not
@@ -30,9 +31,11 @@ authorizes a registration ceremony. Sign in with the new passkey. An interrupted
 requires a new challenge.
 
 The [offline signer](../../src/client/bootstrap.rs) reconstructs a command for
-`passkey.register` only. It requires the digest of the empty credential set at revision
-zero, the exact host key, a 32-byte nonce and a lifetime of at most five minutes.
-Neither a recovery action nor an arbitrary byte string can be signed.
+`passkey.register` only (tag `bunny-hole/owner-proof/v2`). It requires the digest of the
+empty credential set at revision zero, the compact 64-hex host fingerprint digest
+(`hostKey`), a 32-byte nonce, and a lifetime of at most five minutes. This keeps the
+challenge JSON compact (~324 bytes) so it pastes cleanly in macOS and Linux interactive
+terminals. Neither a recovery action nor an arbitrary byte string can be signed.
 
 The bootstrap endpoints are distinct from session-authorized owner commands. Each uses
 POST, exact Origin validation, a pre-authentication rate budget and no-store. None
@@ -42,8 +45,8 @@ passkey still requires a separate private workflow.
 
 | Path under `/api/v1/owner/passkeys` | Input                                                                     | Success                                                                                           |
 | ----------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `/challenges`                       | Empty                                                                     | 200 with ceremony, hostKey, subject, expectedRevision, nonce, expiresAt                           |
-| `/options`                          | ceremony and lowercase hex signature                                      | 200 with a fresh registration ceremony, challenge, rpId, userId, timeoutMs and excludeCredentials |
+| `/challenges`                       | Empty                                                                     | 200 with ceremony, compact 64-hex hostKey digest, subject, expectedRevision, nonce, expiresAt     |
+| `/options`                          | ceremony and 7,143-char canonical base64url hybrid `OfflineOwnerProof`    | 200 with a fresh registration ceremony, challenge, rpId, userId, timeoutMs and excludeCredentials |
 | `/finish`                           | Registration ceremony, credentialId, clientDataJSON and attestationObject | 204 after verified user presence and verification                                                 |
 
 Ceremony IDs are opaque and single-use. The registration ceremony differs from the
@@ -78,6 +81,6 @@ The dashboard does not report live forwarding yet.
   listener and SQLite, including replay, CSRF, activation, revocation and logout.
 - [Browser digest test](../../tests/dashboard/digest.test.js) and
   [Rust digest test](../../src/owner/proof.rs) use a common command vector.
-- [Snapshot tests](../../src/api/server/devices.rs) check filter binding and replay.
+- [Snapshot tests](../../src/api/server/devices/mod.rs) check filter binding and replay.
 - [Image check](../../scripts/check-image.sh) verifies asset delivery and listener
   isolation. Public HTTPS and physical authenticator tests remain open.

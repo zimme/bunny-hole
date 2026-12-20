@@ -7,7 +7,7 @@ Never deploy that fixture.
 | Variable | Example or requirement |
 | --- | --- |
 | `BUNNY_HOLE_DOMAIN` | `example.com` |
-| `BUNNY_HOLE_OWNER_PUBLIC_KEY` | Owner Ed25519 public key in hex from [bootstrap](rfcs/0002-owner-bootstrap.md) |
+| `BUNNY_HOLE_OWNER_PUBLIC_KEY` | 64-hex SHA-256 commitment to the hybrid `Ed25519 + ML-DSA-65` owner key from [bootstrap](rfcs/0002-owner-bootstrap.md) |
 | `BUNNY_HOLE_STATE_DIR` | `/data/state` on persistent private storage writable by UID 65532 |
 | `BUNNY_HOLE_MANAGEMENT_LISTEN` | `0.0.0.0:8080` |
 | `BUNNY_HOLE_APPLICATION_LISTEN` | `0.0.0.0:8081` |

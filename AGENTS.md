@@ -21,7 +21,7 @@ make a change pass.
 Before changing tunnel placement, read the
 [Bunny Hole routing decision](docs/decisions/bunny-hole-edge-routing.md).
 
-For the new Rust project, read the [runtime decision](docs/decisions/rust-runtime.md)
+Read the [runtime decision](docs/decisions/rust-runtime.md)
 and [design proposal](docs/rfcs/0001-rust-tunnels.md). Follow the
 [work queue and handoff rules](docs/plan/README.md) for assignments. There is one product and one Cargo version.
 Treat open RFC questions as unverified. Link behavior evidence when completing work.
@@ -46,8 +46,9 @@ Treat open RFC questions as unverified. Link behavior evidence when completing w
 - HTTP routes only by exact configured hostname. TCP and UDP require explicit protocol
   and public port grants. A viewer never selects a tunnel or destination.
 - Connector origins remain loopback-only unless explicitly opted into a private network.
-- Preserve Ed25519 challenge-response authentication, host-signed admission, state
-  transitions, streaming backpressure, cancellation, and timeouts.
+- Preserve hybrid `Ed25519 + ML-DSA-65` challenge-response authentication, hybrid
+  `X25519MLKEM768` TLS 1.3 key exchange, host-signed admission, state transitions,
+  streaming backpressure, cancellation, and timeouts.
 - Strip internal, hop-by-hop, and spoofable forwarding headers. Never log secrets.
 - Never request credentials in an agent-controlled conversation or command. Pause while
   a human uses the dashboard or a private interactive terminal.

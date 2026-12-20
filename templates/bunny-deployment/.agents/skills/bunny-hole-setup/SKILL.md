@@ -56,16 +56,17 @@ digest, resource/Pull Zone/enrollment/route IDs, verification phrase, and health
 
 ## Required review
 
-Confirm the final state has one region, one instance, one state volume, immutable host
-digest, management/WSS on port 8080 and exact public application routes on port 8081, caching
-disabled on both zones, WebSocket upgrades enabled only on management, exact non-wildcard
-hostnames, managed TLS, and successful `/healthz`. Use the management hostname
-`bunny-hole.example.com`; configure no separate connector hostname. The volume mounts at
-`/data` and host state lives at `/data/state`. First converge policy and optional Bunny DNS
-with `enable_hostname_tls=false`; publish and verify DNS propagation, then separately
-review the TLS-stage apply. Check that actions and the provider are pinned, PR jobs
-receive no secrets, live jobs check out only the protected default branch, and no state,
-plan, credential, or private key is tracked.
+Confirm the final state has one region, one instance, one state volume (`/data`, state
+in `/data/state`), immutable host digest, 64-hex `owner_public_key` commitment,
+management/WSS on port 8080 and exact public application routes on port 8081, caching
+disabled on both zones, legacy TLS 1.0/1.1 disabled (`tls_support = []`), WebSocket
+upgrades enabled only on management, exact non-wildcard hostnames, managed TLS, and
+successful `/healthz`. Use the management hostname `bunny-hole.example.com` with no
+separate connector hostname. First converge policy and optional Bunny DNS with
+`enable_hostname_tls=false`; publish and verify DNS propagation, then separately review
+the TLS-stage apply. Check that actions and the provider are pinned, PR jobs receive no
+secrets, live jobs check out only the protected default branch, and no state, plan,
+credential, or private key is tracked.
 
 When pausing, provide only a handoff matching
 [references/handoff-schema.md](references/handoff-schema.md). It may include public

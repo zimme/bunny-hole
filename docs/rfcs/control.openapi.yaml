@@ -25,7 +25,7 @@ info:
 
     The signed discovery descriptor is binary application/vnd.bunny-hole.descriptor,
     not JSON. Its canonical encoding and signature are defined in
-    src/identity/descriptor.rs; the maximum body is 2048 bytes. Descriptor
+    src/identity/descriptor.rs; the maximum body is 8192 bytes (v2 hybrid descriptor). Descriptor
     freshness/rollback protection is unresolved and must be decided before
     changing endpoint lists after clients have pinned a host.
 
@@ -43,7 +43,7 @@ info:
     - src/owner/session.rs
     - src/owner/proof.rs
     - src/policy/mod.rs
-    - src/policy/store.rs
+    - src/policy/store/mod.rs
 servers:
   - url: https://bunny-hole.example.test
     description: Synthetic management origin for contract examples.
@@ -62,7 +62,7 @@ paths:
       description: No credentials are sent during discovery. Redirects and origin or key mismatches must fail closed in the client.
       responses:
         "200":
-          description: Canonically encoded descriptor signed by the host Ed25519 key.
+          description: Canonically encoded v2 descriptor signed by the host hybrid Ed25519 + ML-DSA-65 key.
           headers:
             Cache-Control:
               schema: { type: string, const: no-store }
@@ -71,7 +71,7 @@ paths:
               schema:
                 type: string
                 format: binary
-                maxLength: 2048
+                maxLength: 8192
         "404": { $ref: "#/components/responses/NotFound" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "500": { $ref: "#/components/responses/Internal" }

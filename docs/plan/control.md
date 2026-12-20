@@ -266,7 +266,7 @@ hostname. Both sockets speak HTTP/1 behind TLS termination. Each limits concurre
 all requests until route dispatch lands. The descriptor identifies the planned WSS
 authority. The [owner adapter](../../src/api/server/owner.rs) supports first
 registration, passkey sign-in and logout. The
-[device adapter](../../src/api/server/devices.rs) authenticates owner reads, approval,
+[device adapter](../../src/api/server/devices/mod.rs) authenticates owner reads, approval,
 active grant listing, grant creation, individual grant revocation and device revocation.
 A fresh passkey assertion binds the device, the current enrollment revision and every
 grant term. The host excludes TCP 80, 443 and both bound HTTP listener ports, plus UDP

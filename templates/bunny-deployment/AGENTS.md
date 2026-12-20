@@ -16,8 +16,10 @@ deployment.
   at `/data` is required. The host state directory is `/data/state`. Never relax either,
   or the single `region`, to make a plan pass.
 - Keep the management/WSS endpoint on container port 8080 and the public application
-  endpoint on port 8081. Disable caching on both Pull Zones and enable WebSocket upgrades
-  only on the management endpoint.
+  endpoint on port 8081. Disable caching on both Pull Zones, disable legacy TLS 1.0/1.1
+  (`tls_support = []`), and enable WebSocket upgrades only on the management endpoint.
+- `owner_public_key` is the 64-hex SHA-256 commitment to the hybrid `Ed25519 + ML-DSA-65`
+  offline owner key printed by `bunny-hole owner-init`.
 - Never request, read, print, store, or handle a Bunny API key, backend credential,
   registry token, owner private key, passkey response, connector configuration,
   Kubernetes Secret, Terraform state, or binary plan. A human supplies secrets through
