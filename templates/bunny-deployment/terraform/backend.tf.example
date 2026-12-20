@@ -27,9 +27,9 @@ terraform {
     skip_requesting_account_id  = true
     skip_s3_checksum            = true
 
-    # Enable only after verifying that your Bunny Storage region supports
-    # conditional writes (If-None-Match: *) for S3-native state locking:
-    # use_lockfile = true
+    # S3-native state locking (verified on Bunny Storage S3 with Terraform and OpenTofu).
+    # Newly created Storage Zones can take ~15s before the S3 endpoint serves the bucket.
+    use_lockfile = true
   }
 
   # Optional (OpenTofu 1.7+ only): client-side encryption for state and plan files.

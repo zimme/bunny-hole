@@ -105,10 +105,11 @@ The helper creates only missing files and preserves existing configuration. By d
 your state Storage Zone. Replace `REPLACE_WITH_BUNNY_STATE_STORAGE_ZONE` and
 `REPLACE_WITH_BUNNY_STORAGE_REGION` (e.g. `se`, `de`, `uk`, `ny`, `la`, `sg`, `syd`,
 `jh`), and pass the zone name as `AWS_ACCESS_KEY_ID` and its read/write password as
-`AWS_SECRET_ACCESS_KEY` via environment variables only (never in `backend.tf`). Verify
-whether your Bunny Storage region supports conditional writes (`If-None-Match: *`) before
-enabling `use_lockfile = true`. With OpenTofu (1.7+), you can also enable the commented
-client-side `encryption {}` block in `backend.tf`.
+`AWS_SECRET_ACCESS_KEY` via environment variables only (never in `backend.tf`).
+S3-native state locking (`use_lockfile = true`) is enabled by default; newly created
+Bunny Storage Zones may take ~15 seconds to propagate before `init` succeeds. With
+OpenTofu (1.7+), you can also enable the commented client-side `encryption {}` block in
+`backend.tf`.
 
 To use **HCP Terraform** instead, copy `terraform/backend.hcp.tf.example` to
 `terraform/backend.tf`, set the organization/workspace, and confirm in HCP workspace

@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../../docs/rfcs/control.openapi.yaml', import.meta.url), 'utf8');
 
 test('management contract declares key owner operations and explicit status', () => {
-  assert.match(source, /x-status: partially-implemented/);
+  assert.match(source, /x-status: implemented/);
   for (const operation of ['approveEnrollment', 'ownerOverview', 'createEnrollmentGrant', 'revokeGrant', 'confirmRouteRequest', 'denyRouteRequest']) {
     assert.match(source, new RegExp(`operationId: ${operation}\\b`));
   }

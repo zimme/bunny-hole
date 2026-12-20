@@ -36,7 +36,7 @@ split waits for a dependency boundary that needs it. The toolchain is pinned in
 
 **Supported targets.** Only `x86_64-unknown-linux-gnu`, the target the CI container
 builds and tests. macOS, Windows, musl and arm64 are unsupported until a CI job builds
-and tests them (O08/G2). `rust-toolchain.toml` lists no extra targets.
+and tests them. `rust-toolchain.toml` lists no extra targets.
 
 **Configuration.** Typed in `src/config.rs`; behavior covered by `tests/config.rs`. No
 required setting has a default, errors name a setting but never its value, and unknown
@@ -67,53 +67,51 @@ path, patch and wildcard dependencies and build scripts, and rejects any referen
 a second runtime in Rust sources. Always pass `--locked`.
 
 **Dependency and license inventory.** Add an entry here (crate, version, license,
-enabled features, purpose, reviewer) with each direct dependency. Default features are
+enabled features, purpose) with each direct dependency. Default features are
 disabled unless listed.
 
-| Crate                    | Version | License                  | Features                       | Purpose                                                                              | Reviewer             |
-| ------------------------ | ------- | ------------------------ | ------------------------------ | ------------------------------------------------------------------------------------ | -------------------- |
-| `rusqlite`               | 0.44.0  | MIT                      | `bundled`                      | SQLite policy store, bundled SQLite 3.55.0                                           | A02, needs peer      |
-| `ed25519-dalek`          | 3.0.0   | BSD-3-Clause             | `zeroize`                      | Classical half of hybrid host/device/owner signatures                                | A02, needs peer      |
-| `ml-kem`                 | 0.3.8   | Apache-2.0 OR MIT        | `alloc`, `zeroize`             | Pure-Rust FIPS 203 ML-KEM-768 for hybrid `X25519MLKEM768` TLS 1.3 key exchange       | PQ, needs peer       |
-| `ml-dsa`                 | 0.1.3   | Apache-2.0 OR MIT        | `alloc`, `zeroize`             | Pure-Rust FIPS 204 ML-DSA-65 post-quantum half of hybrid signatures                  | PQ, needs peer       |
-| `libc`                   | 0.2.191 | MIT OR Apache-2.0        | none                           | `O_NOFOLLOW`, `O_NONBLOCK`, `ELOOP` constants only (no unsafe)                       | A02, needs peer      |
-| `curve25519-dalek` (dev) | 5.1.0   | BSD-3-Clause             | none                           | Test-only small-order-R signature vector                                             | A02, needs peer      |
-| `getrandom`              | 0.4.4   | MIT OR Apache-2.0        | none                           | OS randomness for keys and enrollment IDs                                            | A02, needs peer      |
-| `sha2`                   | 0.11.3  | MIT OR Apache-2.0        | none                           | Verification phrase digest                                                           | A02, needs peer      |
-| `zeroize`                | 1.9.2   | Apache-2.0 OR MIT        | none                           | Wipe key file buffers and seeds                                                      | A02, needs peer      |
-| `base64`                 | 0.22.1  | MIT OR Apache-2.0        | `std`                          | Canonical WebAuthn binary field encoding                                             | A07, needs peer      |
-| `webpki-roots`           | 1.0.12  | CDLA-Permissive-2.0      | none                           | Public HTTPS trust anchors for CLI discovery and enrollment                          | C02, see below       |
-| `serde`                  | 1.0.230 | MIT OR Apache-2.0        | `std`, `derive`                | Strict device request schemas                                                        | A07, needs peer      |
-| `serde_json`             | 1.0.157 | MIT OR Apache-2.0        | `std`                          | Bounded JSON request and response encoding                                           | A07, needs peer      |
-| `hyper`                  | 1.13.1  | MIT                      | `client`, `http1`, `server`    | HTTP/1 parsing and streaming on both sides                                           | A07, R05, needs peer |
-| `hyper-util`             | 0.1.22  | MIT                      | `tokio`                        | Tokio socket adapter for Hyper                                                       | A07, R05, needs peer |
-| `http-body-util`         | 0.1.5   | MIT                      | none                           | Bounded discovery replies and stream adapters                                        | A07, R05, needs peer |
-| `http`                   | 1.6.0   | MIT OR Apache-2.0        | none                           | Typed HTTP messages and headers                                                      | A07, R05, needs peer |
-| `bytes`                  | 1.12.2  | MIT                      | none                           | Shared immutable response bodies                                                     | A07, R05, needs peer |
-| `quinn`                  | 0.11.12 | MIT OR Apache-2.0        | `runtime-tokio`, `rustls-ring` | QUIC listener/connector for R02 (`src/quic/`)                                        | R02, needs peer      |
-| `rustls`                 | 0.23.49 | Apache-2.0 OR ISC OR MIT | `ring`, `std`                  | TLS 1.3 only, explicit trust root, hybrid `X25519MLKEM768` with `ring` fallback      | R02, needs peer      |
-| `tokio`                  | 1.54.2  | MIT                      | `rt`, `time`, `sync`, `net`    | Timers, tasks and channels under quinn; deadlines and cancellation                   | R02, needs peer      |
-| `tokio` (dev)            | 1.54.2  | MIT                      | adds `macros`, `io-util`, `test-util`       | `#[tokio::test]`, `select!` and stream I/O helpers in tests                          | R02, needs peer      |
-| `rcgen` (dev)            | 0.14.12 | MIT OR Apache-2.0        | `ring`                         | Ephemeral self-signed test certificates; never shipped                               | R02, needs peer      |
-| `p256`                   | 0.14.0  | Apache-2.0 OR MIT        | `ecdsa`                        | ES256 owner passkey assertion verification (A03, pure Rust)                          | A03, needs peer      |
-| `tokio` (added)          | 1.54.2  | MIT                      | adds `macros`, `io-util`       | WSS selection and TCP stream I/O                                                     | R03, needs peer      |
-| `yamux`                  | 0.14.1  | MIT OR Apache-2.0        | none                           | Stream multiplexing over one WebSocket (`src/wss/`); enforces window and stream caps | R03, needs peer      |
-| `tokio-tungstenite`      | 0.30.0  | MIT                      | `handshake`                    | WebSocket upgrade and binary framing; message/frame size limits                      | R03, needs peer      |
-| `tokio-rustls`           | 0.26.6  | MIT OR Apache-2.0        | `ring`                         | TLS 1.3 under the WebSocket; exporter for channel binding                            | R03, needs peer      |
-| `futures-util`           | 0.3.34  | MIT OR Apache-2.0        | `std`, `sink`, `io`            | Sink/stream and futures-io adapters for yamux                                        | R03, needs peer      |
-| `rustix`                 | 1.1.6   | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | `process` | Safe `geteuid()` for state directory ownership checks without procfs (macOS/Linux) | 1.0.0 pre-release    |
+| Crate                    | Version | License                                            | Features                               | Purpose                                                                              |
+| ------------------------ | ------- | -------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------ |
+| `rusqlite`               | 0.44.0  | MIT                                                | `bundled`                              | SQLite policy store, bundled SQLite 3.55.0                                           |
+| `ed25519-dalek`          | 3.0.0   | BSD-3-Clause                                       | `zeroize`                              | Classical half of hybrid host/device/owner signatures                                |
+| `ml-kem`                 | 0.3.8   | Apache-2.0 OR MIT                                  | `alloc`, `zeroize`                     | Pure-Rust FIPS 203 ML-KEM-768 for hybrid `X25519MLKEM768` TLS 1.3 key exchange       |
+| `ml-dsa`                 | 0.1.3   | Apache-2.0 OR MIT                                  | `alloc`, `zeroize`                     | Pure-Rust FIPS 204 ML-DSA-65 post-quantum half of hybrid signatures                  |
+| `libc`                   | 0.2.191 | MIT OR Apache-2.0                                  | none                                   | `O_NOFOLLOW`, `O_NONBLOCK`, `ELOOP` constants only (no unsafe)                       |
+| `curve25519-dalek` (dev) | 5.1.0   | BSD-3-Clause                                       | none                                   | Test-only small-order-R signature vector                                             |
+| `getrandom`              | 0.4.4   | MIT OR Apache-2.0                                  | none                                   | OS randomness for keys and enrollment IDs                                            |
+| `sha2`                   | 0.11.3  | MIT OR Apache-2.0                                  | none                                   | Digests and verification phrase derivation                                           |
+| `zeroize`                | 1.9.2   | Apache-2.0 OR MIT                                  | none                                   | Wipe key file buffers and seeds                                                      |
+| `base64`                 | 0.22.1  | MIT OR Apache-2.0                                  | `std`                                  | Canonical WebAuthn binary field encoding                                             |
+| `webpki-roots`           | 1.0.12  | CDLA-Permissive-2.0                                | none                                   | Public HTTPS trust anchors for CLI discovery and enrollment                          |
+| `serde`                  | 1.0.230 | MIT OR Apache-2.0                                  | `std`, `derive`                        | Strict device request schemas                                                        |
+| `serde_json`             | 1.0.157 | MIT OR Apache-2.0                                  | `std`                                  | Bounded JSON request and response encoding                                           |
+| `hyper`                  | 1.13.1  | MIT                                                | `client`, `http1`, `server`            | HTTP/1 parsing and streaming on both sides                                           |
+| `hyper-util`             | 0.1.22  | MIT                                                | `tokio`                                | Tokio socket adapter for Hyper                                                       |
+| `http-body-util`         | 0.1.5   | MIT                                                | none                                   | Bounded discovery replies and stream adapters                                        |
+| `http`                   | 1.6.0   | MIT OR Apache-2.0                                  | none                                   | Typed HTTP messages and headers                                                      |
+| `bytes`                  | 1.12.2  | MIT                                                | none                                   | Shared immutable response bodies                                                     |
+| `quinn`                  | 0.11.12 | MIT OR Apache-2.0                                  | `runtime-tokio`, `rustls-ring`         | QUIC listener and connector (`src/quic/`)                                            |
+| `rustls`                 | 0.23.49 | Apache-2.0 OR ISC OR MIT                           | `ring`, `std`                          | TLS 1.3 only, explicit trust root, hybrid `X25519MLKEM768` with `ring` fallback      |
+| `tokio`                  | 1.54.2  | MIT                                                | `rt`, `time`, `sync`, `net`, `io-util`, `macros`, `signal` | Async runtime, timers, channels, sockets, and signal handling    |
+| `tokio` (dev)            | 1.54.2  | MIT                                                | adds `test-util`                       | `#[tokio::test]` and paused-time helpers in tests                                    |
+| `rcgen`                  | 0.14.12 | MIT OR Apache-2.0                                  | `ring`                                 | Ephemeral self-signed TLS certificates                                               |
+| `time`                   | 0.3.55  | MIT OR Apache-2.0                                  | `std`                                  | Certificate validity timestamps                                                      |
+| `p256`                   | 0.14.0  | Apache-2.0 OR MIT                                  | `ecdsa`                                | ES256 owner passkey assertion verification (pure Rust)                               |
+| `yamux`                  | 0.14.1  | MIT OR Apache-2.0                                  | none                                   | Stream multiplexing over one WebSocket (`src/wss/`); enforces window and stream caps |
+| `tokio-tungstenite`      | 0.30.0  | MIT                                                | `handshake`                            | WebSocket upgrade and binary framing; message/frame size limits                      |
+| `tokio-rustls`           | 0.26.6  | MIT OR Apache-2.0                                  | `ring`                                 | TLS 1.3 under the WebSocket; exporter for channel binding                            |
+| `futures-util`           | 0.3.34  | MIT OR Apache-2.0                                  | `std`, `sink`, `io`                    | Sink/stream and futures-io adapters for yamux                                        |
+| `rustix`                 | 1.1.6   | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | `process`                             | Safe `geteuid()` for state directory ownership checks without procfs (macOS/Linux)   |
 
 Transitive crates (`Cargo.lock`): `curve25519-dalek` (also direct in tests), `subtle`
 (BSD-3-Clause); `libsqlite3-sys` (MIT, compiles the bundled SQLite C source with `cc`);
 `ed25519`, `signature`, `digest`, `block-buffer`, `crypto-common`, `hybrid-array`,
 `typenum`, `cpufeatures`, `cfg-if`, `bitflags`, `smallvec`, `fallible-iterator`,
 `fallible-streaming-iterator`, and the build-only `rustc_version`, `semver`, `cc`,
-`find-msvc-tools`, `shlex`, `pkg-config` and `vcpkg` (all MIT and/or Apache-2.0). No DNS
-or serialization framework is used yet: the descriptor and signed requests use the
-hand-written canonical encoding in `src/identity/`. TLS is used only for the R02 QUIC
-transport (below); socket/TLS serving of the descriptor arrives with A07.
+`find-msvc-tools`, `shlex`, `pkg-config` and `vcpkg` (all MIT and/or Apache-2.0). The
+descriptor and signed requests use hand-written canonical encoding in `src/identity/`.
 
-R02 transitive crates, all inside the existing `deny.toml` allowlist with no change:
+QUIC transitive crates, all inside the existing `deny.toml` allowlist with no change:
 `ring` 0.17.14 (`Apache-2.0 AND ISC`, both allowed; it compiles C and assembly with `cc`
 and is the only native code beyond bundled SQLite), `untrusted` and `rustls-webpki`
 (ISC), `rustls-pki-types`, `quinn-proto`, `quinn-udp`, `socket2`, `mio`, `bytes`,
@@ -135,7 +133,7 @@ No `aws-lc-rs` or C/CMake TLS dependency is required.
 build-only `autocfg` (all MIT and/or Apache-2.0). Its signing half is used only by
 tests: the synthetic authenticator in `tests/owner.rs` and the verifier fuzz test.
 
-**WebAuthn verifier decision (A03, decided by the owner).** Bunny Hole keeps its
+**WebAuthn verifier decision.** Bunny Hole keeps its
 hand-written relying-party verifier in `src/owner/webauthn.rs` instead of a WebAuthn
 library. The audited candidate, `webauthn-rs`/`webauthn-rs-core` 0.6.3, links OpenSSL,
 which the pinned slim CI image does not provide, and is MPL-2.0, which would need a
@@ -157,19 +155,18 @@ mutated inputs through the CBOR decoder, `authenticatorData` and `clientDataJSON
 parsers and asserts that no mutated signed assertion verifies. The verifier still needs
 an independent security review before the owner dashboard is exposed.
 
-R03 (WSS) additions: `tungstenite` 0.30.0 (MIT OR Apache-2.0) with `http`, `httparse`,
+WSS additions: `tungstenite` 0.30.0 (MIT OR Apache-2.0) with `http`, `httparse`,
 `sha1`, `data-encoding` and `utf-8`, plus `futures-*` helpers, `const-oid`, `itoa`; all
 MIT and/or Apache-2.0 and inside the `deny.toml` allowlist. **WSS review notes:** yamux
 gives every stream a fixed 256 KiB initial window and a connection-wide window ceiling
 (`set_max_connection_receive_window`), which `src/wss/` sets to `max_queued_bytes`. So
 the queue cap, not only `max_streams_per_session`, bounds the stream count:
 `effective_stream_cap(limits)` (default 4 MiB gives 14; one stream is the control stream
-and one is refusal headroom). A05 must advertise that value in HelloAck for WSS. A yamux
+and one is refusal headroom). `HelloAck` advertises that value for WSS. A yamux
 reset carries no reason and looks like EOF, so streams carry in-band DATA/END/RESET
 frames; a stream that ends without END is a reset. WSS uses its own TLS configuration
 (ALPN `http/1.1`, TLS 1.3 only, no tickets or early data) and the subprotocol
-`bunny-hole.v1` at `/bunny-hole/v1/connect`; R01 defined neither, so both live in
-`src/wss/mod.rs`.
+`bunny-hole.v1` at `/bunny-hole/v1/connect` (defined in `src/wss/mod.rs`).
 
 ### Rust CI and supply-chain gates
 
@@ -254,8 +251,7 @@ owner approval, `bunny-hole status` should report an active enrollment.
   certificate generation. Its UDP listener can bind to loopback.
 
 All three commands run in the foreground and replace any existing session for this
-enrollment. The connector exits on peer loss. Automatic reconnection and publication are
-pending. Direct QUIC requires a reachable UDP port separate from the HTTPS CDN.
+enrollment. Direct QUIC requires a reachable UDP port separate from the HTTPS CDN.
 
 ### Review a route request
 

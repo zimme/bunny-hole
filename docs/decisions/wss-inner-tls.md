@@ -7,7 +7,7 @@ Accepted · 2026-12-13 · Owner decision
 The connector reaches the host over QUIC on an Anycast port, directly. The WSS fallback
 instead uses the management hostname behind the Bunny CDN
 ([RFC 0001](../rfcs/0001-rust-tunnels.md)). The CDN terminates the outer TLS connection
-and opens a new one to the host. The A05 handshake binds the device proof to a TLS
+and opens a new one to the host. The session handshake binds the device proof to a TLS
 exporter, so the connector and host would derive different values over WSS and every
 proof would fail. The CDN can also read and relay everything inside the outer TLS.
 
@@ -15,7 +15,7 @@ proof would fail. The CDN can also read and relay everything inside the outer TL
 
 Inside the WebSocket byte stream, the connector opens a TLS 1.3 session to the host. It
 authenticates the host with the same pinned certificate or `TrustRoot` that QUIC uses,
-from first pairing. The A05 transcript binds to the inner session's exporter. Yamux runs
+from first pairing. The session transcript binds to the inner session's exporter. Yamux runs
 over the inner TLS stream.
 
 - No new certificates or keys. Bunny keeps managing the public outer certificate for

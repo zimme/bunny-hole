@@ -1,16 +1,13 @@
 openapi: 3.1.0
 info:
-  title: Bunny Hole Rust management API (proposal)
+  title: Bunny Hole Rust management API
   version: 0.1.0
-  summary: Proposed A07 HTTPS management contract for the Rust runtime.
+  summary: HTTPS management contract for the Rust runtime.
   description: |
-    This is a proposed HTTP adapter for the Rust identity, enrollment, owner,
-    and policy models. Discovery, device enrollment and status, owner sign-in,
-    device review and device decisions are wired locally. First passkey setup
-    is specified separately in docs/rfcs/0002-owner-bootstrap.md.
-    The API does not add route or transport capabilities: the policy model
-    describes exact HTTP hostnames plus TCP and UDP port grants, while runtime
-    forwarding and public listener support remain governed by their work orders.
+    This documents the HTTP adapter for the Rust identity, enrollment, owner,
+    and policy models. First passkey setup is specified separately in
+    docs/rfcs/0002-owner-bootstrap.md. The policy model describes exact HTTP
+    hostnames plus TCP and UDP port grants.
 
     JSON request bodies use UTF-8 application/json. Device signatures are
     lowercase hex. Their signed messages use the exact domain-separated binary
@@ -29,12 +26,11 @@ info:
     freshness/rollback protection is unresolved and must be decided before
     changing endpoint lists after clients have pinned a host.
 
-    Proposed HTTP adapter limits: request bodies at most 32768 bytes, body-read
-    deadline 5 seconds, at most 32 concurrent body readers, and at most 100
-    records per page. These are A07 contract targets, not existing HTTP-server
-    behavior. A07 must enforce them and rate-limit unauthenticated owner ceremony
-    starts and finishes per source before this contract is treated as implemented.
-  x-status: partially-implemented
+    HTTP adapter limits: request bodies at most 32768 bytes, body-read deadline
+    5 seconds, at most 32 concurrent body readers, and at most 100 records per
+    page. Unauthenticated owner ceremony starts and finishes are rate-limited
+    per source.
+  x-status: implemented
   x-model-source:
     - src/identity/mod.rs
     - src/identity/descriptor.rs
@@ -149,7 +145,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Origin"
       summary: Begin owner passkey sign-in
-      description: Creates one short-lived sign-in ceremony. The host requires user verification and accepts ES256 or EdDSA credentials. A07 must apply per-source rate limits; a full per-purpose challenge pool returns busy without evicting existing ceremonies.
+      description: Creates one short-lived sign-in ceremony. The host requires user verification, accepts ES256 or EdDSA credentials, and applies per-source rate limits; a full per-purpose challenge pool returns busy without evicting existing ceremonies.
       responses:
         "200":
           description: WebAuthn request options and opaque ceremony ID.

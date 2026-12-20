@@ -4,18 +4,14 @@ Bunny Hole exposes a local service through a host you control. The `bunny-hole` 
 runs the connector. `bunny-hole-host` serves the dashboard and forwards traffic.
 Both ship together from one [Cargo package](Cargo.toml). Use matching versions.
 
-**Evaluation status.** On one Bunny Magic Container, hosted checks verified hybrid
-post-quantum security (`X25519MLKEM768` TLS 1.3 key exchange, legacy TLS 1.0/1.1
-disabled, and hybrid `Ed25519 + ML-DSA-65` identities/signatures), HTTPS, SSE, a
-WebSocket echo on an opted-in hostname, TCP and UDP echoes on specific Anycast mappings,
-persistent HTTP recovery, and integrated Bunny DNS/HTTPS (`ForceSSL=true`).
-[RC 25](docs/plan/handoff.md#rc-25-compact-owner-passkey-challenge-and-live-pq-acceptance)
-passed full live acceptance on `test.fridlund.dev` with zero Terraform drift.
-Atomic persistent HTTP route replacement and declarative controllers are covered by
-automated process and mutation-witness tests. Provisioning requires scoped credentials.
-See [local checks](docs/development.md),
-[controllers](docs/controllers.md), [operations](docs/operations.md) and
-[provisioning limits](docs/provisioning.md).
+**Current capabilities.** Bunny Hole runs on a single Bunny Magic Container with
+hybrid post-quantum security (`X25519MLKEM768` TLS 1.3 key exchange, legacy TLS 1.0/1.1
+disabled, and hybrid `Ed25519 + ML-DSA-65` identities and signatures), exact-host HTTPS
+with SSE, zero-downtime atomic persistent HTTP origin replacement, opted-in WebSocket,
+TCP, and UDP routes, persistent HTTP recovery, declarative Compose and Kubernetes
+Gateway API controllers, and optional scoped integrated Bunny DNS/HTTPS (`ForceSSL=true`).
+See [local checks](docs/development.md), [controllers](docs/controllers.md),
+[operations](docs/operations.md) and [provisioning](docs/provisioning.md).
 The Docker Compose files here are for development and testing.
 
 ## Try a temporary HTTP tunnel
@@ -67,13 +63,13 @@ See the [local test guide](docs/development.md#local-http-check) for current lim
 
 ## Node.js
 
-The [optional npm client](npm/README.md) includes a CLI and a `tunnel(port, { name })`
-helper. The evaluation package pins the Linux x64 RC 16 binary. It requires a paired
-connector and explicit RC opt-in. It has not been published to a registry.
+The [optional npm client](npm/README.md) wraps the Linux x64 binary with a CLI and a
+`tunnel(port, { name })` helper. It requires a paired connector and explicit RC opt-in,
+and has not been published to a registry.
 
 ## Further reading
 
 - [Configuration](docs/configuration.md) and [deployment](docs/deployment.md)
 - [Architecture](docs/architecture.md), [protocol](docs/protocol.md) and [threat model](docs/threat-model.md)
-- [Development](docs/development.md), [work queue](docs/plan/README.md) and [versioning](docs/versioning.md)
+- [Development](docs/development.md) and [versioning](docs/versioning.md)
 - [Security reporting](SECURITY.md) and [licenses](THIRD_PARTY_NOTICES.md)

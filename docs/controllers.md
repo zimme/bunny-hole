@@ -152,7 +152,9 @@ A missing or invalid file never falls back to another discovery source.
 
 With no snapshot option a native installation calls Docker Compose or kubectl
 every three seconds. The runner requires explicit TCP and UDP public ports.
-Automatic binding replacement remains open.
+Persistent HTTP routes support zero-downtime atomic origin-target replacement via
+the host swap API; changing a route's public hostname, protocol, or public TCP/UDP
+port requires releasing the old binding and granting the new one.
 Discovery and reconciliation tests use synthetic documents. Live cluster behavior
 remains unverified.
 

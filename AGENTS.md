@@ -20,11 +20,11 @@ make a change pass.
 
 Before changing tunnel placement, read the
 [Bunny Hole routing decision](docs/decisions/bunny-hole-edge-routing.md).
-
-Read the [runtime decision](docs/decisions/rust-runtime.md)
-and [design proposal](docs/rfcs/0001-rust-tunnels.md). Follow the
-[work queue and handoff rules](docs/plan/README.md) for assignments. There is one product and one Cargo version.
-Treat open RFC questions as unverified. Link behavior evidence when completing work.
+Read the architectural decisions in `docs/decisions/` (especially the
+[runtime decision](docs/decisions/rust-runtime.md)) and the contracts in
+[architecture](docs/architecture.md), [protocol](docs/protocol.md), and
+[threat model](docs/threat-model.md). There is one product and one Cargo version.
+Link behavior evidence when completing work.
 
 ## Code map and validation
 

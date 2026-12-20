@@ -1,7 +1,6 @@
 # RFC 0002 — First owner passkey and dashboard access
 
-Status is implemented locally for evaluation. This supplements the
-[management contract](control.openapi.yaml). No hosted acceptance is implied.
+Implemented. Supplements the [management contract](control.openapi.yaml).
 
 ## Trust boundary
 
@@ -61,9 +60,7 @@ total. Sign-in sets two secure, host-only, HTTP-only cookies with strict same-si
 policy. The second holds the session's random CSRF value. A POST without a request body
 to `/api/v1/owner/sign-in/resume` verifies the exact origin and both cookies before
 returning that value in a no-store response header. The dashboard keeps its copy in
-memory. All mutations still require an explicit CSRF header. Sign-out invalidates the
-session and expires both cookies. Sessions created before the second cookie was added
-require one fresh sign-in. Each approval and revocation requires a new proof bound to
+memory. All mutations still require an explicit CSRF header. sign-out invalidates the session and expires both cookies. Each approval and revocation requires a new proof bound to
 the action, object digest, current revision and session. The device label, key,
 enrollment ID and verification phrase determine the digest. Approval creates no route
 grants.
@@ -83,4 +80,4 @@ The dashboard does not report live forwarding yet.
   [Rust digest test](../../src/owner/proof.rs) use a common command vector.
 - [Snapshot tests](../../src/api/server/devices/mod.rs) check filter binding and replay.
 - [Image check](../../scripts/check-image.sh) verifies asset delivery and listener
-  isolation. Public HTTPS and physical authenticator tests remain open.
+  isolation.

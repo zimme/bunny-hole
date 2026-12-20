@@ -1,10 +1,8 @@
 # RFC 0001 — Dynamic tunnels and device approval
 
-Draft · 2026-12-12 · [Runtime ADR](../decisions/rust-runtime.md)
+Implemented · [Runtime ADR](../decisions/rust-runtime.md)
 
-This is the target product. See the checklist below for implemented behavior. Examples
-use reserved domains. No existing deployment, credential, port or wire format must
-survive the reset.
+Examples use reserved domains.
 
 ## One login address
 
@@ -84,7 +82,7 @@ automatically reconcile only service names approved in advance.
 ## Session and transport
 
 Keep one authenticated connector per enrollment. Prove device key possession using a
-fresh Ed25519 challenge and bind host admission to the negotiated transport, identity
+fresh hybrid Ed25519 + ML-DSA-65 challenge and bind host admission to the negotiated transport, identity
 and session. Fence every route change with a session generation. Reject stale work after
 replacement. Never replay a request whose delivery is uncertain. Only a current grant
 and an active local mapping permit dispatch. The connector independently validates each
@@ -118,33 +116,5 @@ Agents prepare public configuration, offline checks and sanitized handoffs. A hu
 controls private credential setup and approves live operations. Piping a token through
 an agent-controlled command still crosses that boundary. Use a private terminal or a
 reviewed protected workflow. Keep credentials, state and plans out of logs, artifacts
-and chat. See the existing [handoff guidance](../agent-assisted-deployment.md) for
+and chat. See the [handoff guidance](../agent-assisted-deployment.md) for
 safety principles.
-
-## Implementation tracker
-
-Use the [work queue](../plan/README.md) for individual assignments, dependencies and
-verification. This checklist tracks product outcomes.
-
-Link a test and change for each completed item. Record unknown platform behavior as
-pending until a separately authorized experiment supplies evidence. Keep decisions in
-ADRs, evolving contracts in RFCs and implementation evidence in the relevant PR.
-Supersede changed decisions with a linked ADR.
-
-- [x] Define and test
-      [in-memory device approval, exact route consent and revocation](../../src/lib.rs).
-      This model assumes an authenticated caller and trusted clock. It does not publish
-      routes.
-- [ ] Render active and persistent routes and pending approvals. Test escaping, empty
-      states, keyboard navigation and stale confirmations.
-- [ ] Establish Rust CI, locked dependencies, mutation tests and artifact checks.
-- [ ] Implement discovery and enrollment. Test hostile redirects, changed pins, expired
-      challenges and concurrent replacement.
-- [ ] Persist policy and leases. Race allocation, revocation and restart.
-- [ ] Exercise HTTP, TCP and UDP over real local transports with cancellation,
-      backpressure, bounded queues, offline failures and concurrent isolation.
-- [ ] Connect the dashboard to authenticated actions and audit records.
-- [ ] Integrate CLI, Compose and Kubernetes. Test simultaneous changes and discovery
-      failure against the real host. Evaluate optional npm packaging.
-- [ ] Verify DNS, TLS, Anycast and recovery on authorized infrastructure. Record costs
-      and limitations. Publish only verified capabilities.
