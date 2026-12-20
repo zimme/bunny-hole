@@ -1,10 +1,10 @@
 //! The local caller supplies destinations. Never reconstruct them from a host reply.
 use super::*;
 use crate::client::{STATE, persist};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::{
-    fs::OpenOptions,
     io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -44,20 +44,28 @@ impl LocalRoutes {
             owner,
         };
         let mut routes = HashMap::new();
-        match OpenOptions::new()
+        #[cfg(unix)]
+        let opened = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(dir.join(NAME))
-        {
+            .open(dir.join(NAME));
+        #[cfg(not(unix))]
+        let opened = crate::fs_private::open_private_file(&dir.join(NAME), false, false, false);
+        match opened {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err(STATE),
             Ok(file) => {
                 let md = file.metadata().map_err(|_| STATE)?;
+                #[cfg(unix)]
                 if !md.is_file()
                     || md.mode() & 0o077 != 0
                     || Some(md.uid()) != crate::identity::effective_uid()
                     || md.len() > MAX
                 {
+                    return Err(STATE);
+                }
+                #[cfg(not(unix))]
+                if !md.is_file() || md.len() > MAX {
                     return Err(STATE);
                 }
                 let mut bytes = Vec::new();

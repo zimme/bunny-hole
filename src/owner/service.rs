@@ -1263,7 +1263,7 @@ fn credential_set(conn: &Connection) -> Result<(ObjectDigest, u64), OwnerError> 
     Ok((ObjectDigest::of("owner-credentials", &canonical), revision))
 }
 
-fn credential_digest(id: &[u8], algorithm: i64, key: &[u8]) -> ObjectDigest {
+pub(crate) fn credential_digest(id: &[u8], algorithm: i64, key: &[u8]) -> ObjectDigest {
     let mut canonical = Vec::new();
     push_bytes(&mut canonical, id);
     push_bytes(&mut canonical, &algorithm.to_be_bytes());

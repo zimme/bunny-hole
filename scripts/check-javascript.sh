@@ -8,12 +8,10 @@ archive=$(mktemp)
 trap 'rm -f "$archive"' EXIT
 COPYFILE_DISABLE=1 tar --format=ustar -cf "$archive" dashboard scripts/check-dashboard.sh \
   tests/dashboard/*.js tests/dashboard/package*.json docs/rfcs/control.openapi.yaml \
-  .github/workflows templates/bunny-deployment/.github/workflows \
-  npm/package.json npm/manifest.json npm/README.md npm/index.js npm/bin npm/scripts npm/test
+  .github/workflows templates/bunny-deployment/.github/workflows
 docker run --rm -i --user node --workdir /tmp "$image" sh -ec '
   mkdir check
   cd check
   tar xf -
   sh scripts/check-dashboard.sh
-  node --test npm/test/*.test.js
 ' < "$archive"

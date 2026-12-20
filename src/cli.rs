@@ -47,6 +47,13 @@ pub enum Intent {
     },
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedCommand {
+    pub intent: Intent,
+    pub json: bool,
+    pub wait: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParseError {
     MissingCommand,
@@ -82,6 +89,35 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+/// Parse command arguments including global execution flags (`--json`, `--wait`).
+pub fn parse_command(args: &[&str]) -> Result<ParsedCommand, ParseError> {
+    let mut json = false;
+    let mut wait = false;
+    let mut filtered = Vec::with_capacity(args.len());
+    for &arg in args {
+        match arg {
+            "--json" => {
+                if json {
+                    return Err(ParseError::DuplicateOption);
+                }
+                json = true;
+            }
+            "--wait" => {
+                if wait {
+                    return Err(ParseError::DuplicateOption);
+                }
+                wait = true;
+            }
+            other => filtered.push(other),
+        }
+    }
+    let intent = parse(&filtered)?;
+    if wait && !matches!(intent, Intent::Publish { .. } | Intent::Start { .. }) {
+        return Err(ParseError::UnsupportedOption);
+    }
+    Ok(ParsedCommand { intent, json, wait })
+}
 
 /// Parse command arguments excluding the executable name.
 pub fn parse(args: &[&str]) -> Result<Intent, ParseError> {
@@ -396,5 +432,57 @@ mod tests {
             Err(ParseError::UnsupportedOption)
         );
         assert_eq!(parse(&["status", "--help"]), Err(ParseError::UnknownOption));
+    }
+
+    #[test]
+    fn parses_json_and_wait_flags_strictly() {
+        let parsed = parse_command(&["http", "3000", "--name", "api", "--wait", "--json"]).unwrap();
+        assert!(parsed.json);
+        assert!(parsed.wait);
+        assert_eq!(
+            parsed.intent,
+            Intent::Publish {
+                protocol: Protocol::Http,
+                target: Target {
+                    local_port: NonZeroU16::new(3000).unwrap(),
+                },
+                name: Some("api".into()),
+                public_port: None,
+                persistent: false,
+            }
+        );
+
+        let st = parse_command(&["--json", "status"]).unwrap();
+        assert!(st.json && !st.wait && st.intent == Intent::Status);
+
+        let start = parse_command(&[
+            "start",
+            "req_0123456789abcdef0123456789abcdef",
+            "--wait",
+            "--json",
+        ])
+        .unwrap();
+        assert!(start.json && start.wait);
+
+        assert_eq!(
+            parse_command(&["http", "3000", "--json", "--json"]),
+            Err(ParseError::DuplicateOption)
+        );
+        assert_eq!(
+            parse_command(&["http", "3000", "--wait", "--wait"]),
+            Err(ParseError::DuplicateOption)
+        );
+        assert_eq!(
+            parse_command(&["status", "--wait"]),
+            Err(ParseError::UnsupportedOption)
+        );
+        assert_eq!(
+            parse_command(&["login", "example.com", "--wait"]),
+            Err(ParseError::UnsupportedOption)
+        );
+        assert_eq!(
+            parse_command(&["stop", "req_0123456789abcdef0123456789abcdef", "--wait"]),
+            Err(ParseError::UnsupportedOption)
+        );
     }
 }

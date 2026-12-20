@@ -271,3 +271,89 @@ export function createGrantListLoader(request, publish) {
     },
   };
 }
+
+/**
+ * Authorize registering an additional owner passkey using an existing passkey.
+ * @param {string} digest
+ * @param {number} revision
+ * @param {import('./types').OwnerActions} actions
+ */
+export async function requestAddPasskeyOptions(digest, revision, { request, getAssertion }) {
+  const action = "passkey.register";
+  /** @type {import('./types').CommandChallenge} */
+  const challenge = await request("/owner/commands/challenges", {
+    method: "POST",
+    body: JSON.stringify({
+      verifier: "passkey",
+      action,
+      subject: digest,
+      expectedRevision: revision,
+    }),
+  });
+  if (
+    challenge.scope?.purpose !== "command" ||
+    challenge.scope.action !== action ||
+    challenge.scope.subject !== digest ||
+    challenge.scope.expectedRevision !== revision ||
+    challenge.options?.verifier !== "passkey"
+  ) {
+    throw Error("Mismatched passkey registration challenge.");
+  }
+  const assertion = await getAssertion(challenge.options);
+  return await request("/owner/passkeys/add/options", {
+    method: "POST",
+    body: JSON.stringify({
+      ceremony: challenge.options.ceremony,
+      verifier: "passkey",
+      action,
+      subject: digest,
+      expectedRevision: revision,
+      assertion,
+    }),
+  });
+}
+
+/**
+ * Remove an owner passkey using an existing passkey authorization.
+ * @param {string} credentialId
+ * @param {string} digest
+ * @param {number} revision
+ * @param {import('./types').OwnerActions} actions
+ */
+export async function removePasskey(credentialId, digest, revision, { request, getAssertion }) {
+  const action = "passkey.remove";
+  /** @type {import('./types').CommandChallenge} */
+  const challenge = await request("/owner/commands/challenges", {
+    method: "POST",
+    body: JSON.stringify({
+      verifier: "passkey",
+      action,
+      subject: digest,
+      expectedRevision: revision,
+    }),
+  });
+  if (
+    challenge.scope?.purpose !== "command" ||
+    challenge.scope.action !== action ||
+    challenge.scope.subject !== digest ||
+    challenge.scope.expectedRevision !== revision ||
+    challenge.options?.verifier !== "passkey"
+  ) {
+    throw Error("Mismatched passkey removal challenge.");
+  }
+  const assertion = await getAssertion(challenge.options);
+  return await request(
+    `/owner/passkeys/${encodeURIComponent(credentialId)}/remove`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        ceremony: challenge.options.ceremony,
+        verifier: "passkey",
+        action,
+        subject: digest,
+        expectedRevision: revision,
+        assertion,
+      }),
+    },
+  );
+}

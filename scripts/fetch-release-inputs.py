@@ -18,10 +18,55 @@ BUNDLE_FILES = {
     "deployment.tar",
     "bunny-hole-host-linux-amd64",
     "bunny-hole-linux-amd64",
+    "bunny-hole-controller-linux-amd64",
+    "bunny-hole-linux-amd64.tar.gz",
     "LICENSE",
     "webpki-roots.LICENSE",
 }
+
+PLATFORM_ARTIFACTS = (
+    (
+        "release-inputs",
+        BUNDLE_FILES,
+        "build.json",
+        ("host_id", "connector_id"),
+    ),
+    (
+        "release-cli-linux-arm64",
+        {"build-linux-arm64.json", "connector-arm64.tar", "bunny-hole-linux-arm64.tar.gz"},
+        "build-linux-arm64.json",
+        ("connector_id",),
+    ),
+    (
+        "release-cli-darwin-arm64",
+        {"build-darwin-arm64.json", "bunny-hole-darwin-arm64.tar.gz"},
+        "build-darwin-arm64.json",
+        (),
+    ),
+    (
+        "release-cli-windows-amd64",
+        {"build-windows-amd64.json", "bunny-hole-windows-amd64.zip"},
+        "build-windows-amd64.json",
+        (),
+    ),
+)
+
 SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _verify_build_metadata(build, commit, version, run_id, attempt, id_fields):
+    if (
+        build["commit"] != commit
+        or build["version"] != version
+        or build["run_id"] != run_id
+        or build["run_attempt"] != attempt
+    ):
+        raise ValueError("CI build metadata does not match the tagged commit and selected attempt")
+    for field in id_fields:
+        if not SHA256.fullmatch(build[field]):
+            raise ValueError("CI build metadata does not match the tagged commit and selected attempt")
+    if "host_id" in id_fields and "connector_id" in id_fields and build["host_id"] == build["connector_id"]:
+        raise ValueError("CI build metadata does not match the tagged commit and selected attempt")
 
 
 def fetch_inputs(repository, repository_id, commit, version, destination=None, expected=None):
@@ -51,8 +96,8 @@ def fetch_inputs(repository, repository_id, commit, version, destination=None, e
     run = max(eligible, key=lambda item: item["id"])
     run_id = run["id"]
     attempt = run["run_attempt"]
-    name = f"release-inputs-{commit}-{attempt}"
-    artifacts = api(f"actions/runs/{run_id}/artifacts?name={name}&per_page=100", "artifacts")
+
+    all_artifacts = api(f"actions/runs/{run_id}/artifacts?per_page=100", "artifacts")
     expected_run = {
         "id": run_id,
         "repository_id": repository_id,
@@ -60,49 +105,79 @@ def fetch_inputs(repository, repository_id, commit, version, destination=None, e
         "head_branch": "main",
         "head_sha": commit,
     }
-    matches = [
-        artifact for artifact in artifacts
-        if artifact["name"] == name
-        and artifact["expired"] is False
-        and all(artifact["workflow_run"].get(key) == value for key, value in expected_run.items())
-    ]
-    if len(matches) != 1 or not SHA256.fullmatch(matches[0].get("digest") or ""):
-        raise ValueError(f"Expected one unexpired, digest-verified {name} in CI run {run_id}")
 
-    artifact = matches[0]
-    selection = (str(artifact["id"]), artifact["digest"])
-    if expected is not None and selection != expected:
-        raise ValueError("Selected CI artifact changed since release preflight")
-    with tempfile.TemporaryFile() as archive:
-        subprocess.run(
-            ["gh", "api", f"repos/{repository}/actions/artifacts/{artifact['id']}/zip"],
-            stdout=archive,
-            check=True,
-        )
-        archive.seek(0)
-        digest = hashlib.file_digest(archive, "sha256").hexdigest()
-        if f"sha256:{digest}" != artifact["digest"]:
-            raise ValueError("CI artifact SHA-256 mismatch")
-        with zipfile.ZipFile(archive) as bundle:
-            if sorted(bundle.namelist()) != sorted(BUNDLE_FILES):
-                raise ValueError("Unexpected CI artifact contents")
-            build = json.loads(bundle.read("build.json"))
-            if (
-                build["commit"] != commit
-                or build["version"] != version
-                or build["run_id"] != run_id
-                or build["run_attempt"] != attempt
-                or not SHA256.fullmatch(build["host_id"])
-                or not SHA256.fullmatch(build["connector_id"])
-                or build["host_id"] == build["connector_id"]
-            ):
-                raise ValueError("CI build metadata does not match the tagged commit and selected attempt")
-            if destination is not None:
-                destination.mkdir()
-                bundle.extractall(destination)
+    selected = {}
+    connector_ids = {}
+    extracted = []
 
-    print(f"Verified CI run {run_id} attempt {attempt}, artifact {artifact['id']} ({artifact['digest']})")
-    return f"{run_id}/attempts/{attempt}", *selection
+    if destination is not None and destination.exists():
+        raise ValueError("Destination already exists")
+
+    with tempfile.TemporaryDirectory() as staging_dir:
+        staging = Path(staging_dir)
+        for prefix, expected_files, meta_name, id_fields in PLATFORM_ARTIFACTS:
+            name = f"{prefix}-{commit}-{attempt}"
+            matches = [
+                artifact for artifact in all_artifacts
+                if artifact["name"] == name
+                and artifact["expired"] is False
+                and all(artifact["workflow_run"].get(key) == value for key, value in expected_run.items())
+            ]
+            if len(matches) != 1 or not SHA256.fullmatch(matches[0].get("digest") or ""):
+                raise ValueError(f"Expected one unexpired, digest-verified {name} in CI run {run_id}")
+
+            artifact = matches[0]
+            selection = {"id": str(artifact["id"]), "digest": artifact["digest"]}
+            if expected is not None and expected.get(prefix) != selection:
+                raise ValueError("Selected CI artifact changed since release preflight")
+            selected[prefix] = selection
+
+            with tempfile.TemporaryFile() as archive:
+                subprocess.run(
+                    ["gh", "api", f"repos/{repository}/actions/artifacts/{artifact['id']}/zip"],
+                    stdout=archive,
+                    check=True,
+                )
+                archive.seek(0)
+                digest = hashlib.file_digest(archive, "sha256").hexdigest()
+                if f"sha256:{digest}" != artifact["digest"]:
+                    raise ValueError("CI artifact SHA-256 mismatch")
+                with zipfile.ZipFile(archive) as bundle:
+                    if sorted(bundle.namelist()) != sorted(expected_files):
+                        raise ValueError("Unexpected CI artifact contents")
+                    build = json.loads(bundle.read(meta_name))
+                    _verify_build_metadata(build, commit, version, run_id, attempt, id_fields)
+                    if "connector_id" in id_fields:
+                        connector_ids[prefix] = build["connector_id"]
+                    if destination is not None:
+                        part = staging / prefix
+                        part.mkdir()
+                        bundle.extractall(part)
+                        extracted.append(part)
+
+        if (
+            expected is not None
+            and sorted(expected.keys()) != sorted(selected.keys())
+        ):
+            raise ValueError("Selected CI artifact changed since release preflight")
+
+        if connector_ids.get("release-inputs") == connector_ids.get("release-cli-linux-arm64"):
+            raise ValueError("CI build metadata does not match the tagged commit and selected attempt")
+
+        if destination is not None:
+            destination.mkdir()
+            for part in extracted:
+                for entry in part.iterdir():
+                    target = destination / entry.name
+                    if target.exists():
+                        raise ValueError(f"Duplicate extracted release input: {entry.name}")
+                    entry.rename(target)
+
+    print(
+        f"Verified CI run {run_id} attempt {attempt}, "
+        + ", ".join(f"{k}={v['id']} ({v['digest']})" for k, v in selected.items())
+    )
+    return f"{run_id}/attempts/{attempt}", selected
 
 
 if __name__ == "__main__":
@@ -110,8 +185,8 @@ if __name__ == "__main__":
         destination = Path(sys.argv[1]) if len(sys.argv) > 1 else None
         expected = None
         if destination is not None:
-            expected = (os.environ["EXPECTED_ARTIFACT_ID"], os.environ["EXPECTED_ARTIFACT_DIGEST"])
-        ci_run, artifact_id, artifact_digest = fetch_inputs(
+            expected = json.loads(os.environ["EXPECTED_ARTIFACTS_JSON"])
+        ci_run, selected = fetch_inputs(
             os.environ["GITHUB_REPOSITORY"],
             int(os.environ["GITHUB_REPOSITORY_ID"]),
             os.environ["GITHUB_SHA"],
@@ -121,7 +196,6 @@ if __name__ == "__main__":
         )
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"ci_run={ci_run}", file=output)
-            print(f"artifact_id={artifact_id}", file=output)
-            print(f"artifact_digest={artifact_digest}", file=output)
+            print(f"artifacts_json={json.dumps(selected, sort_keys=True)}", file=output)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         sys.exit(f"fetch-release-inputs: {error}")

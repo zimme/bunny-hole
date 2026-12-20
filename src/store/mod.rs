@@ -16,6 +16,7 @@ pub use enrollment::{
 use std::fmt;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::ErrorKind;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::Duration;
@@ -107,6 +108,7 @@ impl Store {
     /// Open or create the database bound to `host`.
     pub fn open(path: &Path, host: &PublicKey, busy: Duration) -> Result<Self, StoreError> {
         // Pre-create privately; SQLite gives journal files the database's mode.
+        #[cfg(unix)]
         let file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -115,13 +117,18 @@ impl Store {
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)
             .map_err(|e| StoreError::Io(e.kind()))?;
+        #[cfg(unix)]
         let mode = file
             .metadata()
             .map_err(|e| StoreError::Io(e.kind()))?
             .mode();
+        #[cfg(unix)]
         if mode & 0o007 != 0 {
             return Err(StoreError::InsecurePermissions);
         }
+        #[cfg(not(unix))]
+        let file = crate::fs_private::open_private_file(path, true, true, false)
+            .map_err(|e| StoreError::Io(e.kind()))?;
         drop(file);
         let conn = Connection::open_with_flags(
             path,
@@ -264,15 +271,21 @@ pub fn open_host_state(
     entropy: &mut dyn Entropy,
     busy: Duration,
 ) -> Result<HostState, BootstrapError> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(state_dir)
-        .map_err(|e| BootstrapError::Io(e.kind()))?;
-    let dir = std::fs::symlink_metadata(state_dir).map_err(|e| BootstrapError::Io(e.kind()))?;
-    if !dir.file_type().is_dir() || dir.mode() & 0o022 != 0 {
-        return Err(BootstrapError::InsecureStateDir);
+    #[cfg(unix)]
+    {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(state_dir)
+            .map_err(|e| BootstrapError::Io(e.kind()))?;
+        let dir = std::fs::symlink_metadata(state_dir).map_err(|e| BootstrapError::Io(e.kind()))?;
+        if !dir.file_type().is_dir() || dir.mode() & 0o022 != 0 {
+            return Err(BootstrapError::InsecureStateDir);
+        }
     }
+    #[cfg(not(unix))]
+    crate::fs_private::ensure_private_dir(state_dir, true)
+        .map_err(|e| BootstrapError::Io(e.kind()))?;
     let database = state_dir.join(DATABASE_FILE);
     let database_exists = match std::fs::symlink_metadata(&database) {
         Ok(_) => true,

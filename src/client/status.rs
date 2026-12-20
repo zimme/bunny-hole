@@ -33,17 +33,26 @@ pub(super) fn registration(
 ) -> Result<(Descriptor, EnrollmentId, crate::identity::HostIdentity), &'static str> {
     let dir = state.join("pairing");
     crate::fs_private::ensure_private_dir(&dir, false).map_err(|_| STATE)?;
+    #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join("registered"))
         .map_err(|_| STATE)?;
+    #[cfg(not(unix))]
+    let file = crate::fs_private::open_private_file(&dir.join("registered"), false, false, false)
+        .map_err(|_| STATE)?;
     let meta = file.metadata().map_err(|_| STATE)?;
+    #[cfg(unix)]
     if !meta.is_file()
         || meta.mode() & 0o077 != 0
         || Some(meta.uid()) != effective_uid()
         || meta.len() > 8192
     {
+        return Err(STATE);
+    }
+    #[cfg(not(unix))]
+    if !meta.is_file() || meta.len() > 8192 {
         return Err(STATE);
     }
     let mut data = Vec::new();

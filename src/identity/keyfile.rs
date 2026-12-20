@@ -11,6 +11,7 @@
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -149,6 +150,7 @@ fn effective_identity_matches_the_kernel_file_owner() {
     assert_eq!(effective_uid(), Some(file.metadata().unwrap().uid()));
 }
 
+#[cfg(unix)]
 fn write_private(path: &Path, seed: &[u8; SEED_LEN]) -> std::io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
@@ -162,8 +164,19 @@ fn write_private(path: &Path, seed: &[u8; SEED_LEN]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-fn load(path: &Path) -> Result<HostIdentity, IdentityError> {
-    let mut file = match OpenOptions::new()
+#[cfg(not(unix))]
+fn write_private(path: &Path, seed: &[u8; SEED_LEN]) -> std::io::Result<()> {
+    let mut file = crate::fs_private::open_private_file(path, true, true, false)?;
+    let mut contents = Zeroizing::new([0u8; LEN]);
+    contents[..4].copy_from_slice(MAGIC);
+    contents[4..].copy_from_slice(seed);
+    file.write_all(contents.as_ref())?;
+    file.sync_all()
+}
+
+#[cfg(unix)]
+fn open_key_file(path: &Path) -> Result<File, IdentityError> {
+    let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
@@ -183,6 +196,26 @@ fn load(path: &Path) -> Result<HostIdentity, IdentityError> {
     }
     if effective_uid() != Some(meta.uid()) {
         return Err(IdentityError::WrongOwner);
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn open_key_file(path: &Path) -> Result<File, IdentityError> {
+    crate::fs_private::open_private_file(path, false, false, false).map_err(|e| {
+        if e.kind() == ErrorKind::PermissionDenied {
+            IdentityError::NotRegularFile
+        } else {
+            e.into()
+        }
+    })
+}
+
+fn load(path: &Path) -> Result<HostIdentity, IdentityError> {
+    let mut file = open_key_file(path)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(IdentityError::NotRegularFile);
     }
     // One spare byte detects an over-long file without reading it whole.
     let mut contents = Zeroizing::new([0u8; LEN + 1]);

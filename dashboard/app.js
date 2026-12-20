@@ -3,6 +3,8 @@ import {
   createGrant,
   createGrantListLoader,
   decideRoute,
+  removePasskey,
+  requestAddPasskeyOptions,
   revokeEnrollment,
   revokeGrant,
 } from "./grants.js";
@@ -1157,6 +1159,102 @@ $("approval-dialog").addEventListener("cancel", (event) => {
 $("approval-cancel").addEventListener("click", () => {
   if (!approval?.committing) closeApproval();
 });
+/** @type {{revision: number, digest: string, items: {id: string, digest: string, createdAt: number, lastUsedAt: number | null}[]} | null} */
+let loadedPasskeys = null;
+async function loadPasskeys() {
+  const host = $("passkey-list");
+  const msg = $("passkeys-message");
+  try {
+    /** @type {{revision: number, digest: string, items: {id: string, digest: string, createdAt: number, lastUsedAt: number | null}[]}} */
+    const data = await req("/owner/passkeys");
+    loadedPasskeys = data;
+    host.replaceChildren();
+    msg.textContent = data.items.length + " active passkey" + (data.items.length === 1 ? "" : "s") + ".";
+    for (const item of data.items) {
+      const row = text("article", "grant-item", "");
+      const details = text("div", "grant-item-details", "");
+      details.append(
+        text("strong", "", "Passkey " + item.id.slice(0, 12) + "…"),
+        text(
+          "span",
+          "meta",
+          "Added " + new Date(item.createdAt * 1000).toLocaleString() +
+            (item.lastUsedAt ? " · Last used " + new Date(item.lastUsedAt * 1000).toLocaleString() : ""),
+        ),
+      );
+      const remove = text("button", "danger", "Remove");
+      remove.type = "button";
+      remove.disabled = data.items.length <= 1;
+      remove.addEventListener("click", async () => {
+        if (!loadedPasskeys || loadedPasskeys.items.length <= 1) return;
+        remove.disabled = true;
+        try {
+          await removePasskey(item.id, item.digest, loadedPasskeys.revision, { request: req, getAssertion });
+          note("Passkey removed.");
+          await loadPasskeys();
+        } catch (e) {
+          note(failureMessage(e) || "Could not remove passkey.", true);
+          await loadPasskeys();
+        }
+      });
+      row.append(details, remove);
+      host.append(row);
+    }
+  } catch (e) {
+    msg.textContent = failureMessage(e) || "Could not load passkeys.";
+  }
+}
+async function addOwnerPasskey() {
+  const button = $("add-passkey-button");
+  button.disabled = true;
+  try {
+    if (!loadedPasskeys) await loadPasskeys();
+    if (!loadedPasskeys) throw Error("Could not load passkeys.");
+    const options = await requestAddPasskeyOptions(
+      loadedPasskeys.digest,
+      loadedPasskeys.revision,
+      { request: req, getAssertion },
+    );
+    if (!navigator.credentials || !globalThis.PublicKeyCredential) {
+      throw Error("Passkey registration is unavailable in this browser.");
+    }
+    const credential = /** @type {PublicKeyCredential & {response: AuthenticatorAttestationResponse}} */ (await navigator.credentials.create({
+      publicKey: {
+        challenge: dec(options.challenge),
+        rp: { id: options.rpId, name: "Bunny Hole" },
+        user: { id: dec(options.userId), name: "owner", displayName: "Owner" },
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -8 }],
+        timeout: options.timeoutMs,
+        attestation: "none",
+        authenticatorSelection: { userVerification: "required" },
+        excludeCredentials: options.excludeCredentials.map((/** @type {string} */ id) => ({
+          type: "public-key",
+          id: dec(id),
+        })),
+      },
+    }));
+    if (!credential) throw Error("Passkey registration was cancelled.");
+    await req("/owner/passkeys/add/finish", {
+      method: "POST",
+      body: JSON.stringify({
+        ceremony: options.ceremony,
+        credentialId: b64(credential.rawId),
+        clientDataJSON: b64(credential.response.clientDataJSON),
+        attestationObject: b64(credential.response.attestationObject),
+      }),
+    });
+    note("Additional passkey registered.");
+    await loadPasskeys();
+  } catch (e) {
+    note(failureMessage(e) || "Could not add passkey.", true);
+  } finally {
+    button.disabled = false;
+  }
+}
+$("passkeys-section").addEventListener("toggle", () => {
+  if ($("passkeys-section").open) void loadPasskeys();
+});
+$("add-passkey-button").addEventListener("click", () => { void addOwnerPasskey(); });
 $("challenge-button").addEventListener("click", registerFirstPasskey);
 $("refresh").addEventListener("click", load);
 $("sign-out").addEventListener("click", async () => {

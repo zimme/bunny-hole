@@ -35,6 +35,11 @@
           </section>
         </div>
         <details class="card history"><summary>Recent owner activity</summary><div id="activity"></div></details>
+        <details class="card history" id="passkeys-section"><summary>Owner passkeys</summary>
+          <p id="passkeys-message" role="status">Manage passkeys for owner access and team backup.</p>
+          <div id="passkey-list"></div>
+          <button type="button" id="add-passkey-button">Add passkey</button>
+        </details>
         <section id="device-access" hidden aria-label="Device access">
           <section id="device-requests" hidden>
             <h3>Route requests</h3>

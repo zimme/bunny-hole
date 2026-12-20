@@ -16,11 +16,24 @@ save_image() (
   container=$(docker create "$image_id")
   trap 'docker rm "$container" >/dev/null' EXIT
   docker cp "$container:/usr/local/bin/$executable" "$directory/$executable-linux-amd64"
+  if [ "$role" = connector ]; then
+    docker cp "$container:/usr/local/bin/bunny-hole-controller" "$directory/bunny-hole-controller-linux-amd64"
+  fi
 )
 
 save_image host "$host_id" bunny-hole-host
 save_image connector "$connector_id" bunny-hole
 cp LICENSE third_party/webpki-roots.LICENSE "$directory/"
+
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cp "$directory/bunny-hole-linux-amd64" "$stage/bunny-hole"
+cp "$directory/bunny-hole-controller-linux-amd64" "$stage/bunny-hole-controller"
+cp LICENSE third_party/webpki-roots.LICENSE "$stage/"
+chmod 0755 "$stage/bunny-hole" "$stage/bunny-hole-controller"
+tar -czf "$directory/bunny-hole-linux-amd64.tar.gz" -C "$stage" \
+  bunny-hole bunny-hole-controller LICENSE webpki-roots.LICENSE
+
 git archive --output="$directory/deployment.tar" HEAD:templates/bunny-deployment
 version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
 jq -n --arg commit "$GITHUB_SHA" --arg version "$version" \

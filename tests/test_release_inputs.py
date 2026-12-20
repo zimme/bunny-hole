@@ -1,4 +1,4 @@
-"""Offline behavior checks for release artifact selection and validation."""
+"""Offline behavior checks for multi-platform release artifact selection and validation."""
 
 from contextlib import redirect_stdout
 import hashlib
@@ -39,49 +39,81 @@ class ReleaseInputsTest(unittest.TestCase):
             "head_repository": {"id": REPOSITORY_ID},
         }
         self.runs = [self.run]
-        self.build = {
-            "commit": COMMIT,
-            "version": VERSION,
-            "run_id": RUN_ID,
-            "run_attempt": 2,
-            "host_id": "sha256:" + "1" * 64,
-            "connector_id": "sha256:" + "2" * 64,
-        }
-        self.files = dict.fromkeys(release.BUNDLE_FILES, b"example payload")
-        self.artifact = {
-            "id": 300,
-            "name": f"release-inputs-{COMMIT}-2",
-            "expired": False,
-            "workflow_run": {
-                "id": RUN_ID,
-                "repository_id": REPOSITORY_ID,
-                "head_repository_id": REPOSITORY_ID,
-                "head_branch": "main",
-                "head_sha": COMMIT,
+        self.builds = {
+            "release-inputs": {
+                "commit": COMMIT,
+                "version": VERSION,
+                "run_id": RUN_ID,
+                "run_attempt": 2,
+                "host_id": "sha256:" + "1" * 64,
+                "connector_id": "sha256:" + "2" * 64,
+            },
+            "release-cli-linux-arm64": {
+                "commit": COMMIT,
+                "version": VERSION,
+                "run_id": RUN_ID,
+                "run_attempt": 2,
+                "connector_id": "sha256:" + "3" * 64,
+            },
+            "release-cli-darwin-arm64": {
+                "commit": COMMIT,
+                "version": VERSION,
+                "run_id": RUN_ID,
+                "run_attempt": 2,
+            },
+            "release-cli-windows-amd64": {
+                "commit": COMMIT,
+                "version": VERSION,
+                "run_id": RUN_ID,
+                "run_attempt": 2,
             },
         }
-        self.artifacts = [self.artifact]
+        self.files = {
+            prefix: dict.fromkeys(expected_files, b"example payload")
+            for prefix, expected_files, _, _ in release.PLATFORM_ARTIFACTS
+        }
+        self.artifacts = {}
+        for idx, (prefix, _, _, _) in enumerate(release.PLATFORM_ARTIFACTS, start=300):
+            self.artifacts[prefix] = {
+                "id": idx,
+                "name": f"{prefix}-{COMMIT}-2",
+                "expired": False,
+                "workflow_run": {
+                    "id": RUN_ID,
+                    "repository_id": REPOSITORY_ID,
+                    "head_repository_id": REPOSITORY_ID,
+                    "head_branch": "main",
+                    "head_sha": COMMIT,
+                },
+            }
 
-    def fetch(self, corrupt=False, expected=None, extract=True):
-        self.files["build.json"] = json.dumps(self.build)
-        data = io.BytesIO()
-        with zipfile.ZipFile(data, "w") as archive:
-            for name, payload in self.files.items():
-                archive.writestr(name, payload)
-        payload = data.getvalue()
-        self.artifact.setdefault("digest", "sha256:" + hashlib.sha256(payload).hexdigest())
+    def fetch(self, corrupt_prefix=None, expected=None, extract=True):
+        payloads = {}
+        for prefix, _, meta_name, _ in release.PLATFORM_ARTIFACTS:
+            if prefix not in self.artifacts:
+                continue
+            self.files[prefix][meta_name] = json.dumps(self.builds[prefix])
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                for name, payload in self.files[prefix].items():
+                    archive.writestr(name, payload)
+            payload = data.getvalue()
+            payloads[self.artifacts[prefix]["id"]] = payload
+            self.artifacts[prefix].setdefault("digest", "sha256:" + hashlib.sha256(payload).hexdigest())
 
         def list_api(command):
             path = command[-1]
             if path.startswith("repos/owner/repo/actions/workflows/ci.yml/runs?"):
                 return json.dumps([{"workflow_runs": self.runs}])
             self.assertTrue(path.startswith(f"repos/owner/repo/actions/runs/{RUN_ID}/artifacts?"))
-            return json.dumps([{"artifacts": self.artifacts}])
+            return json.dumps([{"artifacts": list(self.artifacts.values())}])
 
         def download(command, *, stdout, check):
             self.assertTrue(check)
-            self.assertEqual(command[-1], "repos/owner/repo/actions/artifacts/300/zip")
-            stdout.write(payload + b"corruption" if corrupt else payload)
+            artifact_id = int(command[-1].split("/")[-2])
+            payload = payloads[artifact_id]
+            corrupt_id = self.artifacts[corrupt_prefix]["id"] if corrupt_prefix else None
+            stdout.write(payload + b"corruption" if artifact_id == corrupt_id else payload)
 
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "inputs"
@@ -99,7 +131,10 @@ class ReleaseInputsTest(unittest.TestCase):
                     self.assertFalse(destination.exists())
                     raise
             if extract:
-                self.assertEqual({path.name for path in destination.iterdir()}, release.BUNDLE_FILES)
+                expected_names = set().union(
+                    *(expected_files for _, expected_files, _, _ in release.PLATFORM_ARTIFACTS)
+                )
+                self.assertEqual({path.name for path in destination.iterdir()}, expected_names)
             else:
                 self.assertFalse(destination.exists())
             return result
@@ -111,15 +146,21 @@ class ReleaseInputsTest(unittest.TestCase):
             {**self.run, "id": 203, "head_repository": {"id": 99}},
             {**self.run, "id": 204, "conclusion": "failure"},
         ])
-        ci_run, artifact_id, artifact_digest = self.fetch(extract=False)
+        ci_run, selected = self.fetch(extract=False)
         self.assertEqual(ci_run, f"{RUN_ID}/attempts/2")
-        self.assertEqual(self.fetch(expected=(artifact_id, artifact_digest)), (ci_run, artifact_id, artifact_digest))
+        self.assertEqual(set(selected.keys()), {p for p, _, _, _ in release.PLATFORM_ARTIFACTS})
+        self.assertEqual(self.fetch(expected=selected), (ci_run, selected))
+
+    def test_rejects_missing_platform_artifact(self):
+        del self.artifacts["release-cli-windows-amd64"]
+        with self.assertRaisesRegex(ValueError, "Expected one unexpired"):
+            self.fetch()
 
     def test_rejects_artifact_that_changed_after_preflight(self):
-        _, artifact_id, artifact_digest = self.fetch(extract=False)
-        self.artifact["id"] += 1
+        _, selected = self.fetch(extract=False)
+        self.artifacts["release-cli-darwin-arm64"]["id"] += 1
         with self.assertRaisesRegex(ValueError, "changed since release preflight"):
-            self.fetch(expected=(artifact_id, artifact_digest))
+            self.fetch(expected=selected)
 
     def test_rejects_missing_successful_push(self):
         self.run["status"] = "in_progress"
@@ -127,25 +168,30 @@ class ReleaseInputsTest(unittest.TestCase):
             self.fetch()
 
     def test_rejects_expired_or_stale_attempt_artifact(self):
-        self.artifact["expired"] = True
+        self.artifacts["release-inputs"]["expired"] = True
         with self.assertRaisesRegex(ValueError, "Expected one unexpired"):
             self.fetch()
-        self.artifact["expired"] = False
+        self.artifacts["release-inputs"]["expired"] = False
         self.run["run_attempt"] += 1
         with self.assertRaisesRegex(ValueError, "Expected one unexpired"):
             self.fetch()
 
     def test_rejects_corrupted_zip(self):
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
-            self.fetch(corrupt=True)
+            self.fetch(corrupt_prefix="release-cli-linux-arm64")
 
     def test_rejects_wrong_build_metadata(self):
-        self.build["version"] = "2.0.0"
+        self.builds["release-cli-darwin-arm64"]["version"] = "2.0.0"
+        with self.assertRaisesRegex(ValueError, "CI build metadata"):
+            self.fetch()
+
+    def test_rejects_identical_amd64_and_arm64_connector_ids(self):
+        self.builds["release-cli-linux-arm64"]["connector_id"] = self.builds["release-inputs"]["connector_id"]
         with self.assertRaisesRegex(ValueError, "CI build metadata"):
             self.fetch()
 
     def test_rejects_unexpected_archive_names(self):
-        self.files["../escape"] = b"untrusted content"
+        self.files["release-cli-windows-amd64"]["../escape"] = b"untrusted content"
         with self.assertRaisesRegex(ValueError, "Unexpected CI artifact contents"):
             self.fetch()
 

@@ -1167,38 +1167,92 @@ pub async fn replace_persistent_http(
     Ok((returned, status))
 }
 
-pub async fn submit(
-    config: &crate::config::ConnectorConfig,
-    intent: Intent,
-) -> Result<String, &'static str> {
-    let cmd = Command::from_intent(intent)?;
-    match super::ipc::call(config, cmd).await? {
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandOutcome {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publication: Option<String>,
+    pub message: String,
+}
+
+fn outcome_from_reply(reply: Reply) -> Result<CommandOutcome, &'static str> {
+    match reply {
         Reply::ServingV1 {
             request,
             hostname,
             publication,
             ..
         } if RequestId::parse(&request).is_some() && Hostname::parse(&hostname).is_ok() => {
-            Ok(match publication {
-                None => format!("{request} serving {hostname}"),
-                Some(Publication::Pending) => {
-                    format!("{request} publishing {hostname} (DNS and HTTPS pending)")
-                }
-                Some(Publication::Blocked) => {
-                    format!("{request} blocked {hostname} (check DNS and Pull Zone ownership)")
-                }
+            let (ok, state, pub_state, message) = match publication {
+                None => (
+                    true,
+                    "serving",
+                    Some("ready"),
+                    format!("{request} serving {hostname}"),
+                ),
+                Some(Publication::Pending) => (
+                    true,
+                    "publishing",
+                    Some("pending"),
+                    format!("{request} publishing {hostname} (DNS and HTTPS pending)"),
+                ),
+                Some(Publication::Blocked) => (
+                    false,
+                    "blocked",
+                    Some("blocked"),
+                    format!("{request} blocked {hostname} (check DNS and Pull Zone ownership)"),
+                ),
+            };
+            Ok(CommandOutcome {
+                ok,
+                request_id: Some(request),
+                state: state.to_owned(),
+                binding: Some(format!("https://{hostname}")),
+                hostname: Some(hostname),
+                public_port: None,
+                protocol: Some("http".to_owned()),
+                publication: pub_state.map(str::to_owned),
+                message,
             })
         }
         Reply::ListeningV1 {
             request, public, ..
-        } if RequestId::parse(&request).is_some() => {
-            Ok(format!("{request} listening on host TCP port {public}"))
-        }
+        } if RequestId::parse(&request).is_some() => Ok(CommandOutcome {
+            ok: true,
+            request_id: Some(request.clone()),
+            state: "listening".to_owned(),
+            binding: Some(format!("tcp/{public}")),
+            hostname: None,
+            public_port: Some(public.get()),
+            protocol: Some("tcp".to_owned()),
+            publication: None,
+            message: format!("{request} listening on host TCP port {public}"),
+        }),
         Reply::DatagramV1 {
             request, public, ..
-        } if RequestId::parse(&request).is_some() => {
-            Ok(format!("{request} listening on host UDP port {public}"))
-        }
+        } if RequestId::parse(&request).is_some() => Ok(CommandOutcome {
+            ok: true,
+            request_id: Some(request.clone()),
+            state: "listening".to_owned(),
+            binding: Some(format!("udp/{public}")),
+            hostname: None,
+            public_port: Some(public.get()),
+            protocol: Some("udp".to_owned()),
+            publication: None,
+            message: format!("{request} listening on host UDP port {public}"),
+        }),
         Reply::RequestV1 {
             request,
             binding,
@@ -1209,11 +1263,89 @@ pub async fn submit(
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b".-:/".contains(&b)) =>
         {
-            Ok(format!("{request} {binding} {status:?}"))
+            let state = format!("{status:?}").to_ascii_lowercase();
+            let hostname = binding.strip_prefix("https://").map(str::to_owned);
+            let ok = !matches!(
+                status,
+                Decision::Denied | Decision::Expired | Decision::Revoked
+            );
+            let message = format!("{request} {binding} {status:?}");
+            Ok(CommandOutcome {
+                ok,
+                request_id: Some(request),
+                state,
+                binding: Some(binding),
+                hostname,
+                public_port: None,
+                protocol: None,
+                publication: None,
+                message,
+            })
         }
         Reply::BusyV1 => Err("host busy; verify request status before retrying"),
         _ => Err("route request refused"),
     }
+}
+
+pub async fn submit_structured(
+    config: &crate::config::ConnectorConfig,
+    intent: Intent,
+) -> Result<CommandOutcome, &'static str> {
+    let cmd = Command::from_intent(intent)?;
+    outcome_from_reply(super::ipc::call(config, cmd).await?)
+}
+
+pub async fn submit_and_wait(
+    config: &crate::config::ConnectorConfig,
+    intent: Intent,
+    max_wait: Duration,
+) -> Result<CommandOutcome, &'static str> {
+    let deadline = Instant::now() + max_wait;
+    let mut outcome = submit_structured(config, intent).await?;
+    loop {
+        if matches!(outcome.state.as_str(), "serving" | "listening") {
+            return Ok(outcome);
+        }
+        if matches!(
+            outcome.state.as_str(),
+            "blocked" | "denied" | "expired" | "revoked" | "released"
+        ) {
+            return Ok(outcome);
+        }
+        let Some(ref req_id) = outcome.request_id else {
+            return Ok(outcome);
+        };
+        if outcome.state == "approved" {
+            outcome = submit_structured(
+                config,
+                Intent::Start {
+                    request: req_id.clone(),
+                },
+            )
+            .await?;
+            continue;
+        }
+        if Instant::now() >= deadline {
+            return Err("timed out waiting for route to become ready");
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        outcome = submit_structured(
+            config,
+            Intent::RouteStatus {
+                request: req_id.clone(),
+            },
+        )
+        .await?;
+    }
+}
+
+pub async fn submit(
+    config: &crate::config::ConnectorConfig,
+    intent: Intent,
+) -> Result<String, &'static str> {
+    submit_structured(config, intent)
+        .await
+        .map(|outcome| outcome.message)
 }
 
 #[cfg(test)]

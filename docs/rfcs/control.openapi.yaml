@@ -226,6 +226,72 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/v1/owner/passkeys:
+    get:
+      tags: [Owner authentication]
+      operationId: listOwnerPasskeys
+      summary: List active owner passkeys and credential-set revision
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/Origin"
+      responses:
+        "200":
+          description: Active passkeys with credential-set digest and revision.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/owner/passkeys/add/options:
+    post:
+      tags: [Owner authentication]
+      operationId: beginAddOwnerPasskey
+      summary: Verify a passkey.register command and issue WebAuthn creation options
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/Origin"
+      responses:
+        "200":
+          description: WebAuthn creation options bound to the current owner session.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/owner/passkeys/add/finish:
+    post:
+      tags: [Owner authentication]
+      operationId: finishAddOwnerPasskey
+      summary: Finish adding an additional owner passkey
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/Origin"
+      responses:
+        "204":
+          description: Additional passkey registered.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/owner/passkeys/{credentialId}/remove:
+    post:
+      tags: [Owner authentication]
+      operationId: removeOwnerPasskey
+      summary: Remove an owner passkey (refuses removing the last active passkey)
+      security: [{ OwnerCookie: [] }]
+      parameters:
+        - name: credentialId
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/CsrfToken"
+        - $ref: "#/components/parameters/Origin"
+      responses:
+        "204":
+          description: Passkey revoked.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
   /api/v1/owner/commands/challenges:
     post:
       tags: [Owner authentication]

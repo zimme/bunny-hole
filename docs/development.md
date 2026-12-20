@@ -9,8 +9,8 @@ The production smoke test uses a separate per-worktree project.
 Rust builds the host and connector without Node or Deno. The host embeds the
 browser's ES modules directly. Run the isolated JavaScript checks with Docker
 from the checkout. CI uses Node 26.15.0 LTS for those checks only. They type-check
-dashboard JSDoc with no emitted code, exercise the modules and test the optional
-npm client. The locked test dependencies install with lifecycle scripts disabled.
+dashboard JSDoc with no emitted code and exercise the modules. The locked test
+dependencies install with lifecycle scripts disabled.
 The image check requires Docker Compose and curl on the host.
 
 ```sh
@@ -34,9 +34,18 @@ split waits for a dependency boundary that needs it. The toolchain is pinned in
 | `bunny-hole`      | CLI and connector. The local control daemon is a subcommand of this binary.  |
 | `bunny-hole-host` | Host: management listener, application listener, SQLite policy and identity. |
 
-**Supported targets.** Only `x86_64-unknown-linux-gnu`, the target the CI container
-builds and tests. macOS, Windows, musl and arm64 are unsupported until a CI job builds
-and tests them. `rust-toolchain.toml` lists no extra targets.
+**Supported targets.**
+
+| Target | Built & verified in CI | Artifacts |
+| --- | --- | --- |
+| `x86_64-unknown-linux-gnu` | `rust`, `production-image` | `bunny-hole-host`, `bunny-hole`, `bunny-hole-controller`, `bunny-hole-linux-amd64.tar.gz`, host & connector images |
+| `aarch64-unknown-linux-gnu` | `connector-arm64` | `bunny-hole-linux-arm64.tar.gz`, connector image (multi-arch index) |
+| `aarch64-apple-darwin` | `cli-darwin-arm64` | `bunny-hole-darwin-arm64.tar.gz` (`bunny-hole`, `bunny-hole-controller`) |
+| `x86_64-pc-windows-msvc` | `cli-windows-amd64` | `bunny-hole-windows-amd64.zip` (`bunny-hole.exe`) |
+
+`bunny-hole-host` and `bunny-hole-provision` remain Unix/Linux host binaries; the Windows
+build ships the `bunny-hole.exe` CLI and connector using Windows SID ACLs and
+authenticated loopback TCP IPC (`127.0.0.1:0` with a constant-time token in `control.sock`).
 
 **Configuration.** Typed in `src/config.rs`; behavior covered by `tests/config.rs`. No
 required setting has a default, errors name a setting but never its value, and unknown

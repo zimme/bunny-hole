@@ -14,12 +14,13 @@ use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::Full;
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
     convert::Infallible,
-    fs::OpenOptions,
     io::{self, Read},
-    os::unix::fs::MetadataExt,
-    os::unix::fs::OpenOptionsExt,
     sync::Arc,
     time::Duration,
 };
@@ -235,6 +236,13 @@ async fn handle(
     }
     if req.uri().query().is_some() {
         return missing();
+    }
+    if path == "/api/v1/owner/passkeys"
+        || path == "/api/v1/owner/passkeys/add/options"
+        || path == "/api/v1/owner/passkeys/add/finish"
+        || (path.starts_with("/api/v1/owner/passkeys/") && path.ends_with("/remove"))
+    {
+        return owner::passkeys(site, req).await;
     }
     if path.starts_with("/api/v1/owner/") {
         return owner::handle(site, peer, req).await;
@@ -756,14 +764,22 @@ fn read_configured_der(
     private: bool,
     max_bytes: usize,
 ) -> io::Result<Vec<u8>> {
-    let file = OpenOptions::new()
+    #[cfg(unix)]
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    #[cfg(not(unix))]
+    let file = if private {
+        crate::fs_private::open_private_file(path, false, false, false)?
+    } else {
+        crate::fs_private::open_nofollow_readonly(path)?
+    };
     let metadata = file.metadata()?;
     if !metadata.file_type().is_file() || metadata.len() > max_bytes as u64 {
         return Err(io::Error::other("invalid QUIC DER file"));
     }
+    #[cfg(unix)]
     if private
         && (metadata.mode() & 0o077 != 0
             || crate::identity::effective_uid() != Some(metadata.uid()))
@@ -772,6 +788,8 @@ fn read_configured_der(
             "QUIC private key permissions are not private",
         ));
     }
+    #[cfg(not(unix))]
+    let _ = private;
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.is_empty() || bytes.len() > max_bytes {

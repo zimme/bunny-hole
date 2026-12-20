@@ -112,28 +112,39 @@ pub fn load_private_routes(
     adapter: Adapter,
     scope: &str,
 ) -> Result<PrivateRoutes, &'static str> {
-    use std::{
-        io::Read,
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
-    };
+    use std::io::Read;
 
     const LIMIT: u64 = 256 * 1024;
     if !path.is_absolute() {
         return Err("private route configuration path must be absolute");
     }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|_| "private route configuration unavailable")?;
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|_| "private route configuration unavailable")?;
+        let meta = file
+            .metadata()
+            .map_err(|_| "private route configuration unavailable")?;
+        if !meta.is_file()
+            || meta.mode() & 0o7777 != 0o600
+            || Some(meta.uid()) != crate::identity::effective_uid()
+            || meta.len() > LIMIT
+        {
+            return Err("private route configuration permissions or size invalid");
+        }
+        file
+    };
+    #[cfg(not(unix))]
+    let file = crate::fs_private::open_private_file(path, false, false, true)
+        .map_err(|_| "private route configuration permissions or size invalid")?;
     let meta = file
         .metadata()
         .map_err(|_| "private route configuration unavailable")?;
-    if !meta.is_file()
-        || meta.mode() & 0o7777 != 0o600
-        || Some(meta.uid()) != crate::identity::effective_uid()
-        || meta.len() > LIMIT
-    {
+    if !meta.is_file() || meta.len() > LIMIT {
         return Err("private route configuration permissions or size invalid");
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
@@ -669,38 +680,21 @@ struct Journal {
 /// Load the private controller journal. Any corruption is an error, never an empty
 /// state, because an empty fallback could turn discovery into unintended deletion.
 pub fn load_journal(path: &std::path::Path) -> Result<Reconciler, &'static str> {
-    use std::{
-        io::Read,
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
-    };
+    use std::io::Read;
     let parent = path.parent().ok_or("invalid controller state path")?;
-    let dir = std::fs::symlink_metadata(parent).map_err(|_| "controller state unavailable")?;
-    if !dir.is_dir()
-        || dir.file_type().is_symlink()
-        || dir.mode() & 0o077 != 0
-        || Some(dir.uid()) != crate::identity::effective_uid()
-    {
-        return Err("controller state permissions invalid");
-    }
-    let file = match std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-    {
+    crate::fs_private::ensure_private_dir(parent, false)
+        .map_err(|_| "controller state permissions invalid")?;
+    let file = match crate::fs_private::open_private_file(path, false, false, false) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Reconciler::default());
         }
-        Err(_) => return Err("controller state unavailable"),
+        Err(_) => return Err("controller state permissions invalid"),
     };
     let meta = file
         .metadata()
         .map_err(|_| "controller state unavailable")?;
-    if !meta.is_file()
-        || meta.mode() & 0o077 != 0
-        || Some(meta.uid()) != crate::identity::effective_uid()
-        || meta.len() > 2 * 1024 * 1024
-    {
+    if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
         return Err("controller state permissions invalid");
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
@@ -722,19 +716,13 @@ pub fn load_journal(path: &std::path::Path) -> Result<Reconciler, &'static str> 
 }
 
 pub fn save_journal(path: &std::path::Path, state: &Reconciler) -> Result<(), &'static str> {
-    use std::{
-        io::Write,
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
-    };
     let parent = path.parent().ok_or("invalid controller state path")?;
-    let dir = std::fs::symlink_metadata(parent).map_err(|_| "controller state unavailable")?;
-    if !dir.is_dir()
-        || dir.file_type().is_symlink()
-        || dir.mode() & 0o077 != 0
-        || Some(dir.uid()) != crate::identity::effective_uid()
-    {
-        return Err("controller state permissions invalid");
-    }
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("invalid controller state path")?;
+    crate::fs_private::ensure_private_dir(parent, false)
+        .map_err(|_| "controller state permissions invalid")?;
     let data = serde_json::to_vec(&Journal {
         version: 1,
         commands: state.state(),
@@ -744,61 +732,20 @@ pub fn save_journal(path: &std::path::Path, state: &Reconciler) -> Result<(), &'
     if data.len() > 2 * 1024 * 1024 {
         return Err("controller state too large");
     }
-    let mut random = [0; 16];
-    getrandom::fill(&mut random).map_err(|_| "controller state entropy unavailable")?;
-    let suffix = random
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    let temp = parent.join(format!(".controller-state-{suffix}"));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)
-        .map_err(|_| "controller state unavailable")?;
-    let result = (|| -> std::io::Result<()> {
-        file.write_all(&data)?;
-        file.sync_all()?;
-        std::fs::rename(&temp, path)?;
-        std::fs::File::open(parent)?.sync_all()
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(temp);
-    }
-    result.map_err(|_| "controller state unavailable")
+    crate::fs_private::write_private_atomic(parent, filename, &data)
+        .map_err(|_| "controller state unavailable")
 }
 
 /// Acquire a process-wide per-scope lock. Hold the returned file for the controller's
 /// lifetime; atomic journal replacement means locking the journal inode itself is not
 /// sufficient.
 pub fn lock_journal(path: &std::path::Path) -> Result<std::fs::File, &'static str> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let parent = path.parent().ok_or("invalid controller state path")?;
-    let dir = std::fs::symlink_metadata(parent).map_err(|_| "controller state unavailable")?;
-    if !dir.is_dir()
-        || dir.file_type().is_symlink()
-        || dir.mode() & 0o077 != 0
-        || Some(dir.uid()) != crate::identity::effective_uid()
-    {
-        return Err("controller state permissions invalid");
-    }
+    crate::fs_private::ensure_private_dir(parent, false)
+        .map_err(|_| "controller state permissions invalid")?;
     let lock_path = path.with_extension("lock");
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&lock_path)
-        .map_err(|_| "controller lock unavailable")?;
-    let meta = file.metadata().map_err(|_| "controller lock unavailable")?;
-    if !meta.is_file()
-        || meta.mode() & 0o077 != 0
-        || Some(meta.uid()) != crate::identity::effective_uid()
-    {
-        return Err("controller lock permissions invalid");
-    }
+    let file = crate::fs_private::open_private_file(&lock_path, true, true, false)
+        .map_err(|_| "controller lock permissions invalid")?;
     file.try_lock().map_err(|_| "controller already running")?;
     Ok(file)
 }
@@ -862,20 +809,29 @@ pub fn run_json_command(program: &str, args: &[&str]) -> Result<serde_json::Valu
 /// Read an atomically published pre-rendered snapshot. Group/world-writable files and
 /// symlinks are rejected so a weaker sidecar cannot silently change controller input.
 pub fn read_snapshot_file(path: &std::path::Path) -> Result<serde_json::Value, &'static str> {
-    use std::{
-        io::Read,
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
-    };
+    use std::io::Read;
     if !path.is_absolute() {
         return Err("snapshot path must be absolute");
     }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|_| "snapshot unavailable")?;
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|_| "snapshot unavailable")?;
+        let meta = file.metadata().map_err(|_| "snapshot unavailable")?;
+        if !meta.is_file() || meta.mode() & 0o022 != 0 || meta.len() > 8 * 1024 * 1024 {
+            return Err("snapshot permissions or size invalid");
+        }
+        file
+    };
+    #[cfg(not(unix))]
+    let file =
+        crate::fs_private::open_nofollow_readonly(path).map_err(|_| "snapshot unavailable")?;
     let meta = file.metadata().map_err(|_| "snapshot unavailable")?;
-    if !meta.is_file() || meta.mode() & 0o022 != 0 || meta.len() > 8 * 1024 * 1024 {
+    if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
         return Err("snapshot permissions or size invalid");
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);

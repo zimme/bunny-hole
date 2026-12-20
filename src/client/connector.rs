@@ -26,11 +26,7 @@ fn trust(path: &Path) -> Result<TrustRoot, &'static str> {
     if !path.is_absolute() {
         return Err(TRUST);
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|_| TRUST)?;
+    let file = crate::fs_private::open_nofollow_readonly(path).map_err(|_| TRUST)?;
     if !file.metadata().map_err(|_| TRUST)?.is_file() {
         return Err(TRUST);
     }

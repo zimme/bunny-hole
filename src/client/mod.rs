@@ -10,10 +10,11 @@ use bytes::Bytes;
 use http::{Request, Uri, header};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper_util::rt::TokioIo;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::{
     fs::{self, OpenOptions},
     io::{ErrorKind, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -110,6 +111,7 @@ pub(super) async fn exchange_bounded(
 }
 
 fn read_pin(dir: &Path, origin: &str) -> Result<Option<Descriptor>, &'static str> {
+    #[cfg(unix)]
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -119,8 +121,19 @@ fn read_pin(dir: &Path, origin: &str) -> Result<Option<Descriptor>, &'static str
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(STATE),
     };
+    #[cfg(not(unix))]
+    let file = match crate::fs_private::open_private_file(&dir.join("pin"), false, false, false) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(STATE),
+    };
     let meta = file.metadata().map_err(|_| STATE)?;
+    #[cfg(unix)]
     if !meta.is_file() || meta.mode() & 0o077 != 0 || Some(meta.uid()) != effective_uid() {
+        return Err(STATE);
+    }
+    #[cfg(not(unix))]
+    if !meta.is_file() {
         return Err(STATE);
     }
     let mut data = Vec::new();
@@ -141,12 +154,16 @@ fn persist(dir: &Path, name: &str, data: &[u8], replace: bool) -> Result<(), &'s
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|_| STATE)?;
     let temp = dir.join(format!(".pairing-{}", hex(&random)));
+    #[cfg(unix)]
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&temp)
         .map_err(|_| STATE)?;
+    #[cfg(not(unix))]
+    let mut file =
+        crate::fs_private::open_private_file(&temp, true, true, false).map_err(|_| STATE)?;
     let result = (|| -> std::io::Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
@@ -259,7 +276,7 @@ pub mod connector;
 
 pub mod commands;
 mod ipc;
-pub use commands::submit;
+pub use commands::{CommandOutcome, submit, submit_and_wait, submit_structured};
 
 mod relay;
 mod udp_relay;

@@ -48,6 +48,8 @@ jobs:
       - run: sh scripts/check-workflows.sh templates/bunny-deployment/.github/workflows
       - run: sh tests/check_release_test.sh
       - run: python3 tests/test_release_inputs.py
+      - run: python3 tests/test_installers.py
+      - run: python3 tests/test_package_manifests.py
 
   secret-scan:
     runs-on: ubuntu-latest
@@ -80,6 +82,152 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  connector-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build and verify the Linux arm64 connector image
+        run: |
+          docker build --target connector --iidfile "$RUNNER_TEMP/connector-arm64-id" .
+          connector_id=$(cat "$RUNNER_TEMP/connector-arm64-id")
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$connector_id")" = linux/arm64
+          test "$(docker image inspect --format '{{.Config.User}}' "$connector_id")" = 65532:65532
+          version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
+          test "$(docker run --rm "$connector_id" --version)" = "bunny-hole $version"
+          docker run --rm "$connector_id" --help | grep -q 'connector --trust-cert'
+          docker run --rm --entrypoint /usr/local/bin/bunny-hole-controller "$connector_id" --help | grep -q "Bunny Hole persistent route controller"
+      - name: Save tested Linux arm64 connector artifacts
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          out="$RUNNER_TEMP/release-cli-linux-arm64"
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          mkdir "$out"
+          connector_id=$(cat "$RUNNER_TEMP/connector-arm64-id")
+          docker image save --output "$out/connector-arm64.tar" "$connector_id"
+          container=$(docker create "$connector_id")
+          trap 'docker rm "$container" >/dev/null; rm -rf "$stage"' EXIT
+          docker cp "$container:/usr/local/bin/bunny-hole" "$stage/bunny-hole"
+          docker cp "$container:/usr/local/bin/bunny-hole-controller" "$stage/bunny-hole-controller"
+          cp LICENSE third_party/webpki-roots.LICENSE "$stage/"
+          chmod 0755 "$stage/bunny-hole" "$stage/bunny-hole-controller"
+          tar -czf "$out/bunny-hole-linux-arm64.tar.gz" -C "$stage" \
+            bunny-hole bunny-hole-controller LICENSE webpki-roots.LICENSE
+          version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
+          jq -n --arg commit "$GITHUB_SHA" --arg version "$version" \
+            --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg connector_id "$connector_id" \
+            '{commit: $commit, version: $version, run_id: $run_id, run_attempt: $run_attempt,
+              connector_id: $connector_id}' > "$out/build-linux-arm64.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: release-cli-linux-arm64-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-cli-linux-arm64/
+          retention-days: 30
+          if-no-files-found: error
+
+  cli-darwin-arm64:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup default 1.93.1
+      - name: Test and build macOS arm64 CLI
+        run: |
+          cargo test --locked --lib cli::
+          cargo test --locked --lib client::ipc::
+          cargo build --locked --release --bin bunny-hole --bin bunny-hole-controller
+          version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
+          test "$(./target/release/bunny-hole --version)" = "bunny-hole $version"
+          ./target/release/bunny-hole --version --json | grep -Fq "\"version\":\"$version\""
+          ./target/release/bunny-hole-controller --help | grep -q "Bunny Hole persistent route controller"
+      - name: Save tested macOS arm64 CLI artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          out="$RUNNER_TEMP/release-cli-darwin-arm64"
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          mkdir "$out"
+          cp target/release/bunny-hole target/release/bunny-hole-controller LICENSE third_party/webpki-roots.LICENSE "$stage/"
+          chmod 0755 "$stage/bunny-hole" "$stage/bunny-hole-controller"
+          tar -czf "$out/bunny-hole-darwin-arm64.tar.gz" -C "$stage" \
+            bunny-hole bunny-hole-controller LICENSE webpki-roots.LICENSE
+          version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
+          jq -n --arg commit "$GITHUB_SHA" --arg version "$version" \
+            --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT" \
+            '{commit: $commit, version: $version, run_id: $run_id, run_attempt: $run_attempt}' \
+            > "$out/build-darwin-arm64.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: release-cli-darwin-arm64-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-cli-darwin-arm64/
+          retention-days: 30
+          if-no-files-found: error
+
+  cli-windows-amd64:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup default 1.93.1
+      - name: Test and build Windows amd64 CLI
+        run: |
+          cargo test --locked --lib cli::
+          cargo test --locked --lib client::ipc::
+          cargo test --locked --lib fs_private::
+          cargo build --locked --release --bin bunny-hole
+          $versionLine = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          $version = $versionLine.Matches[0].Groups[1].Value
+          $actual = (& .\target\release\bunny-hole.exe --version).Trim()
+          if ($actual -ne "bunny-hole $version") { throw "Unexpected version: $actual" }
+          $json = (& .\target\release\bunny-hole.exe --version --json).Trim() | ConvertFrom-Json
+          if ($json.version -ne $version) { throw "Unexpected JSON version: $($json.version)" }
+      - name: Save tested Windows amd64 CLI artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'release-cli-windows-amd64'
+          $stage = Join-Path $env:RUNNER_TEMP 'stage-windows-amd64'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item target\release\bunny-hole.exe $stage\bunny-hole.exe
+          Copy-Item LICENSE $stage\LICENSE
+          Copy-Item third_party\webpki-roots.LICENSE $stage\webpki-roots.LICENSE
+          Compress-Archive -Path "$stage\*" -DestinationPath "$out\bunny-hole-windows-amd64.zip" -Force
+          $versionLine = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          $version = $versionLine.Matches[0].Groups[1].Value
+          $meta = [ordered]@{
+            commit = $env:GITHUB_SHA
+            version = $version
+            run_id = [int64]$env:GITHUB_RUN_ID
+            run_attempt = [int64]$env:GITHUB_RUN_ATTEMPT
+          }
+          $meta | ConvertTo-Json | Set-Content -Path "$out\build-windows-amd64.json" -Encoding utf8
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: release-cli-windows-amd64-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-cli-windows-amd64/
+          retention-days: 30
+          if-no-files-found: error
+
   dashboard:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -87,7 +235,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Check dashboard types, behavior and optional npm client
+      - name: Check dashboard types and behavior
         run: sh scripts/check-javascript.sh
 
   deployment-template:

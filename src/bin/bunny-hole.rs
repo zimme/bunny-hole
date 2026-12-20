@@ -1,27 +1,31 @@
 //! CLI entry point. Device enrollment and command dispatch.
-use bunny_hole::cli::{Intent, parse};
-use std::process::ExitCode;
+use bunny_hole::cli::{Intent, parse_command};
+use serde_json::json;
+use std::{process::ExitCode, time::Duration};
+
+const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 const HELP: &str = "Bunny Hole
 
 Usage
-  bunny-hole login <domain-or-https-url>
+  bunny-hole login <domain-or-https-url> [--json]
   bunny-hole connector
   bunny-hole connector --wss
   bunny-hole connector --trust-cert <absolute-public-der-path>
-  bunny-hole owner-init
+  bunny-hole owner-init [--json]
   bunny-hole owner-passkey
-  bunny-hole http <local-port> [--name <label>] [--persistent]
-  bunny-hole tcp <local-port> [--public-port <port>] [--persistent]
-  bunny-hole udp <local-port> [--public-port <port>] [--persistent]
-  bunny-hole status [request-id]
-  bunny-hole start <request-id>
-  bunny-hole stop <request-id>
-  bunny-hole instructions
+  bunny-hole http <local-port> [--name <label>] [--persistent] [--wait] [--json]
+  bunny-hole tcp <local-port> [--public-port <port>] [--persistent] [--wait] [--json]
+  bunny-hole udp <local-port> [--public-port <port>] [--persistent] [--wait] [--json]
+  bunny-hole status [request-id] [--json]
+  bunny-hole start <request-id> [--wait] [--json]
+  bunny-hole stop <request-id> [--json]
+  bunny-hole instructions [--json]
 
 After pairing, run one connector, then request tunnels in another terminal.
 A local port selects the service on this device. A public port requires a host grant.
-Approval does not mean forwarding is live. Wait for a serving or listening response.
+Use --wait to block until DNS/HTTPS publishing completes (and auto-start approved persistent routes).
+Use --json for machine-readable output (recommended for AI agents and scripts).
 Run bunny-hole instructions for setup, approval and security guidance.";
 
 const INSTRUCTIONS: &str = "Safe setup
@@ -34,46 +38,56 @@ const INSTRUCTIONS: &str = "Safe setup
   Agents must leave fingerprint confirmation, passkeys and signing to a human.
   Only the operator setting up a new host needs owner-init and owner-passkey.
 
-Typical session
-  bunny-hole status
-  bunny-hole connector
-  In a second terminal using the same state directory, choose a granted route.
-  bunny-hole http 3000 --name api
-  bunny-hole tcp 21001 --public-port 31001
-  bunny-hole udp 21002 --public-port 31002
-  bunny-hole stop <request-id>
+Typical session (human or AI agent)
+  bunny-hole status --json
+  bunny-hole connector --wss
+  In a second terminal using the same state directory, choose a granted route:
+  bunny-hole http 3000 --name api --wait --json
+  bunny-hole tcp 25565 --public-port 25565 --wait --json
+  bunny-hole udp 3784 --public-port 3784 --wait --json
+  bunny-hole stop <request-id> --json
 
 Run the connector
   Start exactly one foreground connector for this enrollment and state directory.
-  Keep it running while using route commands. The local control socket accepts commands
-  only from this OS user. A second connector cannot take over the same state directory.
+  Keep it running while using route commands. Local IPC accepts commands only from
+  this OS user (Unix domain socket with peer-UID check on Linux/macOS; authenticated
+  loopback TCP with owner-only ACL token file on Windows). A second connector cannot
+  take over the same state directory.
   Choose --wss for the HTTPS WebSocket transport, or --trust-cert with the host's
   independently verified public DER certificate for direct QUIC.
 
 Requesting routes
   The port after http/tcp/udp is the destination port on this device (loopback by
   default). It grants no public access. HTTP names and TCP/UDP protocol plus public
-  ports require exact host grants. TCP/UDP --public-port asks for that exact port; omit
-  it only when the host policy explicitly allows allocation from granted ports.
+  ports require exact host grants (or a trusted HTTP zone grant for automatic subdomains).
+  TCP/UDP --public-port asks for that exact port; omit it only when host policy
+  explicitly allows allocation from granted ports.
   --persistent requests a persistent reservation; it does not bypass approval or grants.
-  Host provisioning must map the protocol and public port and, for HTTP, provision the
-  exact hostname, DNS and TLS before a route can serve. Bunny Hole does not do this
-  provisioning from these CLI commands.
+  When integrated Bunny provisioning is enabled on the host, dynamic HTTP subdomains
+  automatically provision DNS, Pull Zone hostname, and managed TLS (ForceSSL=true).
+  Use bunny-hole-controller for declarative Docker Compose or Kubernetes Gateway API routes.
 
 Decisions and forwarding
-  A request may be pending owner approval, denied, provisioning, or ready. Use
-  status <request-id> to inspect that request; plain status reports enrollment only.
-  Approval is not proof of forwarding. Use start <request-id> after approval, then wait
-  for an explicit serving/listening result before connecting. stop <request-id> releases
+  A request may be pending owner approval, denied, publishing, or ready. Use
+  status <request-id> --json to inspect that request; plain status reports enrollment only.
+  Approval is not proof of forwarding. Use start <request-id> (or pass --wait) after
+  approval, then wait for serving/listening before connecting. stop <request-id> releases
   the route. Temporary route state belongs to the foreground connector session; a
   connector restart loses pending temporary start context, so check status before retrying.
 
-No command prints a private key. owner-init prints a public key; owner-passkey prints a
-one-time authorization signature. Treat that signature as secret and use it only in the
-matching dashboard ceremony. Treat enrollment phrases and host fingerprints as pairing
-information; do not put them in logs or tickets.
-See docs/development.md for official
-runtime, transport and host provisioning procedures.";
+No command prints a private key. owner-init prints the 64-hex SHA-256 commitment to the
+hybrid Ed25519 + ML-DSA-65 owner key; owner-passkey prints a one-time authorization proof.
+Treat that proof as secret and use it only in the matching dashboard ceremony. Treat
+enrollment phrases and host fingerprints as pairing information; do not put them in logs
+or public tickets. See docs/development.md for runtime, transport and host provisioning.";
+
+fn emit_error(json_mode: bool, error: &str) {
+    if json_mode {
+        eprintln!("{}", json!({"ok": false, "error": error}));
+    } else {
+        eprintln!("bunny-hole: {error}");
+    }
+}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -88,8 +102,17 @@ async fn main() -> ExitCode {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["--version"] => println!("bunny-hole {}", env!("CARGO_PKG_VERSION")),
+        ["--version", "--json"] | ["--json", "--version"] => {
+            println!(
+                "{}",
+                json!({"ok": true, "version": env!("CARGO_PKG_VERSION")})
+            );
+        }
         ["--help" | "-h"] => println!("{HELP}"),
         ["instructions"] => println!("{INSTRUCTIONS}"),
+        ["instructions", "--json"] | ["--json", "instructions"] => {
+            println!("{}", json!({"ok": true, "instructions": INSTRUCTIONS}));
+        }
         ["connector"] | ["connector", "--wss"] | ["connector", "--trust-cert", _] => {
             let Ok(config) =
                 bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
@@ -117,7 +140,27 @@ async fn main() -> ExitCode {
                 return ExitCode::from(69);
             }
         }
-        [action @ ("owner-init" | "owner-passkey")] => {
+        ["owner-init"] | ["owner-init", "--json"] | ["--json", "owner-init"] => {
+            use bunny_hole::client::bootstrap;
+            let json_mode = args.contains(&"--json");
+            let Ok(config) =
+                bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
+            else {
+                emit_error(json_mode, "set a private absolute BUNNY_HOLE_STATE_DIR");
+                return ExitCode::from(78);
+            };
+            match bootstrap::initialize(&config.state_dir) {
+                Ok(commitment) if json_mode => {
+                    println!("{}", json!({"ok": true, "ownerPublicKey": commitment}));
+                }
+                Ok(commitment) => println!("{commitment}"),
+                Err(error) => {
+                    emit_error(json_mode, error);
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        ["owner-passkey"] => {
             use bunny_hole::client::bootstrap;
             use std::io::{BufRead, IsTerminal, Read};
             let Ok(config) =
@@ -126,28 +169,24 @@ async fn main() -> ExitCode {
                 eprintln!("bunny-hole: set a private absolute BUNNY_HOLE_STATE_DIR");
                 return ExitCode::from(78);
             };
-            let result = if *action == "owner-init" {
-                bootstrap::initialize(&config.state_dir)
-            } else {
-                let input = std::io::stdin();
-                if !input.is_terminal() || !std::io::stdout().is_terminal() {
-                    eprintln!("bunny-hole: passkey authorization requires a private terminal");
-                    return ExitCode::from(78);
-                }
-                eprintln!("Paste the first passkey challenge from the dashboard.");
-                let mut line = String::new();
-                if input.lock().take(2049).read_line(&mut line).is_err() {
-                    return ExitCode::FAILURE;
-                }
-                bootstrap::authorize(&config.state_dir, &line, |fingerprint| {
-                    eprintln!("Host fingerprint {fingerprint}");
-                    eprintln!(
-                        "Compare with a trusted host fingerprint. Type yes to authorize the first passkey."
-                    );
-                    let mut answer = String::new();
-                    input.read_line(&mut answer).is_ok() && answer.trim() == "yes"
-                })
-            };
+            let input = std::io::stdin();
+            if !input.is_terminal() || !std::io::stdout().is_terminal() {
+                eprintln!("bunny-hole: passkey authorization requires a private terminal");
+                return ExitCode::from(78);
+            }
+            eprintln!("Paste the first passkey challenge from the dashboard.");
+            let mut line = String::new();
+            if input.lock().take(2049).read_line(&mut line).is_err() {
+                return ExitCode::FAILURE;
+            }
+            let result = bootstrap::authorize(&config.state_dir, &line, |fingerprint| {
+                eprintln!("Host fingerprint {fingerprint}");
+                eprintln!(
+                    "Compare with a trusted host fingerprint. Type yes to authorize the first passkey."
+                );
+                let mut answer = String::new();
+                input.read_line(&mut answer).is_ok() && answer.trim() == "yes"
+            });
             match result {
                 Ok(value) => println!("{value}"),
                 Err(error) => {
@@ -156,62 +195,119 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        command => match parse(command) {
-            Err(error) => {
-                eprintln!("bunny-hole: {error}. Run bunny-hole --help for usage.");
-                return ExitCode::from(2);
-            }
-            Ok(Intent::Login { discovery }) => {
-                let Ok(config) =
-                    bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
-                else {
-                    eprintln!("bunny-hole: login requires a private absolute BUNNY_HOLE_STATE_DIR");
-                    return ExitCode::from(78);
-                };
-                match bunny_hole::client::login(&discovery, &config.state_dir, confirm_host).await {
-                    Ok((id, phrase)) => {
-                        println!("Pending enrollment {id}");
-                        println!("Compare this phrase with the owner before approval\n{phrase}");
+        command => {
+            let json_hint = command.contains(&"--json");
+            match parse_command(command) {
+                Err(error) => {
+                    if json_hint {
+                        emit_error(true, &format!("{error}. Run bunny-hole --help for usage."));
+                    } else {
+                        eprintln!("bunny-hole: {error}. Run bunny-hole --help for usage.");
                     }
-                    Err(error) => {
-                        eprintln!("bunny-hole: {error}");
-                        return ExitCode::from(69);
-                    }
+                    return ExitCode::from(2);
                 }
-            }
-            Ok(Intent::Status) => {
-                let Ok(config) =
-                    bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
-                else {
-                    eprintln!(
-                        "bunny-hole: enrollment status unavailable without BUNNY_HOLE_STATE_DIR"
-                    );
-                    return ExitCode::from(69);
-                };
-                match bunny_hole::client::status(&config.state_dir).await {
-                    Ok((id, state)) => println!("Enrollment {id} is {state}"),
-                    Err(error) => {
-                        eprintln!("bunny-hole: {error}");
-                        return ExitCode::from(69);
+                Ok(parsed) => match parsed.intent {
+                    Intent::Login { discovery } => {
+                        let Ok(config) = bunny_hole::config::ConnectorConfig::from_lookup(|k| {
+                            std::env::var(k).ok()
+                        }) else {
+                            emit_error(
+                                parsed.json,
+                                "login requires a private absolute BUNNY_HOLE_STATE_DIR",
+                            );
+                            return ExitCode::from(78);
+                        };
+                        match bunny_hole::client::login(&discovery, &config.state_dir, confirm_host)
+                            .await
+                        {
+                            Ok((id, phrase)) if parsed.json => {
+                                println!(
+                                    "{}",
+                                    json!({
+                                        "ok": true,
+                                        "enrollmentId": id.to_string(),
+                                        "status": "pending",
+                                        "verificationPhrase": phrase,
+                                    })
+                                );
+                            }
+                            Ok((id, phrase)) => {
+                                println!("Pending enrollment {id}");
+                                println!(
+                                    "Compare this phrase with the owner before approval\n{phrase}"
+                                );
+                            }
+                            Err(error) => {
+                                emit_error(parsed.json, error);
+                                return ExitCode::from(69);
+                            }
+                        }
                     }
-                }
-            }
-            Ok(intent) => {
-                let result = match bunny_hole::config::ConnectorConfig::from_lookup(|k| {
-                    std::env::var(k).ok()
-                }) {
-                    Ok(config) => bunny_hole::client::submit(&config, intent).await,
-                    Err(_) => Err("connector unavailable without BUNNY_HOLE_STATE_DIR"),
-                };
-                match result {
-                    Ok(view) => println!("{view}"),
-                    Err(error) => {
-                        eprintln!("bunny-hole: {error}");
-                        return ExitCode::from(69);
+                    Intent::Status => {
+                        let Ok(config) = bunny_hole::config::ConnectorConfig::from_lookup(|k| {
+                            std::env::var(k).ok()
+                        }) else {
+                            emit_error(
+                                parsed.json,
+                                "enrollment status unavailable without BUNNY_HOLE_STATE_DIR",
+                            );
+                            return ExitCode::from(69);
+                        };
+                        match bunny_hole::client::status(&config.state_dir).await {
+                            Ok((id, state)) if parsed.json => {
+                                println!(
+                                    "{}",
+                                    json!({
+                                        "ok": true,
+                                        "enrollmentId": id.to_string(),
+                                        "status": state,
+                                    })
+                                );
+                            }
+                            Ok((id, state)) => println!("Enrollment {id} is {state}"),
+                            Err(error) => {
+                                emit_error(parsed.json, error);
+                                return ExitCode::from(69);
+                            }
+                        }
                     }
-                }
+                    intent => {
+                        let result = match bunny_hole::config::ConnectorConfig::from_lookup(|k| {
+                            std::env::var(k).ok()
+                        }) {
+                            Ok(config) if parsed.wait => {
+                                bunny_hole::client::submit_and_wait(&config, intent, WAIT_TIMEOUT)
+                                    .await
+                            }
+                            Ok(config) => {
+                                bunny_hole::client::submit_structured(&config, intent).await
+                            }
+                            Err(_) => Err("connector unavailable without BUNNY_HOLE_STATE_DIR"),
+                        };
+                        match result {
+                            Ok(outcome) => {
+                                if parsed.json {
+                                    println!(
+                                        "{}",
+                                        serde_json::to_string(&outcome)
+                                            .unwrap_or_else(|_| "{\"ok\":false}".to_owned())
+                                    );
+                                } else {
+                                    println!("{}", outcome.message);
+                                }
+                                if !outcome.ok {
+                                    return ExitCode::from(69);
+                                }
+                            }
+                            Err(error) => {
+                                emit_error(parsed.json, error);
+                                return ExitCode::from(69);
+                            }
+                        }
+                    }
+                },
             }
-        },
+        }
     }
     ExitCode::SUCCESS
 }

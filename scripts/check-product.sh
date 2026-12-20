@@ -35,7 +35,7 @@ cmp -s .agents/skills/bunny-hole-setup/references/handoff-schema.md \
 }
 # Check relative Markdown links using pure POSIX sh + awk.
 broken_links=0
-for md in $(find AGENTS.md README.md CONTRIBUTING.md SECURITY.md SUPPORT.md npm/README.md \
+for md in $(find AGENTS.md README.md CONTRIBUTING.md SECURITY.md SUPPORT.md \
   .github/copilot-instructions.md .agents docs templates/bunny-deployment -name '*.md' -type f | sort); do
   dir=$(dirname "$md")
   links=$(awk '

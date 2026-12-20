@@ -3937,6 +3937,182 @@ mod dashboard {
         server.abort();
         let _ = server.await;
     }
+
+    #[tokio::test]
+    async fn owner_can_list_add_use_and_remove_passkeys_until_the_last_remains() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut host = Host::new("multi-passkey");
+        let mut auth1 = Authenticator::es256(41);
+        let mut auth2 = Authenticator::es256(42);
+        let options = host.recover(now);
+        host.register(&options, &auth1, now);
+        drop(host.state);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let server = tokio::spawn(bunny_hole::api::server::run(
+            bunny_hole::config::HostConfig {
+                trusted_http_zone: None,
+                integrated: None,
+                provision_public_key: None,
+                websocket_hosts: Default::default(),
+                public_http: false,
+                quic: None,
+                domain: "example.com".into(),
+                state_dir: host.state_dir.clone(),
+                management_listen: addr,
+                application_listen: "127.0.0.1:0".parse().unwrap(),
+                owner_public_key: owner_commitment(),
+            },
+        ));
+        async fn sign_in(auth: &mut Authenticator, addr: SocketAddr) -> Browser {
+            let mut browser = Browser {
+                addr,
+                cookie: String::new(),
+                csrf: String::new(),
+            };
+            let (status, _, opts) = browser.send("POST", "sign-in/challenges", None).await;
+            assert_eq!(status, 200);
+            let assertion = sign(auth, &opts);
+            let (status, headers, _) = browser
+                .send("POST", "sign-in/finish", Some(&assertion))
+                .await;
+            assert_eq!(status, 204);
+            let header = |prefix: &str| {
+                headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix(prefix))
+                    .unwrap()
+                    .to_owned()
+            };
+            browser.cookie = header("set-cookie: ").split(';').next().unwrap().to_owned();
+            browser.csrf = header("x-bunny-hole-csrf: ");
+            browser
+        }
+        let browser1 = sign_in(&mut auth1, addr).await;
+
+        let (status, _, list) = browser1.send("GET", "passkeys", None).await;
+        assert_eq!(status, 200);
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+        let auth1_id = list["items"][0]["id"].as_str().unwrap().to_owned();
+        let auth1_digest = list["items"][0]["digest"].as_str().unwrap().to_owned();
+        let set_digest = list["digest"].as_str().unwrap().to_owned();
+        let set_revision = list["revision"].as_u64().unwrap();
+
+        let start = json!({
+            "verifier": "passkey",
+            "action": "passkey.register",
+            "subject": set_digest,
+            "expectedRevision": set_revision
+        });
+        let (status, _, challenge) = browser1
+            .send("POST", "commands/challenges", Some(&start))
+            .await;
+        assert_eq!(status, 200);
+        let mut proof = sign(&mut auth1, &challenge["options"]);
+        proof
+            .as_object_mut()
+            .unwrap()
+            .extend(start.as_object().unwrap().clone());
+        let (status, _, create_opts) = browser1
+            .send("POST", "passkeys/add/options", Some(&proof))
+            .await;
+        assert_eq!(status, 200);
+
+        let challenge_bytes: [u8; 32] = URL_SAFE_NO_PAD
+            .decode(create_opts["challenge"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let att = auth2.register_shaped(
+            &challenge_bytes,
+            Shape {
+                kind: "webauthn.create",
+                flags: UP | UV | AT,
+                ..Shape::default()
+            },
+        );
+        let finish = json!({
+            "ceremony": create_opts["ceremony"],
+            "credentialId": b64url(&att.credential_id),
+            "clientDataJSON": b64url(&att.client_data_json),
+            "attestationObject": b64url(&att.attestation_object),
+        });
+        let (status, _, _) = browser1
+            .send("POST", "passkeys/add/finish", Some(&finish))
+            .await;
+        assert_eq!(status, 204);
+
+        let (status, _, list) = browser1.send("GET", "passkeys", None).await;
+        assert_eq!(status, 200);
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        let set_revision = list["revision"].as_u64().unwrap();
+
+        let browser2 = sign_in(&mut auth2, addr).await;
+        assert_eq!(browser2.send("GET", "overview", None).await.0, 200);
+
+        let remove1 = json!({
+            "verifier": "passkey",
+            "action": "passkey.remove",
+            "subject": auth1_digest,
+            "expectedRevision": set_revision
+        });
+        let (status, _, challenge) = browser2
+            .send("POST", "commands/challenges", Some(&remove1))
+            .await;
+        assert_eq!(status, 200);
+        let mut proof = sign(&mut auth2, &challenge["options"]);
+        proof
+            .as_object_mut()
+            .unwrap()
+            .extend(remove1.as_object().unwrap().clone());
+        let (status, _, _) = browser2
+            .send("POST", &format!("passkeys/{auth1_id}/remove"), Some(&proof))
+            .await;
+        assert_eq!(status, 204);
+
+        let (status, _, list) = browser2.send("GET", "passkeys", None).await;
+        assert_eq!(status, 200);
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        let auth2_id = items[0]["id"].as_str().unwrap().to_owned();
+        let auth2_digest = items[0]["digest"].as_str().unwrap().to_owned();
+        let set_revision = list["revision"].as_u64().unwrap();
+
+        let remove2 = json!({
+            "verifier": "passkey",
+            "action": "passkey.remove",
+            "subject": auth2_digest,
+            "expectedRevision": set_revision
+        });
+        let (status, _, challenge) = browser2
+            .send("POST", "commands/challenges", Some(&remove2))
+            .await;
+        assert_eq!(status, 200);
+        let mut proof = sign(&mut auth2, &challenge["options"]);
+        proof
+            .as_object_mut()
+            .unwrap()
+            .extend(remove2.as_object().unwrap().clone());
+        let (status, _, err) = browser2
+            .send("POST", &format!("passkeys/{auth2_id}/remove"), Some(&proof))
+            .await;
+        assert_eq!(status, 409);
+        assert_eq!(err["error"]["code"], "last-passkey");
+
+        let (status, _, list) = browser2.send("GET", "passkeys", None).await;
+        assert_eq!(status, 200);
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+        assert_eq!(list["items"][0]["id"], auth2_id);
+
+        server.abort();
+        let _ = server.await;
+    }
 }
 
 #[test]

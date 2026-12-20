@@ -109,6 +109,10 @@ export type Controls = {
   "registration-form": HTMLElementTagNameMap["form"];
   "owner-signature": HTMLElementTagNameMap["input"];
   "refresh": HTMLElementTagNameMap["button"];
+  "passkeys-section": HTMLElementTagNameMap["details"];
+  "passkeys-message": HTMLElementTagNameMap["p"];
+  "passkey-list": HTMLElementTagNameMap["div"];
+  "add-passkey-button": HTMLElementTagNameMap["button"];
   "advanced-grant": HTMLElementTagNameMap["details"];
   "grant-form": HTMLElementTagNameMap["form"];
   "grant-protocol": HTMLElementTagNameMap["select"];

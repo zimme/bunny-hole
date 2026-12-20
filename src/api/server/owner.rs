@@ -550,3 +550,363 @@ async fn first_passkey(
         }
     }).await
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PasskeyCommandInput {
+    ceremony: String,
+    verifier: String,
+    action: String,
+    subject: String,
+    expected_revision: u64,
+    assertion: AssertionInput,
+}
+
+fn decode_hex32(text: &str) -> Option<crate::owner::ObjectDigest> {
+    if text.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, chunk) in text.as_bytes().chunks_exact(2).enumerate() {
+        let s = std::str::from_utf8(chunk).ok()?;
+        out[i] = u8::from_str_radix(s, 16).ok()?;
+        if chunk.iter().any(|b| b.is_ascii_uppercase()) {
+            return None;
+        }
+    }
+    Some(crate::owner::ObjectDigest(out))
+}
+
+fn creation_options_json(options: &crate::owner::CreationOptions) -> Value {
+    json!({
+        "ceremony": options.ceremony.to_string(),
+        "challenge": URL_SAFE_NO_PAD.encode(options.challenge),
+        "rpId": options.rp_id,
+        "userId": URL_SAFE_NO_PAD.encode(options.user_id),
+        "timeoutMs": options.timeout_ms,
+        "excludeCredentials": options.exclude_credentials.iter().map(|id| URL_SAFE_NO_PAD.encode(id)).collect::<Vec<_>>()
+    })
+}
+
+/// Authenticated team multi-passkey management: list, add (requires fresh passkey
+/// command authorization), and remove (refuses removing the last active passkey).
+pub(super) async fn passkeys(site: &Management, req: Request<Incoming>) -> Response<Full<Bytes>> {
+    use super::enrollment::{error as reject, reply as answer};
+    use crate::owner::OwnerAction;
+    let method = req.method().clone();
+    let path = req.uri().path().to_owned();
+    if req.uri().query().is_some() || req.uri().authority().is_some() {
+        return reject(404, "not-found");
+    }
+    let Some(origin) = has_single_header(&req, header::ORIGIN).map(str::to_owned) else {
+        return reject(403, "wrong-origin");
+    };
+    if origin != site.owner.relying_party().origin() {
+        return reject(403, "wrong-origin");
+    }
+    let cookie = cookie_token(&req);
+    let authority = site.owner.clone();
+
+    if method == Method::GET && path == "/api/v1/owner/passkeys" {
+        if !no_body(&req) {
+            return reject(400, "invalid-request");
+        }
+        return site
+            .database
+            .run(move |store| {
+                let Some(now) = now() else {
+                    return reject(500, "internal");
+                };
+                let auth =
+                    match authority.authenticate(store, cookie.as_deref(), now, &mut OsEntropy) {
+                        Ok(v) => v,
+                        Err(e) => return owner_status(e),
+                    };
+                let (digest, revision) = match authority.credential_set(store) {
+                    Ok(v) => v,
+                    Err(e) => return owner_status(e),
+                };
+                let list = match authority.credentials(store, &auth.session) {
+                    Ok(v) => v,
+                    Err(e) => return owner_status(e),
+                };
+                let items: Vec<Value> = list
+                    .into_iter()
+                    .filter(|c| c.active)
+                    .map(|c| {
+                        json!({
+                            "id": URL_SAFE_NO_PAD.encode(&c.credential_id),
+                            "digest": hex(c.digest.as_bytes()),
+                            "createdAt": c.created_at,
+                            "lastUsedAt": c.last_used_at,
+                        })
+                    })
+                    .collect();
+                let mut res = answer(
+                    200,
+                    json!({"revision": revision, "digest": hex(digest.as_bytes()), "items": items}),
+                );
+                if let Some(rotated) = auth.rotated {
+                    let rem = auth.session.expires_at().saturating_sub(now);
+                    if let Ok(v) =
+                        header::HeaderValue::from_str(&crate::owner::session_cookie(&rotated, rem))
+                    {
+                        res.headers_mut().append(header::SET_COOKIE, v);
+                    }
+                }
+                res
+            })
+            .await;
+    }
+
+    if method != Method::POST || !json_body(&req) {
+        return reject(400, "invalid-request");
+    }
+    let Some(csrf) = has_single_header(&req, header::HeaderName::from_static("x-bunny-hole-csrf"))
+        .map(str::to_owned)
+    else {
+        return reject(403, "wrong-origin");
+    };
+    let Ok(body) = Limited::new(req.into_body(), MAX_BODY).collect().await else {
+        return reject(400, "invalid-request");
+    };
+    let bytes = body.to_bytes();
+
+    if path == "/api/v1/owner/passkeys/add/options" {
+        let Ok(input) = serde_json::from_slice::<PasskeyCommandInput>(&bytes) else {
+            return reject(400, "invalid-request");
+        };
+        let (Some(ceremony), Some(subject), Some(assertion)) = (
+            CeremonyId::parse(&input.ceremony),
+            decode_hex32(&input.subject),
+            decode_assertion(input.assertion),
+        ) else {
+            return reject(400, "invalid-request");
+        };
+        if input.verifier != "passkey"
+            || OwnerAction::parse(&input.action) != Some(OwnerAction::RegisterPasskey)
+        {
+            return reject(400, "invalid-request");
+        }
+        let expected_rev = input.expected_revision;
+        return site
+            .database
+            .run(move |store| {
+                let Some(now) = now() else {
+                    return reject(500, "internal");
+                };
+                let auth = match authority.authenticate_write(
+                    store,
+                    cookie.as_deref(),
+                    Some(&csrf),
+                    Some(&origin),
+                    now,
+                    &mut OsEntropy,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return owner_status(e),
+                };
+                let command = match authority.finish_command(
+                    store,
+                    &auth.session,
+                    &ceremony,
+                    &assertion,
+                    now,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return owner_status(e),
+                };
+                if command.action() != OwnerAction::RegisterPasskey
+                    || *command.subject() != subject
+                    || command.expected_revision() != expected_rev
+                {
+                    return reject(409, "conflict");
+                }
+                let options =
+                    match authority.begin_registration(store, command, now, &mut OsEntropy) {
+                        Ok(v) => v,
+                        Err(e) => return owner_status(e),
+                    };
+                let mut res = answer(200, creation_options_json(&options));
+                if let Some(rotated) = auth.rotated {
+                    let rem = auth.session.expires_at().saturating_sub(now);
+                    if let Ok(v) =
+                        header::HeaderValue::from_str(&crate::owner::session_cookie(&rotated, rem))
+                    {
+                        res.headers_mut().append(header::SET_COOKIE, v);
+                    }
+                }
+                res
+            })
+            .await;
+    }
+
+    if path == "/api/v1/owner/passkeys/add/finish" {
+        let Ok(input) = serde_json::from_slice::<NewPasskey>(&bytes) else {
+            return reject(400, "invalid-request");
+        };
+        let (Some(id), Some(credential_id), Some(client_data_json), Some(attestation_object)) = (
+            CeremonyId::parse(&input.ceremony),
+            decode(&input.credential_id, 1364),
+            decode(&input.client_data_json, 5464),
+            decode(&input.attestation_object, 21846),
+        ) else {
+            return reject(400, "invalid-request");
+        };
+        let attestation = crate::owner::Attestation {
+            credential_id,
+            client_data_json,
+            attestation_object,
+        };
+        return site
+            .database
+            .run(move |store| {
+                let Some(now) = now() else {
+                    return reject(500, "internal");
+                };
+                let auth = match authority.authenticate_write(
+                    store,
+                    cookie.as_deref(),
+                    Some(&csrf),
+                    Some(&origin),
+                    now,
+                    &mut OsEntropy,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return owner_status(e),
+                };
+                match authority.finish_registration(
+                    store,
+                    Some(&auth.session),
+                    &id,
+                    &attestation,
+                    now,
+                ) {
+                    Ok(_) => {
+                        let mut res = Response::builder()
+                            .status(204)
+                            .header(header::CACHE_CONTROL, "no-store")
+                            .body(Full::new(Bytes::new()))
+                            .unwrap();
+                        if let Some(rotated) = auth.rotated {
+                            let rem = auth.session.expires_at().saturating_sub(now);
+                            if let Ok(v) = header::HeaderValue::from_str(
+                                &crate::owner::session_cookie(&rotated, rem),
+                            ) {
+                                res.headers_mut().append(header::SET_COOKIE, v);
+                            }
+                        }
+                        res
+                    }
+                    Err(e) => owner_status(e),
+                }
+            })
+            .await;
+    }
+
+    if let Some(encoded_id) = path
+        .strip_prefix("/api/v1/owner/passkeys/")
+        .and_then(|s| s.strip_suffix("/remove"))
+    {
+        let Some(target_id) = decode(encoded_id, 1364) else {
+            return reject(400, "invalid-request");
+        };
+        let Ok(input) = serde_json::from_slice::<PasskeyCommandInput>(&bytes) else {
+            return reject(400, "invalid-request");
+        };
+        let (Some(ceremony), Some(subject), Some(assertion)) = (
+            CeremonyId::parse(&input.ceremony),
+            decode_hex32(&input.subject),
+            decode_assertion(input.assertion),
+        ) else {
+            return reject(400, "invalid-request");
+        };
+        if input.verifier != "passkey"
+            || OwnerAction::parse(&input.action) != Some(OwnerAction::RemovePasskey)
+        {
+            return reject(400, "invalid-request");
+        }
+        let expected_rev = input.expected_revision;
+        return site
+            .database
+            .run(move |store| {
+                let Some(now) = now() else {
+                    return reject(500, "internal");
+                };
+                let auth = match authority.authenticate_write(
+                    store,
+                    cookie.as_deref(),
+                    Some(&csrf),
+                    Some(&origin),
+                    now,
+                    &mut OsEntropy,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return owner_status(e),
+                };
+                let command = match authority.finish_command(
+                    store,
+                    &auth.session,
+                    &ceremony,
+                    &assertion,
+                    now,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return owner_status(e),
+                };
+                if command.action() != OwnerAction::RemovePasskey
+                    || *command.subject() != subject
+                    || command.expected_revision() != expected_rev
+                {
+                    return reject(409, "conflict");
+                }
+                let active: i64 = match store.reader().query_row(
+                    "SELECT COUNT(*) FROM owner_credentials WHERE status = 'active'",
+                    [],
+                    |r| r.get(0),
+                ) {
+                    Ok(n) => n,
+                    Err(_) => return reject(500, "internal"),
+                };
+                if active <= 1 {
+                    return reject(409, "last-passkey");
+                }
+                let target_matches = store
+                    .reader()
+                    .query_row(
+                        "SELECT algorithm, public_key FROM owner_credentials WHERE id = ?1 AND status = 'active'",
+                        [target_id.as_slice()],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
+                    )
+                    .ok()
+                    .is_some_and(|(alg, key)| {
+                        crate::owner::credential_digest(&target_id, alg, &key) == subject
+                    });
+                if !target_matches {
+                    return reject(409, "conflict");
+                }
+                match authority.remove_credential(store, command, now) {
+                    Ok(()) => {
+                        let mut res = Response::builder()
+                            .status(204)
+                            .header(header::CACHE_CONTROL, "no-store")
+                            .body(Full::new(Bytes::new()))
+                            .unwrap();
+                        if let Some(rotated) = auth.rotated {
+                            let rem = auth.session.expires_at().saturating_sub(now);
+                            if let Ok(v) = header::HeaderValue::from_str(&crate::owner::session_cookie(
+                                &rotated, rem,
+                            )) {
+                                res.headers_mut().append(header::SET_COOKIE, v);
+                            }
+                        }
+                        res
+                    }
+                    Err(e) => owner_status(e),
+                }
+            })
+            .await;
+    }
+
+    reject(404, "not-found")
+}

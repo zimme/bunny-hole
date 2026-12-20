@@ -220,11 +220,21 @@ pub(super) fn command(
         | OwnerAction::RevokeEnrollment
         | OwnerAction::ChangeGrant
         | OwnerAction::ConfirmRequest
-        | OwnerAction::DenyRequest),
+        | OwnerAction::DenyRequest
+        | OwnerAction::RegisterPasskey
+        | OwnerAction::RemovePasskey),
     ) = OwnerAction::parse(&input.action)
     else {
         return invalid();
     };
+    if path != START
+        && matches!(
+            action,
+            OwnerAction::RegisterPasskey | OwnerAction::RemovePasskey
+        )
+    {
+        return invalid();
+    }
     let Some(subject) = decode::<32>(&input.subject).map(ObjectDigest) else {
         return invalid();
     };

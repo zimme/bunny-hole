@@ -32,6 +32,7 @@ pub use proof::{
     CeremonyId, ObjectDigest, OwnerAction, ProofRequest, ProofScope, Purpose, owner_proof_message,
     owner_proof_message_for_host_digest, webauthn_challenge,
 };
+pub(crate) use service::credential_digest;
 pub use service::{
     AUDIT_RETENTION, AuditRecord, Bootstrap, CHALLENGE_LIFETIME, CredentialView,
     MAX_AUDIT_FAILURES, MAX_UNBOUND_CHALLENGES, NewSession, OwnerAuthority, SessionCheck,
