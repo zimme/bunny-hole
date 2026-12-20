@@ -3002,21 +3002,58 @@ mod dashboard {
             path: &str,
             payload: Option<&Value>,
         ) -> (u16, String, Value) {
-            timeout(Duration::from_secs(5),async {
-                let mut stream=loop {
-                    if let Ok(stream)=TcpStream::connect(self.addr).await{break stream}
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                };
-                let body=payload.map(Value::to_string).unwrap_or_default();
-                let mut req=format!("{method} /api/v1/owner/{path} HTTP/1.1\r\nHost: {RP_ID}\r\nOrigin: {ORIGIN}\r\n");
-                if !self.cookie.is_empty(){req.push_str(&format!("Cookie: {}\r\nX-Bunny-Hole-CSRF: {}\r\n",self.cookie,self.csrf));}
-                if method!="GET"{req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n",body.len()));}
-                stream.write_all(format!("{req}\r\n{body}").as_bytes()).await.unwrap();
-                let mut raw=String::new();
-                stream.read_to_string(&mut raw).await.unwrap();
-                let (headers,body)=raw.split_once("\r\n\r\n").unwrap();
-                (headers[9..12].parse().unwrap(),headers.to_owned(),if body.is_empty(){Value::Null}else{serde_json::from_str(body).unwrap()})
-            }).await.unwrap()
+            timeout(Duration::from_secs(5), async {
+                let mut attempts = 0;
+                loop {
+                    let mut stream = loop {
+                        if let Ok(stream) = TcpStream::connect(self.addr).await {
+                            break stream;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    };
+                    let body = payload.map(Value::to_string).unwrap_or_default();
+                    let mut req = format!(
+                        "{method} /api/v1/owner/{path} HTTP/1.1\r\nHost: {RP_ID}\r\nOrigin: {ORIGIN}\r\n"
+                    );
+                    if !self.cookie.is_empty() {
+                        req.push_str(&format!(
+                            "Cookie: {}\r\nX-Bunny-Hole-CSRF: {}\r\n",
+                            self.cookie, self.csrf
+                        ));
+                    }
+                    if method != "GET" {
+                        req.push_str(&format!(
+                            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                            body.len()
+                        ));
+                    }
+                    stream
+                        .write_all(format!("{req}\r\n{body}").as_bytes())
+                        .await
+                        .unwrap();
+                    let mut raw = String::new();
+                    stream.read_to_string(&mut raw).await.unwrap();
+                    let (headers, body) = raw.split_once("\r\n\r\n").unwrap();
+                    let status: u16 = headers[9..12].parse().unwrap();
+                    let parsed = if body.is_empty() {
+                        Value::Null
+                    } else {
+                        serde_json::from_str(body).unwrap()
+                    };
+                    if method == "GET"
+                        && status == 503
+                        && parsed["error"]["code"] == "busy"
+                        && attempts < 3
+                    {
+                        attempts += 1;
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
+                    return (status, headers.to_owned(), parsed);
+                }
+            })
+            .await
+            .unwrap()
         }
     }
 
