@@ -24,6 +24,7 @@ Usage
 
 After pairing, run one connector, then request tunnels in another terminal.
 A local port selects the service on this device. A public port requires a host grant.
+Approval does not mean forwarding is live.
 Use --wait to block until DNS/HTTPS publishing completes (and auto-start approved persistent routes).
 Use --json for machine-readable output (recommended for AI agents and scripts).
 Run bunny-hole instructions for setup, approval and security guidance.";
