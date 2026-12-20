@@ -47,6 +47,11 @@ async fn exchange(
     exchange_bounded(url, body, roots, address, mime, MAX_DESCRIPTOR_BYTES).await
 }
 
+enum ExchangeError {
+    Busy,
+    Failed,
+}
+
 pub(super) async fn exchange_bounded(
     url: &str,
     body: Option<Bytes>,
@@ -55,29 +60,63 @@ pub(super) async fn exchange_bounded(
     expected_mime: &'static str,
     max_bytes: usize,
 ) -> Result<Bytes, &'static str> {
-    let uri: Uri = url.parse().map_err(|_| NETWORK)?;
-    let host = uri.host().ok_or(NETWORK)?;
-    let server = ServerName::try_from(host.to_owned()).map_err(|_| NETWORK)?;
-    let tls = crate::tls_config::https_client_config(roots).map_err(|_| NETWORK)?;
+    const RETRY_DELAYS_MS: [u64; 2] = [50, 100];
+    let mut attempt = 0;
+    loop {
+        match exchange_once(
+            url,
+            body.clone(),
+            roots.clone(),
+            address,
+            expected_mime,
+            max_bytes,
+        )
+        .await
+        {
+            Ok(bytes) => return Ok(bytes),
+            Err(ExchangeError::Busy) if attempt < RETRY_DELAYS_MS.len() => {
+                tokio::time::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt])).await;
+                attempt += 1;
+            }
+            Err(_) => return Err(NETWORK),
+        }
+    }
+}
+
+async fn exchange_once(
+    url: &str,
+    body: Option<Bytes>,
+    roots: RootCertStore,
+    address: Option<std::net::SocketAddr>,
+    expected_mime: &'static str,
+    max_bytes: usize,
+) -> Result<Bytes, ExchangeError> {
+    let uri: Uri = url.parse().map_err(|_| ExchangeError::Failed)?;
+    let host = uri.host().ok_or(ExchangeError::Failed)?;
+    let server = ServerName::try_from(host.to_owned()).map_err(|_| ExchangeError::Failed)?;
+    let tls = crate::tls_config::https_client_config(roots).map_err(|_| ExchangeError::Failed)?;
     let stream = match address {
         Some(addr) => TcpStream::connect(addr).await,
         None => TcpStream::connect((host, uri.port_u16().unwrap_or(443))).await,
     }
-    .map_err(|_| NETWORK)?;
+    .map_err(|_| ExchangeError::Failed)?;
     let socket = TlsConnector::from(Arc::new(tls))
         .connect(server, stream)
         .await
-        .map_err(|_| NETWORK)?;
+        .map_err(|_| ExchangeError::Failed)?;
     let (mut client, conn) = hyper::client::conn::http1::Builder::new()
         .max_headers(64)
         .max_buf_size(16384)
         .handshake(TokioIo::new(socket))
         .await
-        .map_err(|_| NETWORK)?;
+        .map_err(|_| ExchangeError::Failed)?;
     let enrollment = body.is_some();
     let mut request = Request::builder()
         .uri(uri.path())
-        .header(header::HOST, uri.authority().ok_or(NETWORK)?.as_str())
+        .header(
+            header::HOST,
+            uri.authority().ok_or(ExchangeError::Failed)?.as_str(),
+        )
         .header(header::CONNECTION, "close");
     if enrollment {
         request = request
@@ -86,9 +125,15 @@ pub(super) async fn exchange_bounded(
     }
     let request = request
         .body(Full::new(body.unwrap_or_default()))
-        .map_err(|_| NETWORK)?;
+        .map_err(|_| ExchangeError::Failed)?;
     let receive = async move {
-        let reply = client.send_request(request).await.map_err(|_| NETWORK)?;
+        let reply = client
+            .send_request(request)
+            .await
+            .map_err(|_| ExchangeError::Failed)?;
+        if reply.status() == http::StatusCode::SERVICE_UNAVAILABLE {
+            return Err(ExchangeError::Busy);
+        }
         if !(reply.status() == 200 || (enrollment && reply.status() == 201))
             || reply
                 .headers()
@@ -98,13 +143,13 @@ pub(super) async fn exchange_bounded(
             || reply.headers().get_all(header::CONTENT_TYPE).iter().count() != 1
             || reply.headers().contains_key(header::CONTENT_ENCODING)
         {
-            return Err(NETWORK);
+            return Err(ExchangeError::Failed);
         }
         Limited::new(reply.into_body(), max_bytes)
             .collect()
             .await
             .map(|b| b.to_bytes())
-            .map_err(|_| NETWORK)
+            .map_err(|_| ExchangeError::Failed)
     };
     tokio::pin!(receive);
     tokio::select! {
@@ -112,9 +157,10 @@ pub(super) async fn exchange_bounded(
         result = &mut receive => result,
         done = conn => match receive.await {
             Ok(body) => Ok(body),
-            Err(_) => {
-                done.map_err(|_| NETWORK)?;
-                Err(NETWORK)
+            Err(ExchangeError::Busy) => Err(ExchangeError::Busy),
+            Err(ExchangeError::Failed) => {
+                done.map_err(|_| ExchangeError::Failed)?;
+                Err(ExchangeError::Failed)
             }
         }
     }
