@@ -35,7 +35,7 @@ PLATFORM_ARTIFACTS = (
         "release-cli-linux-arm64",
         {"build-linux-arm64.json", "connector-arm64.tar", "bunny-hole-linux-arm64.tar.gz"},
         "build-linux-arm64.json",
-        ("connector_id",),
+        ("connector_id", "connector_tar_sha256"),
     ),
     (
         "release-cli-darwin-arm64",

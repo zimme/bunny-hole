@@ -108,6 +108,7 @@ jobs:
           mkdir "$out"
           connector_id=$(cat "$RUNNER_TEMP/connector-arm64-id")
           docker image save --output "$out/connector-arm64.tar" "$connector_id"
+          connector_tar_sha256="sha256:$(sha256sum "$out/connector-arm64.tar" | awk '{print $1}')"
           container=$(docker create "$connector_id")
           trap 'docker rm "$container" >/dev/null; rm -rf "$stage"' EXIT
           docker cp "$container:/usr/local/bin/bunny-hole" "$stage/bunny-hole"
@@ -119,9 +120,9 @@ jobs:
           version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
           jq -n --arg commit "$GITHUB_SHA" --arg version "$version" \
             --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT" \
-            --arg connector_id "$connector_id" \
+            --arg connector_id "$connector_id" --arg connector_tar_sha256 "$connector_tar_sha256" \
             '{commit: $commit, version: $version, run_id: $run_id, run_attempt: $run_attempt,
-              connector_id: $connector_id}' > "$out/build-linux-arm64.json"
+              connector_id: $connector_id, connector_tar_sha256: $connector_tar_sha256}' > "$out/build-linux-arm64.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:

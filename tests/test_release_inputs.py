@@ -54,6 +54,7 @@ class ReleaseInputsTest(unittest.TestCase):
                 "run_id": RUN_ID,
                 "run_attempt": 2,
                 "connector_id": "sha256:" + "3" * 64,
+                "connector_tar_sha256": "sha256:" + "4" * 64,
             },
             "release-cli-darwin-arm64": {
                 "commit": COMMIT,

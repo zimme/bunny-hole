@@ -98,11 +98,16 @@ jobs:
             test "$actual" = "$expected linux/amd64"
             echo "${role}_id=$expected" >> "$GITHUB_ENV"
           done
-          arm_expected="$(jq -er '.connector_id' "$inputs/build-linux-arm64.json")"
-          docker load --input "$inputs/connector-arm64.tar"
-          arm_actual="$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$arm_expected")"
-          test "$arm_actual" = "$arm_expected linux/arm64"
-          echo "connector_arm64_id=$arm_expected" >> "$GITHUB_ENV"
+          arm_tar_expected="$(jq -er '.connector_tar_sha256' "$inputs/build-linux-arm64.json")"
+          arm_tar_actual="sha256:$(sha256sum "$inputs/connector-arm64.tar" | awk '{print $1}')"
+          test "$arm_tar_actual" = "$arm_tar_expected"
+          arm_load="$(docker load --input "$inputs/connector-arm64.tar")"
+          echo "$arm_load"
+          arm_id="$(printf '%s\n' "$arm_load" | awk '/Loaded image ID:/ {print $4; exit}')"
+          [[ "$arm_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          arm_actual="$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$arm_id")"
+          test "$arm_actual" = "$arm_id linux/arm64"
+          echo "connector_arm64_id=$arm_id" >> "$GITHUB_ENV"
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
