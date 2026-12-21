@@ -4,30 +4,65 @@ Self-hosted, post-quantum encrypted tunnels over Bunny CDN. Expose local HTTP, T
 UDP services for developer webhooks (such as 46elks or Stripe), homelab access, or
 enterprise backends with zero public IP addresses.
 
-## Start here by role
+Most users start by deploying their own Carrothole host from a **separate private
+deployment repository** (built from the released `carrothole-deployment.tar.gz`
+template), then install the CLI on developer machines or sidecars to expose services.
 
-| Perspective | Goal | Entry point |
-| --- | --- | --- |
-| **Tunnel consumer** (AI agent, dev, homelab, app team) | Expose a local port, webhook, Compose stack, or Kubernetes route through an existing host | [`.agents/skills/carrothole/SKILL.md`](.agents/skills/carrothole/SKILL.md), [Install the CLI](#install-the-cli), [controllers](docs/controllers.md) |
-| **Host operator / team admin** (human or deployment agent) | Deploy/upgrade a Carrothole host, configure DNS/TLS, manage team passkeys, or back up state | [`.agents/skills/carrothole-setup/SKILL.md`](.agents/skills/carrothole-setup/SKILL.md), [deployment](docs/deployment.md), [agent-assisted deployment](docs/agent-assisted-deployment.md), [operations](docs/operations.md) |
-| **Contributor / maintainer** (coding agent or dev) | Modify Rust code, dashboard, CI, release workflow, or deployment template | [`AGENTS.md`](AGENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md), [development](docs/development.md) |
-| **Security reviewer / auditor** | Review trust boundaries, PQ cryptography, wire protocol, and supply chain | [architecture](docs/architecture.md), [protocol](docs/protocol.md), [threat model](docs/threat-model.md) |
+## Quick start with AI
 
-**Security model.** Carrothole runs on a single Bunny Magic Container with hybrid
-post-quantum security (`X25519MLKEM768` TLS 1.3 key exchange, legacy TLS 1.0/1.1
-disabled, and hybrid `Ed25519 + ML-DSA-65` identities and signatures), exact-host HTTPS
-with SSE, zero-downtime atomic persistent HTTP origin replacement, opted-in WebSocket,
-TCP, and UDP routes, persistent HTTP recovery, declarative Compose and Kubernetes
-Gateway API controllers, team multi-passkey management in the dashboard, and optional
-scoped integrated Bunny DNS/HTTPS (`ForceSSL=true`).
+Use any coding agent that supports `AGENTS.md` and `.agents/skills/` (Claude Code, Codex,
+Cursor, GitHub Copilot, Gemini CLI, etc.). Keep secrets out of the agent context; complete
+private credential and approval steps yourself.
 
-## For AI agents
+1. **Set up your host (in a new private deployment repo):**
+   Download and verify `carrothole-deployment.tar.gz` (see [Step 1 below](#1-set-up-your-host-separate-private-repo)),
+   push the extracted `carrothole-deployment/` folder to a new private repo, open that
+   repo in your agent, and ask:
+   > "Set up my Carrothole host using `AGENTS.md` and `.agents/skills/carrothole-setup/SKILL.md` for `<domain>` in region `<REGION>`. Use Bunny Storage S3 state (or HCP Terraform), keep credentials out of the agent context, and pause before every live step."
+2. **Expose a local service (once your host is live):**
+   Open your app repo in your agent and ask:
+   > "Use Carrothole (`.agents/skills/carrothole/SKILL.md`) to expose local port `3000` as `api.<domain>`. Use `--json` (and `--wait` on route commands), and pause if pairing or passkey approval is needed."
 
-- **Use Carrothole to expose a service:** follow [`.agents/skills/carrothole/SKILL.md`](.agents/skills/carrothole/SKILL.md) and pass `--json` (plus `--wait` on route commands) for structured output.
-- **Deploy or upgrade a Carrothole host:** follow [`.agents/skills/carrothole-setup/SKILL.md`](.agents/skills/carrothole-setup/SKILL.md).
-- **Offline CLI instructions:** run `carrothole instructions --json` (or `carrothole instructions`).
+For agents without the repo checked out, the CLI provides offline structured guidance via
+`carrothole instructions --json`.
 
-## Install the CLI
+See [agent-assisted deployment](docs/agent-assisted-deployment.md) for the exact
+human/agent safety boundary.
+
+## Quick start without AI
+
+If someone else already runs your Carrothole host, skip straight to
+[Step 2](#2-install-the-cli).
+
+### 1. Set up your host (separate private repo)
+
+Download and verify the attested deployment template, extract it, and copy
+`carrothole-deployment/` into a **new private Git repository**:
+
+```sh
+version=VERSION # Replace with a published release tag (e.g. 1.0.0; -rc.N needs opt-in).
+archive=carrothole-deployment.tar.gz
+gh release download "$version" --repo zimme/carrothole --pattern "$archive"
+gh attestation verify "$archive" --repo zimme/carrothole
+mkdir my-deployment
+tar -xzf "$archive" -C my-deployment
+cd my-deployment/carrothole-deployment
+bash scripts/setup.sh
+```
+
+Follow [`templates/bunny-deployment/README.md`](templates/bunny-deployment/README.md)
+(Terraform or OpenTofu via `TF_BIN=tofu`; private Bunny Storage S3 backend by default,
+or HCP Terraform via `backend.hcp.tf.example`) to bootstrap the host, adopt the two
+Pull Zones, configure DNS/TLS, and complete
+[owner bootstrap](docs/rfcs/0002-owner-bootstrap.md).
+
+> **DNS note:** Bunny nameservers (and an existing Bunny DNS zone) are only required if
+> you want Terraform/OpenTofu to manage DNS records or want automatic dynamic hostname
+> provisioning (`auto-*.<domain>`). External DNS works with `dns_zone_domain = null`
+> and `dns_zone_id = null` by creating CNAME/ALIAS records pointing to the two Bunny
+> Pull Zone hostnames (`*.b-cdn.net`).
+
+### 2. Install the CLI
 
 All installers verify the release archive against `SHA256SUMS` before installing (set
 `CARROTHOLE_VERIFY_ATTESTATION=1` to also verify GitHub SLSA provenance via `gh`).
@@ -57,11 +92,11 @@ irm https://raw.githubusercontent.com/zimme/carrothole/main/scripts/install.ps1 
 - Host image: `ghcr.io/zimme/carrothole-host:<version>` (`linux/amd64`)
 - See [controllers](docs/controllers.md) for declarative Docker Compose and Kubernetes Gateway API setup.
 
-## Expose a local service
+### 3. Expose a local service
 
-You need a [configured host](docs/deployment.md), a local server (for example on port
-3000), and an application hostname such as `api.example.com` (or a trusted HTTP zone
-with automatic Bunny DNS/HTTPS). Replace `example.com` with your domain.
+You need a live host, a local server (for example on port 3000), and an application
+hostname such as `api.example.com` (or a [trusted HTTP zone](docs/provisioning.md) with
+automatic Bunny DNS/HTTPS). Replace `example.com` with your domain.
 
 ```sh
 export CARROTHOLE_STATE_DIR="$HOME/.carrothole"
@@ -80,9 +115,8 @@ and choose an access preset before confirming with a passkey:
 - **Restricted** lets you pick exact names and ports, require per-route confirmation,
   adjust limits, or approve the identity alone.
 
-Teams can register and manage multiple owner passkeys directly from the dashboard's
-**Owner passkeys** section (removing the last remaining passkey is refused to prevent
-lockout).
+Teams can manage multiple owner passkeys from the dashboard's **Owner passkeys** section
+(removing the last remaining passkey is refused to prevent lockout).
 
 Start the connector and open a route:
 
@@ -98,6 +132,23 @@ carrothole http 3000 --name api --wait --json
 ```
 
 Run `carrothole stop <request-id>` to release the route.
+
+## Start here by role
+
+| Perspective | Goal | Entry point |
+| --- | --- | --- |
+| **Tunnel consumer** (AI agent, dev, homelab, app team) | Expose a local port, webhook, Compose stack, or Kubernetes route through an existing host | [`.agents/skills/carrothole/SKILL.md`](.agents/skills/carrothole/SKILL.md), [Install the CLI](#2-install-the-cli), [controllers](docs/controllers.md) |
+| **Host operator / team admin** (human or deployment agent) | Deploy/upgrade a Carrothole host, configure DNS/TLS, manage team passkeys, or back up state | [`.agents/skills/carrothole-setup/SKILL.md`](.agents/skills/carrothole-setup/SKILL.md), [deployment](docs/deployment.md), [agent-assisted deployment](docs/agent-assisted-deployment.md), [operations](docs/operations.md) |
+| **Contributor / maintainer** (coding agent or dev) | Modify Rust code, dashboard, CI, release workflow, or deployment template | [`AGENTS.md`](AGENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md), [development](docs/development.md) |
+| **Security reviewer / auditor** | Review trust boundaries, PQ cryptography, wire protocol, and supply chain | [architecture](docs/architecture.md), [protocol](docs/protocol.md), [threat model](docs/threat-model.md) |
+
+**Security model.** Carrothole runs on a single Bunny Magic Container with hybrid
+post-quantum security (`X25519MLKEM768` TLS 1.3 key exchange, legacy TLS 1.0/1.1
+disabled, and hybrid `Ed25519 + ML-DSA-65` identities and signatures), exact-host HTTPS
+with SSE, zero-downtime atomic persistent HTTP origin replacement, opted-in WebSocket,
+TCP, and UDP routes, persistent HTTP recovery, declarative Compose and Kubernetes
+Gateway API controllers, team multi-passkey management in the dashboard, and optional
+scoped integrated Bunny DNS/HTTPS (`ForceSSL=true`).
 
 ## Further reading
 
