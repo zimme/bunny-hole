@@ -81,7 +81,14 @@ curl -fsSL https://raw.githubusercontent.com/zimme/carrothole/main/scripts/insta
 irm https://raw.githubusercontent.com/zimme/carrothole/main/scripts/install.ps1 | iex
 ```
 
-**Package managers (manifests attached to every release):**
+**Package managers:**
+
+- **Homebrew (macOS arm64, Linux amd64/arm64):**
+
+  ```sh
+  brew tap zimme/carrothole https://github.com/zimme/carrothole
+  brew install zimme/carrothole/carrothole
+  ```
 
 - **Scoop:**
 
@@ -100,8 +107,6 @@ irm https://raw.githubusercontent.com/zimme/carrothole/main/scripts/install.ps1 
   ```powershell
   choco pack carrothole.nuspec && choco install carrothole --source . -y
   ```
-
-- **Homebrew:** `carrothole.rb` is attached to every release for a local or custom tap (Homebrew 7 requires formulas to live in a tap).
 
 **Docker & Kubernetes (multi-arch `linux/amd64` + `linux/arm64`):**
 

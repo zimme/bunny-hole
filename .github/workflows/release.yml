@@ -396,3 +396,18 @@ jobs:
             dist/release/* dist/sbom/* \
             --verify-tag --title "Carrothole $TAG" \
             --notes-file release-notes.md "${channel_flags[@]}"
+
+      - name: Update in-repo Homebrew formula on stable release
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "$TAG" == *-rc.* ]]; then
+            echo "Skipping Formula/carrothole.rb update for release candidate $TAG"
+            exit 0
+          fi
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/Formula/carrothole.rb?ref=main" --jq '.sha' 2>/dev/null || true)"
+          content="$(base64 < dist/release/carrothole.rb | tr -d '\n')"
+          args=(-f "message=chore(homebrew): update Formula/carrothole.rb for $TAG" -f "content=$content" -f "branch=main")
+          if [ -n "$sha" ]; then args+=(-f "sha=$sha"); fi
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/Formula/carrothole.rb" "${args[@]}" >/dev/null
