@@ -9,6 +9,6 @@ and link the behavior tests for applicable input, identity, time, lifecycle,
 concurrency, partial-effect, and exposure cases. Explain inapplicable cases using an
 enforced invariant. Security changes must maintain a mutation witness.
 
-- [ ] `sh scripts/check-rust.sh && sh scripts/check-dashboard.sh && sh scripts/check-image.sh`
-- [ ] Documentation updated
-- [ ] No secrets, live hostnames, or customer data included
+- [ ] `sh scripts/check-all.sh --full` (or note which gates ran and which could not run)
+- [ ] Documentation updated following [docs/AGENTS.md](docs/AGENTS.md)
+- [ ] No secrets, live hostnames, stale branding, or customer data included

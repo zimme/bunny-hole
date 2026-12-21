@@ -1,6 +1,6 @@
 # Agent instructions
 
-Bunny Hole is a security-sensitive reverse tunnel. The runtime is written in Rust.
+Carrothole is a security-sensitive reverse tunnel. The runtime is written in Rust.
 This file is the canonical instruction source for all coding agents.
 
 ## Agent workflow
@@ -16,8 +16,8 @@ Task-specific skills are discoverable under `.agents/skills/`:
 
 | Skill | Perspective / when to load |
 | --- | --- |
-| `bunny-hole` | Consumer usage: exposing local HTTP/TCP/UDP services, webhooks, or Compose/K8s routes on an existing host |
-| `bunny-hole-setup` | Operator/deployment agent: deploying, adopting, reviewing, or auditing a released host template |
+| `carrothole` | Consumer usage: exposing local HTTP/TCP/UDP services, webhooks, or Compose/K8s routes on an existing host |
+| `carrothole-setup` | Operator/deployment agent: deploying, adopting, reviewing, or auditing a released host template |
 | `bunny-deployment` | Maintainer: changing this repo's deployment template, provider usage, or release pipeline |
 | `tunnel-protocol` | Maintainer: changing Rust host/connector, wire protocol, crypto, routing, or dashboard |
 | `github-actions` | Maintainer: changing CI, release, or security workflows |
@@ -29,7 +29,7 @@ and update affected documentation in the same change. Do not weaken a failing ch
 make a change pass.
 
 Before changing tunnel placement, read the
-[Bunny Hole routing decision](docs/decisions/bunny-hole-edge-routing.md).
+[Carrothole routing decision](docs/decisions/carrothole-edge-routing.md).
 Read the architectural decisions in `docs/decisions/` (especially the
 [runtime decision](docs/decisions/rust-runtime.md)) and the contracts in
 [architecture](docs/architecture.md), [protocol](docs/protocol.md), and
@@ -38,21 +38,15 @@ Link behavior evidence when completing work.
 
 ## Code map and validation
 
-- src/ holds the library, host and CLI. dashboard/ is embedded in the host.
-- Read docs/architecture.md, docs/protocol.md and docs/threat-model.md for trust boundaries.
-- See docs/development.md for the pinned toolchain and checks. Run focused cargo test
-  --locked tests, then sh scripts/check-rust.sh, sh scripts/check-javascript.sh,
-  sh scripts/check-product.sh, sh scripts/check-workflows.sh,
-  sh scripts/check-secrets.sh, python3 tests/test_release_inputs.py,
-  python3 tests/test_installers.py, python3 tests/test_package_manifests.py, and
-  sh scripts/check-image.sh.
-  Run sh scripts/check-supply-chain.sh for dependency changes.
+- `src/` holds the library, host, and CLI. `dashboard/` is embedded in the host.
+- Read [docs/architecture.md](docs/architecture.md), [docs/protocol.md](docs/protocol.md), and [docs/threat-model.md](docs/threat-model.md) for trust boundaries, and [docs/AGENTS.md](docs/AGENTS.md) before editing docs.
+- See [docs/development.md](docs/development.md) for the pinned toolchain and individual checks. Run focused `cargo test --locked` tests, then `sh scripts/check-all.sh` (or `sh scripts/check-all.sh --full` before release/PR; `--fast` skips Rust/image/supply-chain).
 - Keep per-worktree Compose resources isolated and use random loopback ports for tests.
-- Check docs/versioning.md before changing public APIs or releases.
+- Check [docs/versioning.md](docs/versioning.md) before changing public APIs or releases.
 
 ## Invariants
 
-- Keep the public product name **Bunny Hole**.
+- Keep the public product name **Carrothole**.
 - Preserve one region, one host instance, and one active connector per enrollment.
 - Do not claim multi-region, multi-replica, or end-to-end HTTP/2 support. Application
   WebSocket, TCP, and UDP routes are disabled by default and require explicit host

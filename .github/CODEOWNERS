@@ -1,0 +1,8 @@
+# Security gates, governance, and copyable deployment surfaces.
+/.github/workflows/ @zimme
+/scripts/ @zimme
+/deny.toml @zimme
+/templates/bunny-deployment/ @zimme
+/AGENTS.md @zimme
+/docs/AGENTS.md @zimme
+/.agents/skills/ @zimme
