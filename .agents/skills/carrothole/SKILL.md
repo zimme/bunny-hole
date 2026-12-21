@@ -1,6 +1,6 @@
 ---
 name: carrothole
-description: Expose local HTTP, TCP, or UDP services through Carrothole for webhooks (e.g. 46elks, Stripe), dev APIs, homelab services, or declarative Docker Compose / Kubernetes deployments.
+description: Expose local HTTP, TCP, or UDP services through Carrothole for webhooks, dev APIs, homelab services, or declarative Docker Compose / Kubernetes deployments.
 ---
 
 # Using Carrothole (AI-agent guide)
@@ -36,7 +36,7 @@ carrothole status --json
 Use `--wait --json` so the CLI automatically waits for DNS/TLS provisioning (and starts approved persistent routes) before returning:
 
 ```sh
-# Temporary HTTP webhook / API (e.g., 46elks, Stripe, mobile testing)
+# Temporary HTTP webhook or API preview
 carrothole http 3000 --name webhook-test --wait --json
 
 # Persistent HTTP service

@@ -18,6 +18,12 @@ Cursor, GitHub Copilot, Gemini CLI, etc.) and paste a prompt:
 2. **Expose a local service (once your host is live):**
    > "Expose local port `3000` as `api.<domain>` using Carrothole (`https://github.com/zimme/carrothole`)."
 
+To install the skills directly into your coding agent ahead of time:
+
+```sh
+npx skills add zimme/carrothole
+```
+
 The agent picks up [`AGENTS.md`](AGENTS.md) and the matching skill
 ([`carrothole-setup`](.agents/skills/carrothole-setup/SKILL.md) or
 [`carrothole`](.agents/skills/carrothole/SKILL.md)) from the repository, or offline CLI
@@ -77,10 +83,25 @@ irm https://raw.githubusercontent.com/zimme/carrothole/main/scripts/install.ps1 
 
 **Package managers (manifests attached to every release):**
 
-- **Homebrew:** `carrothole.rb`
-- **Scoop:** `carrothole.scoop.json`
-- **Winget:** `winget-manifests.tar.gz` (`Zimme.Carrothole`)
-- **Chocolatey:** `chocolatey-package.tar.gz`
+- **Scoop:**
+
+  ```powershell
+  scoop install https://github.com/zimme/carrothole/releases/download/<version>/carrothole.scoop.json
+  ```
+
+- **Winget** (extract `winget-manifests.tar.gz` into `./winget`, with local manifests enabled via `winget settings --enable LocalManifestFiles`):
+
+  ```powershell
+  winget install --manifest ./winget
+  ```
+
+- **Chocolatey** (extract `chocolatey-package.tar.gz` and run in that directory):
+
+  ```powershell
+  choco pack carrothole.nuspec && choco install carrothole --source . -y
+  ```
+
+- **Homebrew:** `carrothole.rb` is attached to every release for a local or custom tap (Homebrew 7 requires formulas to live in a tap).
 
 **Docker & Kubernetes (multi-arch `linux/amd64` + `linux/arm64`):**
 
@@ -129,27 +150,19 @@ carrothole http 3000 --name api --wait --json
 
 Run `carrothole stop <request-id>` to release the route.
 
-## Start here by role
+## Security model
 
-| Perspective | Goal | Entry point |
-| --- | --- | --- |
-| **Tunnel consumer** (AI agent, dev, homelab, app team) | Expose a local port, webhook, Compose stack, or Kubernetes route through an existing host | [`.agents/skills/carrothole/SKILL.md`](.agents/skills/carrothole/SKILL.md), [Install the CLI](#2-install-the-cli), [controllers](docs/controllers.md) |
-| **Host operator / team admin** (human or deployment agent) | Deploy/upgrade a Carrothole host, configure DNS/TLS, manage team passkeys, or back up state | [`.agents/skills/carrothole-setup/SKILL.md`](.agents/skills/carrothole-setup/SKILL.md), [deployment](docs/deployment.md), [agent-assisted deployment](docs/agent-assisted-deployment.md), [operations](docs/operations.md) |
-| **Contributor / maintainer** (coding agent or dev) | Modify Rust code, dashboard, CI, release workflow, or deployment template | [`AGENTS.md`](AGENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md), [development](docs/development.md) |
-| **Security reviewer / auditor** | Review trust boundaries, PQ cryptography, wire protocol, and supply chain | [architecture](docs/architecture.md), [protocol](docs/protocol.md), [threat model](docs/threat-model.md) |
+Carrothole runs on a single Bunny Magic Container with hybrid post-quantum security
+(`X25519MLKEM768` TLS 1.3 key exchange, legacy TLS 1.0/1.1 disabled, and hybrid
+`Ed25519 + ML-DSA-65` identities and signatures), exact-host HTTPS with SSE,
+zero-downtime atomic persistent HTTP origin replacement, opted-in WebSocket, TCP, and UDP
+routes, persistent HTTP recovery, declarative Compose and Kubernetes Gateway API
+controllers, team multi-passkey management in the dashboard, and optional scoped
+integrated Bunny DNS/HTTPS (`ForceSSL=true`).
 
-**Security model.** Carrothole runs on a single Bunny Magic Container with hybrid
-post-quantum security (`X25519MLKEM768` TLS 1.3 key exchange, legacy TLS 1.0/1.1
-disabled, and hybrid `Ed25519 + ML-DSA-65` identities and signatures), exact-host HTTPS
-with SSE, zero-downtime atomic persistent HTTP origin replacement, opted-in WebSocket,
-TCP, and UDP routes, persistent HTTP recovery, declarative Compose and Kubernetes
-Gateway API controllers, team multi-passkey management in the dashboard, and optional
-scoped integrated Bunny DNS/HTTPS (`ForceSSL=true`).
+## Documentation
 
-## Further reading
-
-- [Configuration](docs/configuration.md) and [deployment](docs/deployment.md)
-- [Controllers](docs/controllers.md), [operations](docs/operations.md), and [provisioning](docs/provisioning.md)
-- [Architecture](docs/architecture.md), [protocol](docs/protocol.md), and [threat model](docs/threat-model.md)
-- [Development](docs/development.md) and [versioning](docs/versioning.md)
-- [Security reporting](SECURITY.md) and [licenses](THIRD_PARTY_NOTICES.md)
+- **Deploy & operate:** [deployment](docs/deployment.md), [configuration](docs/configuration.md), [operations](docs/operations.md), [provisioning](docs/provisioning.md), [agent-assisted deployment](docs/agent-assisted-deployment.md), [`carrothole-setup` skill](.agents/skills/carrothole-setup/SKILL.md)
+- **Use & automate:** [controllers](docs/controllers.md) (Docker Compose & Kubernetes), [`carrothole` skill](.agents/skills/carrothole/SKILL.md)
+- **Architecture & security:** [architecture](docs/architecture.md), [protocol](docs/protocol.md), [threat model](docs/threat-model.md), [security reporting](SECURITY.md)
+- **Contribute:** [`AGENTS.md`](AGENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md), [development](docs/development.md), [versioning](docs/versioning.md), [licenses](THIRD_PARTY_NOTICES.md)
