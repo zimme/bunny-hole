@@ -150,12 +150,25 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          push_image() {
+            local ref="$1" attempt output
+            for attempt in 1 2 3; do
+              if output="$(docker push "$ref" 2>&1)"; then
+                printf '%s\n' "$output"
+                return 0
+              fi
+              echo "docker push $ref failed (attempt $attempt/3):" >&2
+              printf '%s\n' "$output" >&2
+              if [ "$attempt" -lt 3 ]; then sleep 5; fi
+            done
+            return 1
+          }
           docker tag "$host_id" "$HOST_IMAGE:$TAG"
           docker tag "$connector_id" "$CONNECTOR_IMAGE:$TAG-linux-amd64"
           docker tag "$connector_arm64_id" "$CONNECTOR_IMAGE:$TAG-linux-arm64"
-          host_push="$(docker push "$HOST_IMAGE:$TAG")"
-          amd64_push="$(docker push "$CONNECTOR_IMAGE:$TAG-linux-amd64")"
-          arm64_push="$(docker push "$CONNECTOR_IMAGE:$TAG-linux-arm64")"
+          host_push="$(push_image "$HOST_IMAGE:$TAG")"
+          amd64_push="$(push_image "$CONNECTOR_IMAGE:$TAG-linux-amd64")"
+          arm64_push="$(push_image "$CONNECTOR_IMAGE:$TAG-linux-arm64")"
           host_digest="$(printf '%s\n' "$host_push" | awk '/digest:/ {print $3; exit}')"
           connector_amd64_digest="$(printf '%s\n' "$amd64_push" | awk '/digest:/ {print $3; exit}')"
           connector_arm64_digest="$(printf '%s\n' "$arm64_push" | awk '/digest:/ {print $3; exit}')"
