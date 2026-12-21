@@ -11,19 +11,19 @@ template), then install the CLI on developer machines or sidecars to expose serv
 ## Quick start with AI
 
 Open any coding agent that supports `AGENTS.md` and `.agents/skills/` (Claude Code, Codex,
-Cursor, GitHub Copilot, Gemini CLI, etc.) and paste a prompt. Keep secrets out of the
-agent context; complete private login, credential, and approval steps yourself.
+Cursor, GitHub Copilot, Gemini CLI, etc.) and paste a prompt:
 
 1. **Set up your host (start in an empty folder):**
-   > "Set up a Carrothole host for `<domain>` in region `<REGION>` following `https://github.com/zimme/carrothole` (`.agents/skills/carrothole-setup/SKILL.md`). Download and attest-verify `carrothole-deployment.tar.gz`, scaffold a separate private deployment repository, check if Bunny CLI is installed (ask before installing it if missing, and let me handle login privately), use Bunny Storage S3 state (or HCP Terraform), and pause before every live step."
+   > "Set up a Carrothole host for `<domain>` in region `<REGION>` using `https://github.com/zimme/carrothole`."
 2. **Expose a local service (once your host is live):**
-   > "Use Carrothole (`https://github.com/zimme/carrothole`, `.agents/skills/carrothole/SKILL.md`) to expose local port `3000` as `api.<domain>`. Install the CLI if missing (with attestation verification), use `--json` and `--wait`, and pause if pairing or passkey approval is needed."
+   > "Expose local port `3000` as `api.<domain>` using Carrothole (`https://github.com/zimme/carrothole`)."
 
-For agents without the repo checked out, the CLI provides offline structured guidance via
-`carrothole instructions --json`.
-
-See [agent-assisted deployment](docs/agent-assisted-deployment.md) for the exact
-human/agent safety boundary.
+The agent picks up [`AGENTS.md`](AGENTS.md) and the matching skill
+([`carrothole-setup`](.agents/skills/carrothole-setup/SKILL.md) or
+[`carrothole`](.agents/skills/carrothole/SKILL.md)) from the repository, or offline CLI
+guidance via `carrothole instructions --json`. Keep secrets out of the agent context and
+complete private login, credential, and approval steps yourself (see
+[agent-assisted deployment](docs/agent-assisted-deployment.md)).
 
 ## Quick start without AI
 
