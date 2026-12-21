@@ -1,13 +1,13 @@
 //! R02 behavior tests: real loopback QUIC with generated ephemeral certificates. No
 //! network, DNS, Compose or Bunny credentials. A05 is replaced by synthetic admissions.
 
-use bunny_hole::Endpoint;
-use bunny_hole::quic::{
+use carrothole::Endpoint;
+use carrothole::quic::{
     AdmittedSession, CancelTrigger, CurrentGeneration, PendingConnection, QuicConnector, QuicError,
     QuicListener, QuicOptions, QuicSession, ServerTls, StreamBudget, TrustRoot, cancel_pair,
 };
-use bunny_hole::stream::{ReliableSession, ReliableStream, StreamError};
-use bunny_hole::transport::{
+use carrothole::stream::{ReliableSession, ReliableStream, StreamError};
+use carrothole::transport::{
     AdmitError, Capabilities, CloseReason, Generation, Limits, LimitsConfig, RouteId, RouteLease,
     SessionId, Transport,
 };

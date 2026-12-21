@@ -9,7 +9,7 @@ a minor version. Patch is always zero.
 
 ## Report a vulnerability
 
-Use GitHub private vulnerability reporting for `zimme/bunny-hole`. If it is unavailable,
+Use GitHub private vulnerability reporting for `zimme/carrothole`. If it is unavailable,
 contact the maintainer through the private contact method on their GitHub profile. Do
 not open a public issue, include live credentials or captured user traffic, probe
 systems you do not own, or retain other people's data.
@@ -24,7 +24,7 @@ attaching them.
 
 ## Operator responsibilities
 
-Bunny Hole provides an authenticated outbound tunnel; it does not authenticate public
+Carrothole provides an authenticated outbound tunnel; it does not authenticate public
 viewers. Keep origin application authorization enabled, grant only exact required
 hostnames, retain connector loopback defaults, and expose private networks only per
 route. Use one Magic Container region and one instance. Pin OCI images by release

@@ -1,4 +1,4 @@
-//! Signed public discovery descriptor served at `/.well-known/bunny-hole`.
+//! Signed public discovery descriptor served at `/.well-known/carrothole`.
 //!
 //! The host serves exactly the bytes returned by [`Descriptor::sign`] with content
 //! type [`CONTENT_TYPE`]. Socket and TLS serving belong to A07; this module only
@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! descriptor = payload signature[3373]
-//! payload    = str("bunny-hole/descriptor/v2") u16(protocol_version)
+//! payload    = str("carrothole/descriptor/v2") u16(protocol_version)
 //!              str(management_origin) host_key[1984]
 //!              u8(endpoint_count) endpoint*
 //! endpoint   = u8(transport: 1 = QUIC, 2 = WSS) str(authority)
@@ -35,9 +35,9 @@ use super::{HostIdentity, PUBLIC_KEY_LEN, PublicKey, SIGNATURE_LEN, Signature, p
 pub const PROTOCOL_VERSION: u16 = 2;
 pub const MAX_DESCRIPTOR_BYTES: usize = 8192;
 pub const MAX_ENDPOINTS: usize = 8;
-pub const CONTENT_TYPE: &str = "application/vnd.bunny-hole.descriptor";
-const TAG: &[u8] = b"bunny-hole/descriptor/v2";
-const WELL_KNOWN: &str = "/.well-known/bunny-hole";
+pub const CONTENT_TYPE: &str = "application/vnd.carrothole.descriptor";
+const TAG: &[u8] = b"carrothole/descriptor/v2";
+const WELL_KNOWN: &str = "/.well-known/carrothole";
 
 /// The shared [`crate::transport::Transport`]; its [`Transport::code`] is the
 /// endpoint byte.

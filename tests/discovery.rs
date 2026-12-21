@@ -1,15 +1,15 @@
-use bunny_hole::discovery::{Discovery, DiscoveryError, DiscoveryFailure};
+use carrothole::discovery::{Discovery, DiscoveryError, DiscoveryFailure};
 
 #[test]
 fn bare_name_uses_management_then_apex_descriptor() {
     let discovery = Discovery::parse("Example.COM").unwrap();
     assert_eq!(
         discovery.primary_url(),
-        "https://bunny-hole.example.com/.well-known/bunny-hole"
+        "https://carrothole.example.com/.well-known/carrothole"
     );
     assert_eq!(
         discovery.fallback_after(DiscoveryFailure::AuthoritativeNxDomain),
-        Some("https://example.com/.well-known/bunny-hole")
+        Some("https://example.com/.well-known/carrothole")
     );
 }
 
@@ -22,7 +22,7 @@ fn explicit_origin_and_pinned_origin_have_one_candidate() {
     ] {
         assert_eq!(
             discovery.primary_url(),
-            "https://example.com:443/.well-known/bunny-hole"
+            "https://example.com:443/.well-known/carrothole"
         );
         assert_eq!(
             discovery.fallback_after(DiscoveryFailure::AuthoritativeNxDomain),
@@ -36,7 +36,7 @@ fn fallback_is_permitted_only_for_authoritative_nxdomain() {
     let discovery = Discovery::parse("example.com").unwrap();
     assert_eq!(
         discovery.fallback_after(DiscoveryFailure::AuthoritativeNxDomain),
-        Some("https://example.com/.well-known/bunny-hole")
+        Some("https://example.com/.well-known/carrothole")
     );
     for failure in [
         DiscoveryFailure::NoAddress,
@@ -61,7 +61,7 @@ fn validates_domain_label_and_prefixed_total_lengths() {
         Err(DiscoveryError::InvalidOrigin)
     );
 
-    // The 11-byte "bunny-hole." prefix leaves 242 bytes for the apex.
+    // The 11-byte "carrothole." prefix leaves 242 bytes for the apex.
     let max_apex = format!(
         "{}.{}.{}.{}",
         "a".repeat(63),

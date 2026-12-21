@@ -5,9 +5,9 @@ services:
       dockerfile: Dockerfile
     init: true
     volumes:
-      - .:/workspaces/bunny-hole:cached
+      - .:/workspaces/carrothole:cached
       - cargo-home:/cargo-home
-    working_dir: /workspaces/bunny-hole
+    working_dir: /workspaces/carrothole
     command: sleep infinity
 
 volumes:

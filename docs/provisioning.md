@@ -17,23 +17,23 @@ Bunny CLI or second deployment is needed for integrated publication.
 3. Set the following host environment variables using your resource IDs.
 
 ```sh
-BUNNY_HOLE_DOMAIN=example.com
-BUNNY_HOLE_TRUSTED_HTTP_ZONE=example.com
-BUNNY_HOLE_PROVISION_DNS_ZONE_ID=123
-BUNNY_HOLE_PROVISION_PULL_ZONE_ID=456
-BUNNY_HOLE_PROVISION_DNS_TARGET=example.b-cdn.net
+CARROTHOLE_DOMAIN=example.com
+CARROTHOLE_TRUSTED_HTTP_ZONE=example.com
+CARROTHOLE_PROVISION_DNS_ZONE_ID=123
+CARROTHOLE_PROVISION_PULL_ZONE_ID=456
+CARROTHOLE_PROVISION_DNS_TARGET=example.b-cdn.net
 ```
 
-Supply exactly one credential privately. Prefer `BUNNY_HOLE_PROVISION_API_KEY_FILE`
+Supply exactly one credential privately. Prefer `CARROTHOLE_PROVISION_API_KEY_FILE`
 pointing to an absolute, owner-only 0600 regular file preloaded for UID 65532.
-Alternatively set `BUNNY_HOLE_PROVISION_API_KEY` through private runtime configuration.
+Alternatively set `CARROTHOLE_PROVISION_API_KEY` through private runtime configuration.
 Anyone with access to container settings or Terraform state may be able to read an
 environment value. Never put it in a tracked file, agent input, CLI arguments,
-Terraform or logs. Leave `BUNNY_HOLE_PROVISION_PUBLIC_KEY` unset.
+Terraform or logs. Leave `CARROTHOLE_PROVISION_PUBLIC_KEY` unset.
 
 4. Approve the trusted HTTP zone in **Devices**. Existing approvals retain their
-   terms. Run `bunny-hole http 3000 --name demo` with the connector running.
-   Check `bunny-hole status <request-id>` until serving. Then test
+   terms. Run `carrothole http 3000 --name demo` with the connector running.
+   Check `carrothole status <request-id>` until serving. Then test
    `https://demo.example.com` with a known response from your local app.
 
 ## What happens

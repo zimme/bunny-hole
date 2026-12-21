@@ -6,8 +6,8 @@ Accepted on 2026-12-12 for a new project with no deployed users.
 
 One developer may run several CLI tunnels alongside an API server. Compose and
 Kubernetes can change individual routes while other services are streaming. The
-[Compose controller](https://github.com/zimme/bunny-hole/blob/dc85f84/apps/compose/controller.ts) replaces its FRP child when the
-route set changes. The [library](https://github.com/zimme/bunny-hole/blob/dc85f84/apps/connector/library.ts) also requires a
+[Compose controller](https://github.com/zimme/carrothole/blob/dc85f84/apps/compose/controller.ts) replaces its FRP child when the
+route set changes. The [library](https://github.com/zimme/carrothole/blob/dc85f84/apps/connector/library.ts) also requires a
 separate executable. These boundaries complicate independent route lifetimes and
 packaging.
 
@@ -16,7 +16,7 @@ packaging.
 Build the new host and connector in Rust without FRP. Own admission, route changes,
 stream cancellation, datagram associations and disconnect cleanup. Use maintained
 libraries for TLS, QUIC, WebSocket and HTTP. Keep the
-[single socket owner](bunny-hole-edge-routing.md) in one Magic Container instance and
+[single socket owner](carrothole-edge-routing.md) in one Magic Container instance and
 one region with durable identity and SQLite policy.
 
 Use Bunny CDN for management and web traffic. Design for HTTP, TCP and UDP from the

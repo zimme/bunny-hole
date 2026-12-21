@@ -1,11 +1,11 @@
 # Provisioning boundary, ownership and permissions
 
-This is the provisioning contract for the Bunny Hole deployment template. Claims that depend on
+This is the provisioning contract for the Carrothole deployment template. Claims that depend on
 Bunny's live behavior carry a status. **VERIFIED (2026-12-12)** rows were exercised in
 an authorized live probe on a Bunny trial account: a throwaway Magic Containers app with
 the template's resource shape (one region, autoscaling 1/1, two CDN endpoints, one
 volume) running a public `nginx` image, a dedicated test DNS zone plus a second probe
-zone, and scoped keys created through the API and deleted afterwards. The Bunny Hole
+zone, and scoped keys created through the API and deleted afterwards. The Carrothole
 host itself was not exercised. Rows still marked **UNVERIFIED** were not exercised.
 Nothing here authorizes a live operation.
 
@@ -17,7 +17,7 @@ Nothing here authorizes a live operation.
   at `/data`; the host state directory is `/data/state`.
 - Two separate endpoints: management/WSS on container port 8080 and exact public
   application traffic on 8081, each with its own Pull Zone. The management hostname is
-  `bunny-hole.<domain>`; `application_hostnames` contains only exact application names
+  `carrothole.<domain>`; `application_hostnames` contains only exact application names
   and may not include the management hostname. No separate connector hostname exists.
 - `/healthz` probes and operational settings (JSON logs, request timeout) are
   Terraform-owned container configuration, not public routing inputs.
@@ -58,14 +58,14 @@ workflow references a worker credential or a credential variable is declared.
    contains the key as credential material.
 4. Commit the public inputs in the [deployment README](README.md#automatic-http-hostname-provisioning)
    and use the protected full plan and apply. Terraform supplies
-   `BUNNY_HOLE_PROVISION_DNS_ZONE_ID`, `BUNNY_HOLE_PROVISION_PULL_ZONE_ID`,
-   `BUNNY_HOLE_PROVISION_DNS_TARGET`, and `BUNNY_HOLE_TRUSTED_HTTP_ZONE`
-   together with `BUNNY_HOLE_PROVISION_API_KEY_FILE=/data/provision-api-key`.
+   `CARROTHOLE_PROVISION_DNS_ZONE_ID`, `CARROTHOLE_PROVISION_PULL_ZONE_ID`,
+   `CARROTHOLE_PROVISION_DNS_TARGET`, and `CARROTHOLE_TRUSTED_HTTP_ZONE`
+   together with `CARROTHOLE_PROVISION_API_KEY_FILE=/data/provision-api-key`.
    Confirm host readiness and an owner-approved test hostname before treating the
    setup as verified. Leave the feature disabled until the private file is in place.
 
 Bunny documents [manual environment settings](https://bunny.net/docs/magic-containers/environment-variables)
-as name/value pairs. Adding a literal `BUNNY_HOLE_PROVISION_API_KEY` to that list on a
+as name/value pairs. Adding a literal `CARROTHOLE_PROVISION_API_KEY` to that list on a
 Terraform-managed app risks provider refresh copying the value into state or planning a
 configuration change that removes it. No provider-managed secret reference has been
 verified for this template. The standard [Bunny console](https://bunny.net/docs/magic-containers/console)
@@ -73,7 +73,7 @@ requires a shell and the released host image is distroless. The template supplie
 private file upload path. If your Magic Containers environment has no approved way to
 preload the file, keep integrated mode disabled here. Outside Terraform, a host
 running under a supervisor with private secret injection can supply
-`BUNNY_HOLE_PROVISION_API_KEY` directly instead of the file variable.
+`CARROTHOLE_PROVISION_API_KEY` directly instead of the file variable.
 
 Rotate by privately replacing the key file with the same ownership and mode, then
 restarting the host and confirming provisioning works before revoking the old key.
@@ -92,7 +92,7 @@ public key and delegated zone to the host.
 host --(authenticated, versioned intent)--> queue/API --> worker --> Bunny API
 ```
 
-Intent (JSON, `bunny-hole-provision/v1`): `intentId` (idempotency key), `operation`
+Intent (JSON, `carrothole-provision/v1`): `intentId` (idempotency key), `operation`
 (`ensure-hostname` | `release-hostname`), `hostname`, `grantRevision`, `routeRevision`,
 `sessionGeneration`. Rejected by the worker: any field naming a provider operation,
 zone, record ID, credential or URL; hostnames outside `worker_dns_zone_domain`; the
@@ -116,7 +116,7 @@ unknown. Results returned to the host contain status and non-secret IDs only.
 | Pull Zone hostnames and managed TLS (listed names)        | Terraform                           | `prevent_destroy`                                                             | **VERIFIED** via API: hostname add, managed TLS, force SSL; provider resource path **UNVERIFIED** |
 | DNS records in `dns_zone_domain` (optional)               | Terraform                           | `prevent_destroy`                                                             | Verified by static test                                                                           |
 | Management and application hostnames/records | Terraform (reserved)                | as above; excluded from worker zone by precondition                           | Verified by Terraform test                                                                        |
-| Dynamic exact DNS records and hostnames for integrated provisioning | Bunny Hole host | Ownership evidence; conflicting resources require operator review | Live hosted behavior **UNVERIFIED** |
+| Dynamic exact DNS records and hostnames for integrated provisioning | Carrothole host | Ownership evidence; conflicting resources require operator review | Live hosted behavior **UNVERIFIED** |
 | DNS records inside `worker_dns_zone_domain`               | Provisioning worker (ledger-backed) | Worker ledger ownership check; Terraform excludes the zone from `dns_records` | Separate worker deployment is operator-managed                                                                 |
 | Worker-created application hostnames/TLS                  | Provisioning worker                 | Ledger ownership check                                                        | Worker deployment is operator-managed; permission **VERIFIED** (see residual authority)                           |
 | Terraform state                                           | Operator-held backend               | Backend access control; never an artifact                                     | Human-configured                                                                                  |

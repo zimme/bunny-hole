@@ -7,5 +7,5 @@ repo_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 if [ -z "${COMPOSE_PROJECT_NAME:-}" ] &&
   ! grep -Eq '^[[:space:]]*COMPOSE_PROJECT_NAME=' "$repo_dir/.env" 2>/dev/null; then
   path_hash=$(printf '%s' "$repo_dir" | git hash-object --stdin | cut -c 1-12)
-  printf '\nCOMPOSE_PROJECT_NAME=bunny-hole-%s\n' "$path_hash" >> "$repo_dir/.env"
+  printf '\nCOMPOSE_PROJECT_NAME=carrothole-%s\n' "$path_hash" >> "$repo_dir/.env"
 fi

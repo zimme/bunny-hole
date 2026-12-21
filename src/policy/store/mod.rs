@@ -463,7 +463,7 @@ mod tests {
     /// in-transaction recheck, even though its request and digest are unchanged.
     #[test]
     fn a_substituted_decision_fails_the_recheck() {
-        let dir = std::env::temp_dir().join(format!("bunny-hole-a04-unit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("carrothole-a04-unit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut state = open_host_state(
             &dir.join("state"),
@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn refused_grant_inserts_name_their_rule() {
         let dir =
-            std::env::temp_dir().join(format!("bunny-hole-a04-refusal-{}", std::process::id()));
+            std::env::temp_dir().join(format!("carrothole-a04-refusal-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut state = open_host_state(
             &dir.join("state"),

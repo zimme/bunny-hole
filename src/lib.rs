@@ -1,4 +1,4 @@
-//! Bunny Hole runtime components for device enrollment, durable route policy,
+//! Carrothole runtime components for device enrollment, durable route policy,
 //! authenticated transport and forwarding. The small policy model below remains
 //! independent of the store and network adapters.
 #![forbid(unsafe_code)]

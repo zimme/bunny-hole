@@ -2,18 +2,18 @@
 //! ephemeral certificates. No network, DNS, Compose or Bunny credentials. A05 is replaced
 //! by synthetic admissions.
 
-use bunny_hole::Endpoint;
-use bunny_hole::quic::{
+use carrothole::Endpoint;
+use carrothole::quic::{
     AdmittedSession, CancelTrigger, CurrentGeneration, QuicConnector, QuicError, QuicOptions,
     StreamBudget, TrustRoot as QuicTrustRoot, cancel_pair,
 };
-use bunny_hole::session::HandshakeError;
-use bunny_hole::stream::{ReliableSession, ReliableStream, StreamError};
-use bunny_hole::transport::{
+use carrothole::session::HandshakeError;
+use carrothole::stream::{ReliableSession, ReliableStream, StreamError};
+use carrothole::transport::{
     AdmitError, Capabilities, CapabilityError, CloseReason, Generation, Limits, LimitsConfig,
     RouteId, RouteLease, SessionId, Transport,
 };
-use bunny_hole::wss::{
+use carrothole::wss::{
     self, FailureClass, Identity, ManagementAuthority, PendingConnection, Selection, ServerTls,
     TrustRoot, WssConnector, WssError, WssListener, WssOptions, WssSession, WssStream,
     classify_quic, classify_stream, classify_wss, effective_stream_cap, select_after_quic,
@@ -490,7 +490,7 @@ async fn wrong_authority_origin_path_and_subprotocol_are_refused() {
         400
     );
     assert_eq!(
-        status(raw_ws(env.addr, &env.pki, &good_uri(), &[], Some("bunny-hole.v0")).await),
+        status(raw_ws(env.addr, &env.pki, &good_uri(), &[], Some("carrothole.v0")).await),
         400
     );
 
@@ -1007,9 +1007,9 @@ async fn real_quic_failures_drive_the_selection() {
     );
 
     // A rejected certificate never falls back, even though WSS is reachable.
-    let server = bunny_hole::quic::QuicListener::bind_loopback(
+    let server = carrothole::quic::QuicListener::bind_loopback(
         0,
-        &bunny_hole::quic::ServerTls::from_der(vec![p.cert.clone()], p.key.clone()).unwrap(),
+        &carrothole::quic::ServerTls::from_der(vec![p.cert.clone()], p.key.clone()).unwrap(),
         limits,
         StreamBudget::host(&limits),
         QuicOptions::default(),
@@ -1549,7 +1549,7 @@ async fn serve_one_session(
             .await
             .unwrap();
         let mut config = (*raw_client_config(&env.pki)).clone();
-        config.alpn_protocols = vec![b"bunny-hole-inner.v1".to_vec()];
+        config.alpn_protocols = vec![b"carrothole-inner.v1".to_vec()];
         let mut tls = rustls::ClientConnection::new(
             Arc::new(config),
             ServerName::try_from("localhost").unwrap(),
@@ -2100,9 +2100,9 @@ async fn a_quic_host_close_with_a_decision_never_selects_the_fallback() {
         (CloseReason::Unavailable, Selection::Wss),
     ] {
         let p = pki();
-        let server = bunny_hole::quic::QuicListener::bind_loopback(
+        let server = carrothole::quic::QuicListener::bind_loopback(
             0,
-            &bunny_hole::quic::ServerTls::from_der(vec![p.cert.clone()], p.key.clone()).unwrap(),
+            &carrothole::quic::ServerTls::from_der(vec![p.cert.clone()], p.key.clone()).unwrap(),
             limits,
             StreamBudget::host(&limits),
             QuicOptions::default(),

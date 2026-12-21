@@ -1,6 +1,6 @@
-# Deploying Bunny Hole
+# Deploying Carrothole
 
-Use one Magic Container in one region. Pin a published `ghcr.io/zimme/bunny-hole-host`
+Use one Magic Container in one region. Pin a published `ghcr.io/zimme/carrothole-host`
 image by digest and record the matching version. Evaluation releases (`-rc.N`) require
 explicit opt-in (`allow_release_candidate=true`). Use the
 [deployment template](../templates/bunny-deployment/README.md) (Terraform or OpenTofu
@@ -12,9 +12,9 @@ AI agent. Never mount an older product's database.
 1. Complete [owner bootstrap](rfcs/0002-owner-bootstrap.md) in a private terminal.
    Place only the 64-hex `owner_public_key` commitment in the host configuration.
    Preserve the private state volume.
-2. Route `bunny-hole.example.com` to management port 8080. Enable WebSocket upgrades,
+2. Route `carrothole.example.com` to management port 8080. Enable WebSocket upgrades,
    preserve Host, disable caching, disable legacy TLS 1.0/1.1 (`tls_support = []`), and
-   verify `/healthz` and `/.well-known/bunny-hole`.
+   verify `/healthz` and `/.well-known/carrothole`.
 3. Route each exact application hostname to a separate CDN endpoint on 8081.
    Preserve Host, disable caching and retries, disable legacy TLS 1.0/1.1, and provision
    DNS and HTTPS for each name. Confirm that management paths are unavailable here.

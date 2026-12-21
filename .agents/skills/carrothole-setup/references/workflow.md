@@ -1,6 +1,6 @@
 # Consumer setup workflow
 
-This reference is the detailed procedure for the `bunny-hole-setup` skill. It assumes
+This reference is the detailed procedure for the `carrothole-setup` skill. It assumes
 the consumer has a released repository template and has read its own README and
 `docs/deployment-template.md` if present. Provider schemas and Bunny UI names are
 time-sensitive: verify them against the current official documentation before making a
@@ -138,7 +138,7 @@ a general proxy.
 
 Create an exact route to the intended loopback origin, run the documented host check,
 and connect over outbound WSS. Do not expose the connector listener directly. Keep
-application authentication enabled; Bunny Hole authenticates connectors and owners, not
+application authentication enabled; Carrothole authenticates connectors and owners, not
 public viewers.
 
 ## 6. Verify and hand off

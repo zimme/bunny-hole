@@ -295,7 +295,7 @@ async fn handle(
             "text/javascript",
             Bytes::from_static(include_bytes!("../../dashboard/digest.js")),
         ),
-        "/.well-known/bunny-hole" => reply(StatusCode::OK, CONTENT_TYPE, site.descriptor.clone()),
+        "/.well-known/carrothole" => reply(StatusCode::OK, CONTENT_TYPE, site.descriptor.clone()),
         crate::identity::quic_discovery::PATH => match &site.quic_discovery {
             Some(bundle) => reply(
                 StatusCode::OK,
@@ -463,7 +463,7 @@ pub async fn run(config: HostConfig) -> io::Result<()> {
     })
     .await??;
     eprintln!(
-        "Bunny Hole host fingerprint {}",
+        "Carrothole host fingerprint {}",
         crate::identity::host_fingerprint(&state.identity.public_key())
     );
     let mut endpoints = Vec::new();

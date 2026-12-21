@@ -86,9 +86,9 @@ sed 's/if stopping {/if false {/' src/api/server/commands.rs > "$work/src/api/se
 require_failed_test api::server::commands::tests::only_stop_waits_for_a_busy_database_and_the_wait_is_bounded --lib
 cp src/api/server/commands.rs "$work/src/api/server/commands.rs"
 
-sed 's/if executable != "bunny" {/if true {/' src/bin/bunny-hole-provision.rs > "$work/src/bin/bunny-hole-provision.rs"
-require_failed_test unix_app::tests::provider_writes_require_fresh_authority_after_preflight --bin bunny-hole-provision
-cp src/bin/bunny-hole-provision.rs "$work/src/bin/bunny-hole-provision.rs"
+sed 's/if executable != "bunny" {/if true {/' src/bin/carrothole-provision.rs > "$work/src/bin/carrothole-provision.rs"
+require_failed_test unix_app::tests::provider_writes_require_fresh_authority_after_preflight --bin carrothole-provision
+cp src/bin/carrothole-provision.rs "$work/src/bin/carrothole-provision.rs"
 
 sed 's/!dynamic_http \&\& websocket_hosts.contains(name)/websocket_hosts.contains(name)/' src/api/server/application.rs > "$work/src/api/server/application.rs"
 require_failed_test api::server::application::tests::trusted_http_cannot_inherit_a_viewer_websocket_allowlist --lib
@@ -990,7 +990,7 @@ cp src/client/mod.rs "$work/src/client/mod.rs"
 
 sed 's/if !host.eq_ignore_ascii_case(\&route.public_host) {/if false {/' src/http_bridge.rs > "$work/src/http_bridge.rs"
 require_failed_test malformed_or_mismatched_host_authorities_fail_before_origin_connect --test http_bridge
-sed 's/name.starts_with("x-bunny-hole-")/false/' src/http_bridge.rs > "$work/src/http_bridge.rs"
+sed 's/name.starts_with("x-carrothole-")/false/' src/http_bridge.rs > "$work/src/http_bridge.rs"
 require_failed_test streams_sse_and_preserves_application_headers_while_stripping_spoofing --test http_bridge
 sed 's/ \&\& !route.websocket/ \&\& false/' src/http_bridge.rs > "$work/src/http_bridge.rs"
 require_failed_test websocket_requires_an_explicit_route_and_valid_nonce --test http_bridge
@@ -1176,15 +1176,15 @@ cp src/api/server/provision.rs "$work/src/api/server/provision.rs"
 
 # The worker must compare current signed contents, and bound the HTTP reply.
 sed 's/current.contains(expected)/current.iter().any(|entry| entry.intent.id == expected.intent.id)/' \
-  src/bin/bunny-hole-provision.rs > "$work/src/bin/bunny-hole-provision.rs"
-require_failed_test unix_app::tests::authority_requires_the_exact_signed_intent --bin bunny-hole-provision
+  src/bin/carrothole-provision.rs > "$work/src/bin/carrothole-provision.rs"
+require_failed_test unix_app::tests::authority_requires_the_exact_signed_intent --bin carrothole-provision
 sed 's/(body.len() <= MAX_SNAPSHOT_BYTES).then_some(body.len())/Some(body.len())/' \
-  src/bin/bunny-hole-provision.rs > "$work/src/bin/bunny-hole-provision.rs"
-require_failed_test unix_app::tests::snapshot_response_must_be_http_200_and_bounded --bin bunny-hole-provision
+  src/bin/carrothole-provision.rs > "$work/src/bin/carrothole-provision.rs"
+require_failed_test unix_app::tests::snapshot_response_must_be_http_200_and_bounded --bin carrothole-provision
 sed 's/ || meta.mode() \& 0o7777 != 0o600//' \
-  src/bin/bunny-hole-provision.rs > "$work/src/bin/bunny-hole-provision.rs"
-require_failed_test unix_app::tests::identity_read_rejects_non_private_linked_and_malformed_files --bin bunny-hole-provision
-cp src/bin/bunny-hole-provision.rs "$work/src/bin/bunny-hole-provision.rs"
+  src/bin/carrothole-provision.rs > "$work/src/bin/carrothole-provision.rs"
+require_failed_test unix_app::tests::identity_read_rejects_non_private_linked_and_malformed_files --bin carrothole-provision
+cp src/bin/carrothole-provision.rs "$work/src/bin/carrothole-provision.rs"
 
 # Discovery cannot authorize private access or prune on a failed listing.
 sed 's/!private_granted/false/g' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
@@ -1308,9 +1308,9 @@ cp src/controllers/mod.rs "$work/src/controllers/mod.rs"
 sed '/"op":"test","path":"\/metadata\/resourceVersion","value":version/d' src/controllers/status.rs > "$work/src/controllers/status.rs"
 require_failed_test controllers::status::tests::pins_status_write_to_observed_route_and_preserves_other_parents --lib
 cp src/controllers/status.rs "$work/src/controllers/status.rs"
-sed 's/== Some(controllers::status::CONTROLLER_NAME)/!= None/' src/bin/bunny-hole-controller.rs > "$work/src/bin/bunny-hole-controller.rs"
-require_failed_test tests::status_requires_our_class_and_only_patches_status --bin bunny-hole-controller
-cp src/bin/bunny-hole-controller.rs "$work/src/bin/bunny-hole-controller.rs"
+sed 's/== Some(controllers::status::CONTROLLER_NAME)/!= None/' src/bin/carrothole-controller.rs > "$work/src/bin/carrothole-controller.rs"
+require_failed_test tests::status_requires_our_class_and_only_patches_status --bin carrothole-controller
+cp src/bin/carrothole-controller.rs "$work/src/bin/carrothole-controller.rs"
 
 # Busy never grants more time. Only started persistent bindings may reattach.
 sed 's/Some(Reply::BusyV1) => {}/Some(Reply::BusyV1) => registry.forget(\&id),/' src/client/commands.rs > "$work/src/client/commands.rs"

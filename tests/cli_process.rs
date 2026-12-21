@@ -1,8 +1,8 @@
 use std::process::{Command, Output};
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bunny-hole"))
-        .env_remove("BUNNY_HOLE_STATE_DIR")
+    Command::new(env!("CARGO_BIN_EXE_carrothole"))
+        .env_remove("CARROTHOLE_STATE_DIR")
         .args(args)
         .output()
         .unwrap()
@@ -58,7 +58,7 @@ fn login_requires_private_state_before_contacting_the_host() {
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
-            .contains("BUNNY_HOLE_STATE_DIR")
+            .contains("CARROTHOLE_STATE_DIR")
     );
 }
 

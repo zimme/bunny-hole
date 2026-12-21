@@ -236,8 +236,8 @@ mod tests {
     fn tls13_negotiates_hybrid_x25519_mlkem768_by_default() {
         let (der, key) = test_cert();
         let server_cfg =
-            crate::tls_config::server(std::slice::from_ref(&der), &key, b"bh-pq").unwrap();
-        let client_cfg = crate::tls_config::client(&der, b"bh-pq").unwrap();
+            crate::tls_config::server(std::slice::from_ref(&der), &key, b"ch-pq").unwrap();
+        let client_cfg = crate::tls_config::client(&der, b"ch-pq").unwrap();
         let name = ServerName::try_from("pq.example.test").unwrap();
         let mut client = ClientConnection::new(Arc::new(client_cfg), name).unwrap();
         let mut server = ServerConnection::new(Arc::new(server_cfg)).unwrap();
@@ -269,7 +269,7 @@ mod tests {
                 ),
             )
             .unwrap();
-        let client_cfg = crate::tls_config::client(&der, b"bh-pq").unwrap();
+        let client_cfg = crate::tls_config::client(&der, b"ch-pq").unwrap();
         let name = ServerName::try_from("pq.example.test").unwrap();
         let mut client = ClientConnection::new(Arc::new(client_cfg), name).unwrap();
         let mut server = ServerConnection::new(Arc::new(server_cfg)).unwrap();

@@ -5,7 +5,7 @@
 *.plan
 crash.log
 crash.*.log
-bunny-hole-owner.json
+carrothole-owner.json
 *.tfvars*
 # Only these documented examples and the public deployment configuration may be tracked.
 !tfvars.example

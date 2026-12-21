@@ -582,7 +582,7 @@ fn connection_nominees(headers: &HeaderMap) -> Result<Vec<HeaderName>, HttpError
 
 fn is_internal_or_forwarding(name: &HeaderName) -> bool {
     let name = name.as_str();
-    name.starts_with("x-bunny-hole-")
+    name.starts_with("x-carrothole-")
         || name.starts_with("x-forwarded-")
         || name == "forwarded"
         || name == "x-real-ip"

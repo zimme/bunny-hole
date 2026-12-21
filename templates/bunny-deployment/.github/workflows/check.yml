@@ -45,7 +45,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if find . -type f \( -name '*.tfstate*' -o -name '*.tfplan' -o -name '*.plan' -o -name 'crash.log' -o -name 'crash.*.log' -o -name 'bunny-hole-owner.json' -o -name '*.tfvars*' \) ! -path './terraform/tfvars.example' ! -path './terraform/deployment.auto.tfvars.json.example' ! -path './terraform/deployment.auto.tfvars.json' -print -quit | grep -q .; then
+          if find . -type f \( -name '*.tfstate*' -o -name '*.tfplan' -o -name '*.plan' -o -name 'crash.log' -o -name 'crash.*.log' -o -name 'carrothole-owner.json' -o -name '*.tfvars*' \) ! -path './terraform/tfvars.example' ! -path './terraform/deployment.auto.tfvars.json.example' ! -path './terraform/deployment.auto.tfvars.json' -print -quit | grep -q .; then
             echo 'Terraform state, plans, crash logs, owner files, and secret-bearing tfvars must not be committed.' >&2
             exit 1
           fi

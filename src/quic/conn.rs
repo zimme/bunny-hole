@@ -20,7 +20,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{Sleep, timeout};
 
-const EXPORTER_LABEL: &[u8] = b"EXPORTER-bunny-hole-quic-binding-v1";
+const EXPORTER_LABEL: &[u8] = b"EXPORTER-carrothole-quic-binding-v1";
 
 /// Transport parameters derived from validated limits. Windows bound both unread inbound
 /// data and unsent queued data; the peer may open at most the per-session cap of

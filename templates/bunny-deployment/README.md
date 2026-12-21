@@ -1,9 +1,9 @@
-# Bunny Hole deployment repository
+# Carrothole deployment repository
 
-This template declares one released Bunny Hole host on Bunny Magic Containers and keeps
+This template declares one released Carrothole host on Bunny Magic Containers and keeps
 its configuration reviewable in Git. It is a GitHub repository template, not a Bunny
 dashboard-catalog template. It references the upstream host OCI image by both an
-immutable ComVer tag and matching digest; it does not rebuild Bunny Hole.
+immutable ComVer tag and matching digest; it does not rebuild Carrothole.
 
 Start with two public configuration files, then use **Plan deployment** and **Apply
 deployment**. Both workflows call the same `scripts/deployment.sh`; the copied
@@ -15,7 +15,7 @@ The resulting topology is deliberately fixed:
 
 ```mermaid
 flowchart LR
-  Management["https://bunny-hole.example.com<br/>Management + connector WSS"] --> MCDN["Management CDN :443<br/>No cache; WSS enabled"]
+  Management["https://carrothole.example.com<br/>Management + connector WSS"] --> MCDN["Management CDN :443<br/>No cache; WSS enabled"]
   Connector["Outbound connector WSS"] <--> MCDN
   Public["Exact public HTTPS hostname"] --> ACDN["Application CDN :443<br/>No cache; no WebSocket upgrades"]
   subgraph App["One region, one Magic Container instance"]
@@ -41,43 +41,43 @@ and optional linked records in an existing Bunny DNS zone.
 
 ## 1. Create the repository
 
-The release asset `bunny-hole-deployment.tar.gz` contains the template under a top-level
-`bunny-hole-deployment/` directory, plus `LICENSE` and `release.json`. The release manifest
+The release asset `carrothole-deployment.tar.gz` contains the template under a top-level
+`carrothole-deployment/` directory, plus `LICENSE` and `release.json`. The release manifest
 records `version`, `host_image`, and `host_digest`. Download and verify the GitHub artifact
-attestation against `zimme/bunny-hole`, then extract the archive and enter the template
+attestation against `zimme/carrothole`, then extract the archive and enter the template
 directory:
 
 ```sh
 version=VERSION # Replace with the selected published release.
-archive=bunny-hole-deployment.tar.gz
-gh release download "$version" --repo zimme/bunny-hole --pattern "$archive"
-gh attestation verify "$archive" --repo zimme/bunny-hole
+archive=carrothole-deployment.tar.gz
+gh release download "$version" --repo zimme/carrothole --pattern "$archive"
+gh attestation verify "$archive" --repo zimme/carrothole
 mkdir my-deployment
 tar -xzf "$archive" -C my-deployment
-cd my-deployment/bunny-hole-deployment
+cd my-deployment/carrothole-deployment
 bash scripts/setup.sh
 ```
 
 Review the public configuration and use the exact host image tag and digest recorded for
 the selected release.
 
-Copy the complete `bunny-hole-deployment/` directory into a new private repository. Keep
+Copy the complete `carrothole-deployment/` directory into a new private repository. Keep
 `AGENTS.md`, the setup skill, workflows, scripts, provider lockfile, and Terraform files
 together. Protect the consumer's default branch, require the `Check deployment` workflow,
 and require pull requests for changes.
 
 An AI agent may customize public configuration and run offline checks, but it must read
-`AGENTS.md` and `.agents/skills/bunny-hole-setup/SKILL.md` first. Never paste a Bunny
+`AGENTS.md` and `.agents/skills/carrothole-setup/SKILL.md` first. Never paste a Bunny
 API key, state/backend credential, registry token, owner private key, passkey response,
 connector configuration, Kubernetes Secret, Terraform state, or binary plan into an AI
 conversation.
 
 ## 2. Choose and verify a release
 
-Select an existing Bunny Hole `MAJOR.MINOR.0` release and verify its provenance. In a
-separate private terminal, create the owner identity with `bunny-hole owner-init` using a
-private absolute `BUNNY_HOLE_STATE_DIR` on the owner device. See the upstream
-[owner bootstrap procedure](https://github.com/zimme/bunny-hole/blob/main/docs/rfcs/0002-owner-bootstrap.md).
+Select an existing Carrothole `MAJOR.MINOR.0` release and verify its provenance. In a
+separate private terminal, create the owner identity with `carrothole owner-init` using a
+private absolute `CARROTHOLE_STATE_DIR` on the owner device. See the upstream
+[owner bootstrap procedure](https://github.com/zimme/carrothole/blob/main/docs/rfcs/0002-owner-bootstrap.md).
 The command prints only the 64-hex SHA-256 commitment to the hybrid
 `Ed25519 + ML-DSA-65` offline owner key; put that commitment in the Terraform
 configuration as `owner_public_key`. Keep the complete `offline-owner`
@@ -118,9 +118,9 @@ Terraform/OpenTofu locally on the runner with saved plan files while HCP stores 
 locks the state; the `cloud` backend cannot encode that setting.
 
 Supply the application name, region, management hostname (default
-`bunny-hole.example.com`), exact application hostnames, verified release version/digest,
-and owner public key commitment. The management hostname must begin with `bunny-hole.`;
-Terraform sets `BUNNY_HOLE_DOMAIN` to the remaining domain. No separate connector
+`carrothole.example.com`), exact application hostnames, verified release version/digest,
+and owner public key commitment. The management hostname must begin with `carrothole.`;
+Terraform sets `CARROTHOLE_DOMAIN` to the remaining domain. No separate connector
 hostname exists. The other deployment settings have conservative defaults. Replace
 general `REPLACE_WITH` markers, but retain the four `REPLACE_WITH_BOOTSTRAP_*` Pull Zone
 ID/name sentinels until the protected bootstrap workflow records the generated values.
@@ -145,7 +145,7 @@ Magic Containers limitation](PROVISIONING.md#integrated-host-setup). With a comp
 release, choose one of the following:
 
 - Integrated host mode. Set `dns_zone_domain` to the site domain (for example
-  `hole.example` for `bunny-hole.hole.example`), set `dns_zone_id` to its Bunny ID, and
+  `hole.example` for `carrothole.hole.example`), set `dns_zone_id` to its Bunny ID, and
   set `bunny_provision_dns_target` to the exact application CDN hostname from the
   bootstrap handoff. This configures the application's existing Pull Zone and the
   same site domain for trusted HTTP. Leave `provision_public_key` unset.
@@ -170,7 +170,7 @@ approval. If these prerequisites are unavailable, keep live workflows disabled a
 not add deployment secrets. A human-operated private-terminal or dashboard deployment is
 a separate operating procedure; it does not provide this template's independent review
 guarantee. See the upstream
-[deployment guidance](https://github.com/zimme/bunny-hole/blob/main/docs/agent-assisted-deployment.md)
+[deployment guidance](https://github.com/zimme/carrothole/blob/main/docs/agent-assisted-deployment.md)
 for those private checkpoints.
 
 Before adding secrets, create a GitHub Environment named `production`:
@@ -216,7 +216,7 @@ DNS access for the corresponding action. External DNS needs no DNS grant.
 See [scoped keys](https://bunny.net/docs/account/scoped-api-keys) and the
 [pinned provider](https://github.com/BunnyWay/terraform-provider-bunnynet/tree/v0.18.2/internal/api).
 
-The public GHCR Bunny Hole image uses Bunny's existing anonymous GitHub registry
+The public GHCR Carrothole image uses Bunny's existing anonymous GitHub registry
 connection. If the account lacks that connection, add the public GitHub registry in the
 Bunny dashboard. Never model a registry PAT in Terraform: the provider would retain it
 in state.
@@ -297,14 +297,14 @@ After apply, verify the safe outputs and Bunny dashboard:
 - exactly one healthy instance in the selected region;
 - the released host digest and persistent volume mounted at `/data`, with state in
   `/data/state`;
-- `/healthz` returns 200 through `bunny-hole.example.com`;
+- `/healthz` returns 200 through `carrothole.example.com`;
 - management and WSS traffic reaches port 8080 with caching disabled;
 - exact application hostnames reach port 8081 with caching disabled and WebSockets off;
 - all configured hostnames have valid managed TLS; and
 - no direct public container port or wildcard hostname exists.
 
-In the browser, open `https://bunny-hole.example.com/` and create the first passkey. For
-its one-time offline proof, run `bunny-hole owner-passkey` in the private owner terminal
+In the browser, open `https://carrothole.example.com/` and create the first passkey. For
+its one-time offline proof, run `carrothole owner-passkey` in the private owner terminal
 and verify the host fingerprint independently before entering the returned signature.
 Follow the linked owner bootstrap procedure for the complete challenge and passkey flow.
 Keep that signature private. Sign in, approve the enrolled device's least-privilege
@@ -312,7 +312,7 @@ grant, create an exact route, and start the connector as documented. Keep applic
 authentication enabled.
 
 An AI-visible handoff may include only the values defined in the copied
-[`handoff schema`](.agents/skills/bunny-hole-setup/references/handoff-schema.md): public
+[`handoff schema`](.agents/skills/carrothole-setup/references/handoff-schema.md): public
 URLs/hostnames, region, ComVer, digest, resource IDs, generated Pull Zone names/IDs, CDN
 domains, and pending manual checks. It must never contain state or credentials.
 
@@ -344,6 +344,6 @@ or use a separately reviewed private restore procedure.
   its generated Pull Zones; delete those (and their DNS records) explicitly.
 
 See the upstream
-[Bunny Hole deployment guide](https://github.com/zimme/bunny-hole/blob/main/docs/deployment.md)
+[Carrothole deployment guide](https://github.com/zimme/carrothole/blob/main/docs/deployment.md)
 for enrollment, connector, Kubernetes, diagnostics, cost, and application-level security
 guidance.

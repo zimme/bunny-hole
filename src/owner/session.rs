@@ -13,7 +13,7 @@ use super::OwnerError;
 use super::webauthn::RelyingParty;
 use crate::identity::{Entropy, hex};
 
-pub const SESSION_COOKIE: &str = "__Host-bunny-hole-owner";
+pub const SESSION_COOKIE: &str = "__Host-carrothole-owner";
 /// A session ends after this many seconds without use.
 pub const SESSION_IDLE: u64 = 15 * 60;
 /// A session ends this many seconds after sign-in regardless of use.
@@ -21,8 +21,8 @@ pub const SESSION_ABSOLUTE: u64 = 4 * 60 * 60;
 /// The session token is replaced on the first use after this many seconds.
 pub const SESSION_ROTATE: u64 = 5 * 60;
 
-const SESSION_HASH_TAG: &[u8] = b"bunny-hole/owner-session/v1";
-const CSRF_HASH_TAG: &[u8] = b"bunny-hole/owner-csrf/v1";
+const SESSION_HASH_TAG: &[u8] = b"carrothole/owner-session/v1";
+const CSRF_HASH_TAG: &[u8] = b"carrothole/owner-csrf/v1";
 
 macro_rules! secret_token {
     ($name:ident, $tag:ident) => {

@@ -17,9 +17,9 @@ mock_provider "bunnynet" {
 }
 
 variables {
-  application_name           = "bunny-hole-test"
+  application_name           = "carrothole-test"
   region                     = "DE"
-  management_hostname        = "bunny-hole.hole.example"
+  management_hostname        = "carrothole.hole.example"
   application_hostnames      = ["app.hole.example"]
   management_pullzone_id     = "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_ID"
   management_pullzone_name   = "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_NAME"
@@ -178,7 +178,7 @@ run "management_hostname_may_not_be_an_application_hostname" {
 
   expect_failures = [var.application_hostnames]
   variables {
-    application_hostnames = ["bunny-hole.hole.example"]
+    application_hostnames = ["carrothole.hole.example"]
   }
 }
 
@@ -224,13 +224,13 @@ run "integrated_provisioning_configures_only_safe_public_values_and_private_file
   assert {
     condition = tomap({
       for pair in bunnynet_compute_container_app.host.container[0].env : pair.name => pair.value
-      if startswith(pair.name, "BUNNY_HOLE_PROVISION_") || pair.name == "BUNNY_HOLE_TRUSTED_HTTP_ZONE"
+      if startswith(pair.name, "CARROTHOLE_PROVISION_") || pair.name == "CARROTHOLE_TRUSTED_HTTP_ZONE"
       }) == tomap({
-      BUNNY_HOLE_PROVISION_API_KEY_FILE = "/data/provision-api-key"
-      BUNNY_HOLE_PROVISION_DNS_TARGET   = "application-generated.b-cdn.net"
-      BUNNY_HOLE_PROVISION_DNS_ZONE_ID  = "47"
-      BUNNY_HOLE_PROVISION_PULL_ZONE_ID = "102"
-      BUNNY_HOLE_TRUSTED_HTTP_ZONE      = "hole.example"
+      CARROTHOLE_PROVISION_API_KEY_FILE = "/data/provision-api-key"
+      CARROTHOLE_PROVISION_DNS_TARGET   = "application-generated.b-cdn.net"
+      CARROTHOLE_PROVISION_DNS_ZONE_ID  = "47"
+      CARROTHOLE_PROVISION_PULL_ZONE_ID = "102"
+      CARROTHOLE_TRUSTED_HTTP_ZONE      = "hole.example"
     })
     error_message = "Integrated provisioning must use the same site zone and private file reference without passing a key."
   }
@@ -354,10 +354,10 @@ run "external_worker_configures_only_its_public_identity_and_child_zone" {
   assert {
     condition = tomap({
       for pair in bunnynet_compute_container_app.host.container[0].env : pair.name => pair.value
-      if startswith(pair.name, "BUNNY_HOLE_PROVISION_") || pair.name == "BUNNY_HOLE_TRUSTED_HTTP_ZONE"
+      if startswith(pair.name, "CARROTHOLE_PROVISION_") || pair.name == "CARROTHOLE_TRUSTED_HTTP_ZONE"
       }) == tomap({
-      BUNNY_HOLE_PROVISION_PUBLIC_KEY = var.provision_public_key
-      BUNNY_HOLE_TRUSTED_HTTP_ZONE    = var.worker_dns_zone_domain
+      CARROTHOLE_PROVISION_PUBLIC_KEY = var.provision_public_key
+      CARROTHOLE_TRUSTED_HTTP_ZONE    = var.worker_dns_zone_domain
     })
     error_message = "External worker mode must pass only the public key and delegated child zone."
   }

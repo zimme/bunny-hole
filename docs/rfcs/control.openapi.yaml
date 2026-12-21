@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Bunny Hole Rust management API
+  title: Carrothole Rust management API
   version: 0.1.0
   summary: HTTPS management contract for the Rust runtime.
   description: |
@@ -20,7 +20,7 @@ info:
     on all sign-in operations. The random CSRF token stays bound to its session
     across bearer rotation. Neither value is stored in browser web storage.
 
-    The signed discovery descriptor is binary application/vnd.bunny-hole.descriptor,
+    The signed discovery descriptor is binary application/vnd.carrothole.descriptor,
     not JSON. Its canonical encoding and signature are defined in
     src/identity/descriptor.rs; the maximum body is 8192 bytes (v2 hybrid descriptor). Descriptor
     freshness/rollback protection is unresolved and must be decided before
@@ -41,7 +41,7 @@ info:
     - src/policy/mod.rs
     - src/policy/store/mod.rs
 servers:
-  - url: https://bunny-hole.example.test
+  - url: https://carrothole.example.test
     description: Synthetic management origin for contract examples.
 tags:
   - name: Discovery
@@ -50,7 +50,7 @@ tags:
   - name: Owner policy
 security: []
 paths:
-  /.well-known/bunny-hole:
+  /.well-known/carrothole:
     get:
       tags: [Discovery]
       operationId: getDescriptor
@@ -63,7 +63,7 @@ paths:
             Cache-Control:
               schema: { type: string, const: no-store }
           content:
-            application/vnd.bunny-hole.descriptor:
+            application/vnd.carrothole.descriptor:
               schema:
                 type: string
                 format: binary
@@ -172,12 +172,12 @@ paths:
         "204":
           description: Signed in; response sets the owner session and companion cookies.
           headers:
-            X-Bunny-Hole-CSRF:
+            X-Carrothole-CSRF:
               required: true
               schema: { type: string, pattern: "^[0-9a-f]{64}$" }
             Set-Cookie:
               required: true
-              description: __Host-bunny-hole-owner cookie with Secure, HttpOnly, SameSite=Strict, Path=/, and no Domain. The cookie contains a random 256-bit bearer token; storage holds only its digest.
+              description: __Host-carrothole-owner cookie with Secure, HttpOnly, SameSite=Strict, Path=/, and no Domain. The cookie contains a random 256-bit bearer token; storage holds only its digest.
               schema: { type: string }
             Cache-Control: { schema: { type: string, const: no-store } }
         "400": { $ref: "#/components/responses/InvalidRequest" }
@@ -198,7 +198,7 @@ paths:
         "204":
           description: The session is valid. An optional Set-Cookie rotates the bearer.
           headers:
-            X-Bunny-Hole-CSRF:
+            X-Carrothole-CSRF:
               required: true
               schema: { type: string, pattern: "^[0-9a-f]{64}$" }
             Cache-Control: { schema: { type: string, const: no-store } }
@@ -702,12 +702,12 @@ components:
     ResumeCookie:
       type: apiKey
       in: cookie
-      name: __Host-bunny-hole-resume
+      name: __Host-carrothole-resume
       description: Secure, HttpOnly, SameSite=Strict, Path=/ companion issued at sign-in and cleared on logout.
     OwnerCookie:
       type: apiKey
       in: cookie
-      name: __Host-bunny-hole-owner
+      name: __Host-carrothole-owner
       description: Random 256-bit opaque bearer. Host-only Secure, HttpOnly, SameSite=Strict, Path=/, no Domain. Idle lifetime 15 minutes; absolute lifetime 4 hours; rotate after 5 minutes. Store keeps only a tagged SHA-256 digest.
   parameters:
     EnrollmentId:
@@ -726,7 +726,7 @@ components:
       required: true
       schema: { $ref: "#/components/schemas/RequestId" }
     CsrfToken:
-      name: X-Bunny-Hole-CSRF
+      name: X-Carrothole-CSRF
       in: header
       required: true
       schema: { type: string, pattern: "^[0-9a-f]{64}$" }
@@ -795,16 +795,16 @@ components:
     EnrollmentRequest:
       x-host-public-key: afd2076f09bea35231a233d13fb3f4e50f65b52e067114034180b102074cbcdd
       value:
-        devicePublicKey: ffe215ec22161521602b0ce8c332b9ae2430c7a7f3da665fef78516706682adc
+        devicePublicKey: 90199d1cf3d6a9c9a98f1140f77868f31e9b9fac022ee7435aa9e246aa668a02
         label: laptop
         issuedAt: 1797123456
-        signature: e0b1cb5b5237b0f21fa1b4ed82642919229d71d4a28c86397e916f5d132dbc966946dfc17ee6910a8fad193920d40ca9e9968c9ff11640b59cee370ed274cd0b
+        signature: e4f941ab0e7f410e6dd6ae69877140a3766ab305a144ced35e7056d7bf49ff6aca5132959d90ab21dae172c93866db386277bac675fd6a5829b9566ff4e71d0b
     PendingEnrollment:
       value:
         id: enr_00112233445566778899aabbccddeeff
         label: laptop
-        devicePublicKey: ffe215ec22161521602b0ce8c332b9ae2430c7a7f3da665fef78516706682adc
-        verificationPhrase: 41c9-1be2-2393-71a8
+        devicePublicKey: 90199d1cf3d6a9c9a98f1140f77868f31e9b9fac022ee7435aa9e246aa668a02
+        verificationPhrase: 8c51-bbb8-a29d-2fec
         status: pending
         createdAt: 1797123456
         expiresAt: 1797124356

@@ -157,7 +157,7 @@ echo '{"Id":47,"Domain":"hole.example"}'""")
         self.env["REVIEWED_PLAN_SHA256"] = "0" * 64
         self.run_script("deployment", "apply", success=False)
         self.assertNotIn(" apply ", self.calls())
-        self.assertEqual(list(self.root.glob("bunny-hole-plan.*")), [])
+        self.assertEqual(list(self.root.glob("carrothole-plan.*")), [])
 
     def test_changed_tip_blocks_apply(self):
         self.env["FAKE_TIP"] = "b" * 40
@@ -168,7 +168,7 @@ echo '{"Id":47,"Domain":"hole.example"}'""")
         self.run_script("deployment", "apply")
         self.assertIn(" apply -auto-approve ", self.calls())
         self.assertNotIn(" import ", self.calls())
-        self.assertEqual(list(self.root.glob("bunny-hole-plan.*")), [])
+        self.assertEqual(list(self.root.glob("carrothole-plan.*")), [])
 
     def test_bootstrap_existing_host_uses_refresh_only(self):
         self.env["OPERATION"] = "bootstrap"
@@ -202,7 +202,7 @@ echo '{"Id":47,"Domain":"hole.example"}'""")
         self.assertEqual(calls.count(" apply "), 1)
         self.assertLess(calls.index(" apply "), calls.index(" import "))
         self.assertIn("Safe bootstrap handoff", (self.root / "summary").read_text())
-        self.assertEqual(list(self.root.glob("bunny-hole-plan.*")), [])
+        self.assertEqual(list(self.root.glob("carrothole-plan.*")), [])
 
     def test_partial_bootstrap_imports_only_missing_zone(self):
         self.env.update(OPERATION="bootstrap", ADOPTION_STATE="partial")
@@ -218,7 +218,7 @@ echo '{"Id":47,"Domain":"hole.example"}'""")
         self.run_script("setup", success=False)
         self.assertFalse(self.config.exists())
         self.assertEqual(backend.read_text(), original)
-        self.assertEqual(list((self.root / "terraform").glob(".bunny-hole-config.*")), [])
+        self.assertEqual(list((self.root / "terraform").glob(".carrothole-config.*")), [])
         self.config.with_name(self.config.name + ".example").write_text('{"region":"DE"}\n')
         self.run_script("setup")
         self.assertEqual(self.config.read_text(), '{"region":"DE"}\n')
@@ -229,7 +229,7 @@ echo '{"Id":47,"Domain":"hole.example"}'""")
         self.fake("cat", 'printf \'{"partial":\'; exit 1')
         self.run_script("setup", success=False)
         self.assertFalse(self.config.exists())
-        self.assertEqual(list((self.root / "terraform").glob(".bunny-hole-config.*")), [])
+        self.assertEqual(list((self.root / "terraform").glob(".carrothole-config.*")), [])
 
     def test_opentofu_tf_bin_override(self):
         shutil.copy2(self.bin / "terraform", self.bin / "tofu")

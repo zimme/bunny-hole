@@ -22,7 +22,7 @@ on:
         type: string
 
 concurrency:
-  group: bunny-hole-terraform-production
+  group: carrothole-terraform-production
   cancel-in-progress: false
 
 permissions:

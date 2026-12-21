@@ -84,7 +84,7 @@ pub(super) async fn poll(site: &Management, req: Request<Incoming>) -> Response<
 
 pub(super) fn publication_id(request: &[u8; 16], generation: u64) -> [u8; 32] {
     Sha256::new()
-        .chain_update(b"bunny-hole/ensure/v1")
+        .chain_update(b"carrothole/ensure/v1")
         .chain_update(request)
         .chain_update(generation.to_be_bytes())
         .finalize()
@@ -125,7 +125,7 @@ pub(super) fn active(
         let hostname: String = row.get(1).ok()?;
         let grant_id: [u8; 16] = row.get(2).ok()?;
         let route_id = Sha256::new()
-            .chain_update(b"bunny-hole/publication/v1")
+            .chain_update(b"carrothole/publication/v1")
             .chain_update(identity.public_key().as_bytes())
             .chain_update(grant_id)
             .chain_update(hostname.as_bytes())

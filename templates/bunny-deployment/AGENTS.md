@@ -1,7 +1,7 @@
 # Agent instructions
 
-This repository declares one Bunny Hole host on Bunny Magic Containers. Read `README.md`
-and `.agents/skills/bunny-hole-setup/SKILL.md` before changing or applying the
+This repository declares one Carrothole host on Bunny Magic Containers. Read `README.md`
+and `.agents/skills/carrothole-setup/SKILL.md` before changing or applying the
 deployment.
 
 ## Safety boundaries
@@ -19,7 +19,7 @@ deployment.
   endpoint on port 8081. Disable caching on both Pull Zones, disable legacy TLS 1.0/1.1
   (`tls_support = []`), and enable WebSocket upgrades only on the management endpoint.
 - `owner_public_key` is the 64-hex SHA-256 commitment to the hybrid `Ed25519 + ML-DSA-65`
-  offline owner key printed by `bunny-hole owner-init`.
+  offline owner key printed by `carrothole owner-init`.
 - Never request, read, print, store, or handle a Bunny API key, backend credential,
   registry token, owner private key, passkey response, connector configuration,
   Kubernetes Secret, Terraform state, or binary plan. A human supplies secrets through
@@ -68,4 +68,4 @@ never execute pull-request code with deployment credentials.
 
 Review every change for least privilege, accidental replacement or destruction,
 provider-list ordering, secret/state leakage, mutable references, unsupported Bunny
-behavior, and drift from the Bunny Hole security model.
+behavior, and drift from the Carrothole security model.

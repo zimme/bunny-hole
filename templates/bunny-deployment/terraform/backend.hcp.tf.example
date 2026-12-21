@@ -10,7 +10,7 @@ terraform {
     organization = "REPLACE_WITH_HCP_ORGANIZATION"
 
     workspaces {
-      name = "bunny-hole-production"
+      name = "carrothole-production"
     }
   }
 }

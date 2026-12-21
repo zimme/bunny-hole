@@ -272,7 +272,7 @@ mod unix_ipc {
         #[tokio::test]
         async fn private_socket_ownership_survives_replacement() {
             use std::os::unix::fs::DirBuilderExt;
-            let state = std::env::temp_dir().join(format!("bh-ipc-{}", std::process::id()));
+            let state = std::env::temp_dir().join(format!("ch-ipc-{}", std::process::id()));
             std::fs::DirBuilder::new()
                 .mode(0o700)
                 .create(&state)

@@ -1,10 +1,10 @@
-# Agent-assisted Bunny Hole deployment
+# Agent-assisted Carrothole deployment
 
-This guide is for someone deploying a released Bunny Hole template from a consumer
+This guide is for someone deploying a released Carrothole template from a consumer
 repository. It complements the repository's [deployment guide](deployment.md) and the
-[`bunny-hole-setup` skill](../.agents/skills/bunny-hole-setup/SKILL.md). The skill has
+[`carrothole-setup` skill](../.agents/skills/carrothole-setup/SKILL.md). The skill has
 the detailed procedure and
-[sanitized handoff schema](../.agents/skills/bunny-hole-setup/references/handoff-schema.md);
+[sanitized handoff schema](../.agents/skills/carrothole-setup/references/handoff-schema.md);
 this page explains how to work safely with an agent.
 
 ## What the agent can do
@@ -107,7 +107,7 @@ confirmed, stop and recommend reviewed provisioning rather than a broader key.
 ## Prompt to give an agent
 
 ```text
-Help me deploy the released Bunny Hole template from this repository. Read AGENTS.md,
+Help me deploy the released Carrothole template from this repository. Read AGENTS.md,
 the architecture/protocol/threat-model/deployment docs, the template README, and
 docs/agent-assisted-deployment.md. Use only non-sensitive inputs and the immutable
 tested image digest. Never ask for, display, store, or handle my Bunny API key,

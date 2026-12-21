@@ -10,7 +10,7 @@ root=$(pwd -P)
 digest=$(printf '%s' "$root" | git hash-object --stdin)
 name=$(printf '%.12s' "$digest")
 exec docker run --rm -v "$root":/w -w /w \
-  -v bunny-hole-cargo-registry:/usr/local/cargo/registry \
-  -v "bunny-hole-target-$name":/target -e CARGO_TARGET_DIR=/target \
+  -v carrothole-cargo-registry:/usr/local/cargo/registry \
+  -v "carrothole-target-$name":/target -e CARGO_TARGET_DIR=/target \
   rust:1.93.1-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea \
   sh -ec 'rustup component add clippy rustfmt; exec sh -c "$1"' rust-docker "$1"

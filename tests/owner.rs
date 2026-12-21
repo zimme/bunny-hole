@@ -9,14 +9,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use bunny_hole::Consent;
-use bunny_hole::identity::{
+use carrothole::Consent;
+use carrothole::identity::{
     Entropy, EntropyUnavailable, PublicKey, VerifiedEnrollmentRequest, enrollment_request_message,
 };
-use bunny_hole::identity::{
+use carrothole::identity::{
     HostIdentity, OfflineOwnerProof, OwnerKeyCommitment, SEED_LEN, Signature,
 };
-use bunny_hole::owner::{
+use carrothole::owner::{
     AUDIT_RETENTION, Assertion, Attestation, Bootstrap, CHALLENGE_LIFETIME, CeremonyId,
     CommandSigner, CreationOptions, MAX_AUDIT_FAILURES, MAX_UNBOUND_CHALLENGES, NewSession,
     ObjectDigest, OwnerAction, OwnerAuthority, OwnerError, ProofRequest, Purpose, RelyingParty,
@@ -24,15 +24,15 @@ use bunny_hole::owner::{
     WriteSession, check_origin, clear_session_cookie, owner_proof_message, session_cookie,
     webauthn_challenge,
 };
-use bunny_hole::policy::{GrantScope, GrantSpec, Hostname, PolicyError};
-use bunny_hole::store::{EnrollmentStatus, HostState, Store, open_host_state};
+use carrothole::policy::{GrantScope, GrantSpec, Hostname, PolicyError};
+use carrothole::store::{EnrollmentStatus, HostState, Store, open_host_state};
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 
 const NOW: u64 = 1_800_000_000;
 const BUSY: Duration = Duration::from_millis(100);
-const RP_ID: &str = "bunny-hole.example.com";
-const ORIGIN: &str = "https://bunny-hole.example.com";
+const RP_ID: &str = "carrothole.example.com";
+const ORIGIN: &str = "https://carrothole.example.com";
 const UP: u8 = 0x01;
 const UV: u8 = 0x04;
 const AT: u8 = 0x40;
@@ -69,7 +69,7 @@ impl TempDir {
     fn new(name: &str) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "bunny-hole-a03-{}-{}-{name}",
+            "carrothole-a03-{}-{}-{name}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -111,7 +111,7 @@ fn proof_from(key: &HostIdentity, message: &[u8]) -> OfflineOwnerProof {
 fn bad_proof() -> OfflineOwnerProof {
     OfflineOwnerProof {
         public_key: owner_key().public_key(),
-        signature: Signature::from_bytes([0; bunny_hole::identity::SIGNATURE_LEN]),
+        signature: Signature::from_bytes([0; carrothole::identity::SIGNATURE_LEN]),
     }
 }
 
@@ -580,7 +580,7 @@ fn owner_key_bootstrap_is_bound_and_a_changed_key_revokes_all_owner_access() {
 #[test]
 fn proof_messages_bind_every_field_and_are_length_delimited() {
     let host = public(&hybrid_key(1));
-    let scope = bunny_hole::owner::ProofScope {
+    let scope = carrothole::owner::ProofScope {
         purpose: Purpose::Command,
         action: Some(OwnerAction::ApproveEnrollment),
         subject: Some(ObjectDigest([4; 32])),
@@ -592,7 +592,7 @@ fn proof_messages_bind_every_field_and_are_length_delimited() {
         owner_proof_message(&other_host, &scope, &[5; 32], 99),
         owner_proof_message(
             &host,
-            &bunny_hole::owner::ProofScope {
+            &carrothole::owner::ProofScope {
                 purpose: Purpose::Recovery,
                 ..scope
             },
@@ -601,7 +601,7 @@ fn proof_messages_bind_every_field_and_are_length_delimited() {
         ),
         owner_proof_message(
             &host,
-            &bunny_hole::owner::ProofScope {
+            &carrothole::owner::ProofScope {
                 action: Some(OwnerAction::RevokeEnrollment),
                 ..scope
             },
@@ -610,7 +610,7 @@ fn proof_messages_bind_every_field_and_are_length_delimited() {
         ),
         owner_proof_message(
             &host,
-            &bunny_hole::owner::ProofScope {
+            &carrothole::owner::ProofScope {
                 action: None,
                 ..scope
             },
@@ -619,7 +619,7 @@ fn proof_messages_bind_every_field_and_are_length_delimited() {
         ),
         owner_proof_message(
             &host,
-            &bunny_hole::owner::ProofScope {
+            &carrothole::owner::ProofScope {
                 subject: Some(ObjectDigest([6; 32])),
                 ..scope
             },
@@ -628,7 +628,7 @@ fn proof_messages_bind_every_field_and_are_length_delimited() {
         ),
         owner_proof_message(
             &host,
-            &bunny_hole::owner::ProofScope {
+            &carrothole::owner::ProofScope {
                 revision: 8,
                 ..scope
             },
@@ -642,7 +642,7 @@ fn proof_messages_bind_every_field_and_are_length_delimited() {
         assert_ne!(variant, &base);
         assert_ne!(webauthn_challenge(variant), webauthn_challenge(&base));
     }
-    assert!(base.starts_with(b"\x00\x19bunny-hole/owner-proof/v2\x00\x07command"));
+    assert!(base.starts_with(b"\x00\x19carrothole/owner-proof/v2\x00\x07command"));
 }
 
 #[test]
@@ -1291,21 +1291,21 @@ fn ceremony_origin_rp_id_type_and_context_must_match_exactly() {
         ),
         (
             Shape {
-                origin: "https://bunny-hole.example.com:8443".into(),
+                origin: "https://carrothole.example.com:8443".into(),
                 ..Shape::default()
             },
             OwnerError::WrongOrigin,
         ),
         (
             Shape {
-                origin: "http://bunny-hole.example.com".into(),
+                origin: "http://carrothole.example.com".into(),
                 ..Shape::default()
             },
             OwnerError::WrongOrigin,
         ),
         (
             Shape {
-                origin: "https://BUNNY-HOLE.example.com".into(),
+                origin: "https://CARROTHOLE.example.com".into(),
                 ..Shape::default()
             },
             OwnerError::WrongOrigin,
@@ -1993,7 +1993,7 @@ fn session_cookie_is_host_only_secure_http_only_and_strict() {
     assert_eq!(
         cookie,
         format!(
-            "__Host-bunny-hole-owner={}; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Strict",
+            "__Host-carrothole-owner={}; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Strict",
             session.token.expose(),
             SESSION_ABSOLUTE - 60
         )
@@ -2005,7 +2005,7 @@ fn session_cookie_is_host_only_secure_http_only_and_strict() {
     );
     assert_eq!(
         clear_session_cookie(),
-        "__Host-bunny-hole-owner=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"
+        "__Host-carrothole-owner=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"
     );
 }
 
@@ -2017,13 +2017,13 @@ fn management_origin_must_match_exactly() {
     for origin in [
         "null",
         "",
-        "https://bunny-hole.example.com/",
-        "https://bunny-hole.example.com:443",
-        "http://bunny-hole.example.com",
-        "https://BUNNY-HOLE.example.com",
+        "https://carrothole.example.com/",
+        "https://carrothole.example.com:443",
+        "http://carrothole.example.com",
+        "https://CARROTHOLE.example.com",
         "https://api.example.com",
         "https://example.com",
-        "https://bunny-hole.example.com.evil.test",
+        "https://carrothole.example.com.evil.test",
     ] {
         assert_eq!(
             check_origin(Some(origin), &rp),
@@ -3017,7 +3017,7 @@ mod dashboard {
                     );
                     if !self.cookie.is_empty() {
                         req.push_str(&format!(
-                            "Cookie: {}\r\nX-Bunny-Hole-CSRF: {}\r\n",
+                            "Cookie: {}\r\nX-Carrothole-CSRF: {}\r\n",
                             self.cookie, self.csrf
                         ));
                     }
@@ -3071,7 +3071,7 @@ mod dashboard {
 
     #[tokio::test]
     async fn first_passkey_requires_offline_signature_and_cannot_replace_an_owner() {
-        use bunny_hole::client::bootstrap;
+        use carrothole::client::bootstrap;
         let temp = TempDir::new("first-passkey");
         let owner_dir = temp.path().join("operator");
         let public_hex = bootstrap::initialize(&owner_dir).unwrap();
@@ -3082,8 +3082,8 @@ mod dashboard {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
-        let server = tokio::spawn(bunny_hole::api::server::run(
-            bunny_hole::config::HostConfig {
+        let server = tokio::spawn(carrothole::api::server::run(
+            carrothole::config::HostConfig {
                 trusted_http_zone: None,
                 integrated: None,
                 provision_public_key: None,
@@ -3207,8 +3207,8 @@ mod dashboard {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
-        let server = tokio::spawn(bunny_hole::api::server::run(
-            bunny_hole::config::HostConfig {
+        let server = tokio::spawn(carrothole::api::server::run(
+            carrothole::config::HostConfig {
                 trusted_http_zone: Some("dev.example.com".into()),
                 integrated: None,
                 provision_public_key: None,
@@ -3241,18 +3241,18 @@ mod dashboard {
                 .to_owned()
         };
         browser.cookie = header("set-cookie: ").split(';').next().unwrap().to_owned();
-        let csrf = header("x-bunny-hole-csrf: ");
-        let companion = header("set-cookie: __Host-bunny-hole-resume=");
+        let csrf = header("x-carrothole-csrf: ");
+        let companion = header("set-cookie: __Host-carrothole-resume=");
         assert!(companion.ends_with("Secure; HttpOnly; SameSite=Strict"));
         assert_eq!(companion.split(';').next().unwrap(), csrf);
         assert_eq!(browser.send("POST", "sign-in/resume", None).await.0, 401);
         let cookie = browser.cookie.clone();
-        browser.cookie = format!("{cookie}; __Host-bunny-hole-resume={}", "0".repeat(64));
+        browser.cookie = format!("{cookie}; __Host-carrothole-resume={}", "0".repeat(64));
         assert_eq!(browser.send("POST", "sign-in/resume", None).await.0, 403);
         browser.cookie =
-            format!("{cookie}; __Host-bunny-hole-resume={csrf}; __Host-bunny-hole-resume={csrf}");
+            format!("{cookie}; __Host-carrothole-resume={csrf}; __Host-carrothole-resume={csrf}");
         assert_eq!(browser.send("POST", "sign-in/resume", None).await.0, 401);
-        browser.cookie = format!("{cookie}; __Host-bunny-hole-resume={csrf}");
+        browser.cookie = format!("{cookie}; __Host-carrothole-resume={csrf}");
         assert_eq!(
             browser
                 .send("POST", "sign-in/resume", Some(&json!({})))
@@ -3265,7 +3265,7 @@ mod dashboard {
         assert!(
             restored
                 .lines()
-                .any(|line| line == format!("x-bunny-hole-csrf: {csrf}"))
+                .any(|line| line == format!("x-carrothole-csrf: {csrf}"))
         );
         assert!(restored.contains("cache-control: no-store"));
         assert_eq!(browser.send("DELETE", "session", None).await.0, 403);
@@ -3455,7 +3455,7 @@ mod dashboard {
             scope: GrantScope::Http(Hostname::parse("second.example.com").unwrap()),
             ..grant.clone()
         };
-        let extension = bunny_hole::policy::access_extension_digest(
+        let extension = carrothole::policy::access_extension_digest(
             ObjectDigest::enrollment(&view),
             &view.id,
             &[grant, second_grant],
@@ -3510,19 +3510,19 @@ mod dashboard {
         let (_, _, grants) = browser.send("GET", &list, None).await;
         assert_eq!(grants.as_array().unwrap().len(), 2);
 
-        let trusted_http = bunny_hole::policy::TrustedHttpSpec {
+        let trusted_http = carrothole::policy::TrustedHttpSpec {
             zone: Hostname::parse("dev.example.com").unwrap(),
             max_lifetime: 1_800,
             quota: 4,
             expires_at: now + 86_400,
         };
-        let base = bunny_hole::policy::access_extension_digest(
+        let base = carrothole::policy::access_extension_digest(
             ObjectDigest::enrollment(&view),
             &view.id,
             &[],
         );
         let trusted_subject =
-            bunny_hole::policy::trusted_http_approval_digest(base, &view.id, &trusted_http, true);
+            carrothole::policy::trusted_http_approval_digest(base, &view.id, &trusted_http, true);
         let subject: String = trusted_subject
             .as_bytes()
             .iter()
@@ -3613,13 +3613,13 @@ mod dashboard {
                 .policy_work()
                 .unwrap()
                 .iter()
-                .any(|work| work.kind == bunny_hole::policy::WorkKind::Disconnect)
+                .any(|work| work.kind == carrothole::policy::WorkKind::Disconnect)
         );
     }
 
     #[tokio::test]
     async fn route_request_dashboard_is_enrollment_scoped_and_decisions_need_fresh_proofs() {
-        use bunny_hole::policy::{
+        use carrothole::policy::{
             Destination, GrantScope, GrantSpec, Hostname, OperationId, PortRange, PublicRequest,
             Reserved, RouteSpec,
         };
@@ -3787,8 +3787,8 @@ mod dashboard {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
-        let server = tokio::spawn(bunny_hole::api::server::run(
-            bunny_hole::config::HostConfig {
+        let server = tokio::spawn(carrothole::api::server::run(
+            carrothole::config::HostConfig {
                 trusted_http_zone: None,
                 integrated: None,
                 provision_public_key: None,
@@ -3829,7 +3829,7 @@ mod dashboard {
                 .to_owned()
         };
         browser.cookie = header("set-cookie: ").split(';').next().unwrap().to_owned();
-        browser.csrf = header("x-bunny-hole-csrf: ");
+        browser.csrf = header("x-carrothole-csrf: ");
 
         let (status, _, page) = browser.send("GET", "enrollments?limit=100", None).await;
         assert_eq!(status, 200);
@@ -3907,7 +3907,7 @@ mod dashboard {
                 .0,
             403
         );
-        browser.csrf = header("x-bunny-hole-csrf: ");
+        browser.csrf = header("x-carrothole-csrf: ");
         let (status, _, denied) = browser
             .send(
                 "POST",
@@ -3991,8 +3991,8 @@ mod dashboard {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
-        let server = tokio::spawn(bunny_hole::api::server::run(
-            bunny_hole::config::HostConfig {
+        let server = tokio::spawn(carrothole::api::server::run(
+            carrothole::config::HostConfig {
                 trusted_http_zone: None,
                 integrated: None,
                 provision_public_key: None,
@@ -4027,7 +4027,7 @@ mod dashboard {
                     .to_owned()
             };
             browser.cookie = header("set-cookie: ").split(';').next().unwrap().to_owned();
-            browser.csrf = header("x-bunny-hole-csrf: ");
+            browser.csrf = header("x-carrothole-csrf: ");
             browser
         }
         let browser1 = sign_in(&mut auth1, addr).await;
@@ -4155,9 +4155,9 @@ mod dashboard {
 #[test]
 fn web_grant_digest_matches_the_dashboard_vector() {
     let enrollment =
-        bunny_hole::identity::EnrollmentId::parse("enr_00112233445566778899aabbccddeeff").unwrap();
+        carrothole::identity::EnrollmentId::parse("enr_00112233445566778899aabbccddeeff").unwrap();
     let spec = GrantSpec {
-        scope: GrantScope::Tcp(bunny_hole::policy::PortRange::new(8000, 8001).unwrap()),
+        scope: GrantScope::Tcp(carrothole::policy::PortRange::new(8000, 8001).unwrap()),
         consent: Consent::Confirm,
         private_network: false,
         persistent: false,
@@ -4173,6 +4173,6 @@ fn web_grant_digest_matches_the_dashboard_vector() {
         .collect::<String>();
     assert_eq!(
         actual,
-        "91d70da14cea78779b5571ee34ad2733d03fd510db70175833b104f7ed6ad2dc"
+        "3df58701de22a3da48281a2fb66ed6ad95b3ad3a5759e44470b75074db08197f"
     );
 }

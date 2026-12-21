@@ -3,16 +3,16 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Bunny Hole — Owner dashboard</title>
+    <title>Carrothole — Owner dashboard</title>
     <link rel="stylesheet" href="/dashboard/style.css">
     <script src="/dashboard/app.js" type="module"></script>
   </head>
   <body>
-    <header><a href="/" class="brand">◉ Bunny Hole</a><span>OWNER CONSOLE</span><button id="sign-out" hidden>Sign out</button></header>
+    <header><a href="/" class="brand">◉ Carrothole</a><span>OWNER CONSOLE</span><button id="sign-out" hidden>Sign out</button></header>
     <main>
       <div id="notice" role="status" hidden></div>
       <section hidden id="sign-in"
-        class="card welcome"><p>OWNER ACCESS</p><h1>Sign in to Bunny Hole</h1><p>Sign in with your passkey to review devices and manage your Bunny Hole.</p><button id="sign-in-button" class="primary">Continue with passkey ↗</button><small>Your authenticator keeps your private key.</small><details id="registration"><summary>Register the first owner passkey</summary><div class="registration-body"><p>In a private terminal on your offline owner device, run <code>bunny-hole owner-passkey</code> and paste the challenge JSON below. Compare the host fingerprint independently before signing. The signature is single-use.</p><button id="challenge-button" type="button">Create registration challenge</button><label for="registration-challenge">Challenge for your private terminal</label><textarea id="registration-challenge" readonly rows="3" spellcheck="false" placeholder="Create a challenge to begin"></textarea><form id="registration-form"><label for="owner-signature">Paste the returned signature</label><input id="owner-signature" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required pattern="[A-Za-z0-9_-]{7143}" minlength="7143" maxlength="7143" placeholder="7143 base64url characters"><button class="primary" type="submit" disabled>Register passkey</button></form></div></details></section>
+        class="card welcome"><p>OWNER ACCESS</p><h1>Sign in to Carrothole</h1><p>Sign in with your passkey to review devices and manage your Carrothole.</p><button id="sign-in-button" class="primary">Continue with passkey ↗</button><small>Your authenticator keeps your private key.</small><details id="registration"><summary>Register the first owner passkey</summary><div class="registration-body"><p>In a private terminal on your offline owner device, run <code>carrothole owner-passkey</code> and paste the challenge JSON below. Compare the host fingerprint independently before signing. The signature is single-use.</p><button id="challenge-button" type="button">Create registration challenge</button><label for="registration-challenge">Challenge for your private terminal</label><textarea id="registration-challenge" readonly rows="3" spellcheck="false" placeholder="Create a challenge to begin"></textarea><form id="registration-form"><label for="owner-signature">Paste the returned signature</label><input id="owner-signature" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required pattern="[A-Za-z0-9_-]{7143}" minlength="7143" maxlength="7143" placeholder="7143 base64url characters"><button class="primary" type="submit" disabled>Register passkey</button></form></div></details></section>
       <section id="workspace" hidden>
         <div class="overview-heading">
           <h1>Overview</h1>

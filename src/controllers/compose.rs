@@ -1,4 +1,4 @@
-//! Docker Compose discovery and Bunny Hole route-label adapter.
+//! Docker Compose discovery and Carrothole route-label adapter.
 use super::{
     Adapter, Binding, ControllerCommand, Error, Reconciler, RouteDeclaration, RouteKey, Snapshot,
     run_json_command,
@@ -10,7 +10,7 @@ use std::{
     num::NonZeroU16,
 };
 
-const PREFIX: &str = "dev.bunny-hole.routes.";
+const PREFIX: &str = "dev.carrothole.routes.";
 
 /// Reads the rendered Compose model using the Docker Compose CLI. No shell is used;
 /// project scope is checked against the exact normalized project name in the output.

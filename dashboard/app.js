@@ -58,7 +58,7 @@ async function req(path, opt = {}) {
   const h = new Headers(opt.headers || {});
   h.set("Accept", "application/json");
   if (opt.body) h.set("Content-Type", "application/json");
-  if (csrf) h.set("X-Bunny-Hole-CSRF", csrf);
+  if (csrf) h.set("X-Carrothole-CSRF", csrf);
   const r = await fetch(API + path, {
     ...opt,
     headers: h,
@@ -75,7 +75,7 @@ async function req(path, opt = {}) {
     throw Error("Session expired. Sign in again.");
   }
   if (!r.ok) throw Error(`Request failed (${r.status}).`);
-  csrf = r.headers.get("X-Bunny-Hole-CSRF") || csrf;
+  csrf = r.headers.get("X-Carrothole-CSRF") || csrf;
   return r.status === 204 ? null : r.json();
 }
 function showLogin() {
@@ -189,7 +189,7 @@ async function registerFirstPasskey() {
       const credential = /** @type {PublicKeyCredential & {response: AuthenticatorAttestationResponse}} */ (await navigator.credentials.create({
         publicKey: {
           challenge: dec(options.challenge),
-          rp: { id: options.rpId, name: "Bunny Hole" },
+          rp: { id: options.rpId, name: "Carrothole" },
           user: {
             id: dec(options.userId),
             name: "owner",
@@ -1037,7 +1037,7 @@ async function load() {
     if (!items.length) {
       detachAccess();
       resetDevices();
-      host.append(text("div", "empty", "No devices yet. Run bunny-hole login to connect one."));
+      host.append(text("div", "empty", "No devices yet. Run carrothole login to connect one."));
       return;
     }
     let restore;
@@ -1221,7 +1221,7 @@ async function addOwnerPasskey() {
     const credential = /** @type {PublicKeyCredential & {response: AuthenticatorAttestationResponse}} */ (await navigator.credentials.create({
       publicKey: {
         challenge: dec(options.challenge),
-        rp: { id: options.rpId, name: "Bunny Hole" },
+        rp: { id: options.rpId, name: "Carrothole" },
         user: { id: dec(options.userId), name: "owner", displayName: "Owner" },
         pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -8 }],
         timeout: options.timeoutMs,

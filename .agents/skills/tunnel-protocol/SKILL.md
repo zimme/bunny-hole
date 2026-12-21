@@ -1,6 +1,6 @@
 ---
 name: tunnel-protocol
-description: Modify or review Bunny Hole control API, wire format, host, connector, routing, and security behavior.
+description: Modify or review Carrothole control API, wire format, host, connector, routing, and security behavior.
 ---
 
 # Tunnel protocol work

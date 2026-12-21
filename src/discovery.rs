@@ -1,9 +1,9 @@
-//! Pure parsing and candidate selection for Bunny Hole origin discovery.
+//! Pure parsing and candidate selection for Carrothole origin discovery.
 //!
 //! This module performs no DNS or HTTP requests. Callers may use the fallback origin
 //! only when their resolver reports authoritative name absence.
 
-const DESCRIPTOR_PATH: &str = "/.well-known/bunny-hole";
+const DESCRIPTOR_PATH: &str = "/.well-known/carrothole";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovery {
@@ -40,7 +40,7 @@ impl Discovery {
         }
 
         let domain = validate_domain(input)?;
-        let management = format!("bunny-hole.{domain}");
+        let management = format!("carrothole.{domain}");
         // Validate the prefixed hostname too: valid apex names may already be at
         // the DNS total-length boundary.
         validate_domain(&management)?;

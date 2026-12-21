@@ -34,7 +34,7 @@ impl TempDir {
     fn new(name: &str) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "bunny-hole-a02-unit-{}-{}-{name}",
+            "carrothole-a02-unit-{}-{}-{name}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));

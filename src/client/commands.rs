@@ -434,7 +434,7 @@ impl LocalRoute {
                 ..
             } => {
                 let origin: http::Uri = management.parse().ok()?;
-                let zone = origin.host()?.strip_prefix("bunny-hole.")?;
+                let zone = origin.host()?.strip_prefix("carrothole.")?;
                 let hostname = binding.strip_prefix("https://")?;
                 if Hostname::parse(hostname).ok()?.as_str() != hostname {
                     return None;
@@ -851,7 +851,7 @@ async fn replace_http_call(
     let Some(origin) = management.parse::<http::Uri>().ok() else {
         return Reply::RefusedV1;
     };
-    let Some(zone) = origin.host().and_then(|h| h.strip_prefix("bunny-hole.")) else {
+    let Some(zone) = origin.host().and_then(|h| h.strip_prefix("carrothole.")) else {
         return Reply::RefusedV1;
     };
     if expected_zone != zone {
@@ -1386,7 +1386,7 @@ mod tests {
             &cmd,
             &id.to_string(),
             "tcp/31000",
-            "https://bunny-hole.example.test",
+            "https://carrothole.example.test",
         )
         .unwrap();
         let until = route.until;
@@ -1420,7 +1420,7 @@ mod tests {
         )
         .unwrap();
         let binding = "https://api.example.test";
-        let management = "https://bunny-hole.example.test";
+        let management = "https://carrothole.example.test";
         let now = Instant::now();
         assert!(
             LocalRoute::new(&command, &request, "https://api.other.test", management).is_none()
@@ -1506,7 +1506,7 @@ mod tests {
     }
     #[test]
     fn delegated_names_are_exact_and_limited_to_one_child() {
-        let management = "https://bunny-hole.example.test";
+        let management = "https://carrothole.example.test";
         let id = RequestId::from_bytes([4; 16]).to_string();
         let mut cmd =
             Command::from_intent(crate::cli::parse(&["http", "3000", "--name", "api"]).unwrap())
@@ -1582,7 +1582,7 @@ mod tests {
             &command,
             "id",
             "tcp/30100",
-            "https://bunny-hole.example.test",
+            "https://carrothole.example.test",
         )
         .unwrap();
         assert!(

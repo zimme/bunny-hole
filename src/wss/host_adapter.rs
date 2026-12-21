@@ -224,7 +224,7 @@ mod tests {
     use super::*;
     fn request() -> Request<()> {
         Request::get(PATH)
-            .header(header::HOST, "bunny-hole.example.test")
+            .header(header::HOST, "carrothole.example.test")
             .header(header::CONNECTION, "keep-alive, Upgrade")
             .header(header::UPGRADE, "websocket")
             .header(header::SEC_WEBSOCKET_VERSION, "13")
@@ -235,7 +235,7 @@ mod tests {
     }
     #[test]
     fn only_exact_non_browser_upgrades_are_accepted() {
-        let authority = ManagementAuthority::parse("bunny-hole.example.test").unwrap();
+        let authority = ManagementAuthority::parse("carrothole.example.test").unwrap();
         let valid = |r: &Request<()>| validate_upgrade(r, &authority).is_ok();
         assert!(valid(&request()));
         for (header, value) in [
@@ -244,7 +244,7 @@ mod tests {
             (header::TRANSFER_ENCODING, "chunked"),
             (header::CONTENT_LENGTH, "1"),
             (header::SEC_WEBSOCKET_KEY, "YWJj"),
-            (header::SEC_WEBSOCKET_PROTOCOL, "BUNNY-HOLE.V1"),
+            (header::SEC_WEBSOCKET_PROTOCOL, "CARROTHOLE.V1"),
             (header::SEC_WEBSOCKET_VERSION, "12"),
             (header::CONNECTION, "close"),
             (header::UPGRADE, "h2c"),

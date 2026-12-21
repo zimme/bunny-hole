@@ -1,4 +1,4 @@
-use bunny_hole::{Consent, Decision, Device, Endpoint, Route};
+use carrothole::{Consent, Decision, Device, Endpoint, Route};
 
 const KEY: [u8; 32] = [7; 32];
 

@@ -197,7 +197,7 @@ pub struct ControllerCommand {
 
 pub fn operation_id(key: &RouteKey, revision: u64, route: &RouteDeclaration) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"bunny-hole-controller-operation-v1\0");
+    hash.update(b"carrothole-controller-operation-v1\0");
     hash.update(match key.adapter {
         Adapter::Compose => b"compose".as_slice(),
         Adapter::Kubernetes => b"kubernetes".as_slice(),

@@ -76,7 +76,7 @@ class ContractTests(unittest.TestCase):
         self.assertViolation("host-env:")
 
     def test_management_hostname_must_include_host_prefix(self):
-        self.mutate("terraform/variables.tf", 'startswith(var.management_hostname, "bunny-hole.")', 'true')
+        self.mutate("terraform/variables.tf", 'startswith(var.management_hostname, "carrothole.")', 'true')
         self.assertViolation("hostname:")
 
     def test_owner_key_requires_lowercase_hex(self):
@@ -92,11 +92,11 @@ class ContractTests(unittest.TestCase):
         self.assertViolation("probes:")
 
     def test_credential_in_host_env_fails(self):
-        self.mutate("terraform/main.tf", 'name  = "BUNNY_HOLE_OWNER_PUBLIC_KEY"', 'name  = "BUNNYNET_API_KEY"')
+        self.mutate("terraform/main.tf", 'name  = "CARROTHOLE_OWNER_PUBLIC_KEY"', 'name  = "BUNNYNET_API_KEY"')
         self.assertViolation("host-env")
 
     def test_literal_provisioning_credential_in_dynamic_host_env_fails(self):
-        self.mutate("terraform/locals.tf", "BUNNY_HOLE_PROVISION_API_KEY_FILE", "BUNNY_HOLE_PROVISION_API_KEY")
+        self.mutate("terraform/locals.tf", "CARROTHOLE_PROVISION_API_KEY_FILE", "CARROTHOLE_PROVISION_API_KEY")
         self.assertViolation("optional provisioning")
 
     def test_provisioning_file_value_must_be_only_the_path(self):

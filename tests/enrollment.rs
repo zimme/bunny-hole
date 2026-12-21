@@ -7,20 +7,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use bunny_hole::identity::descriptor::{
+use carrothole::identity::descriptor::{
     ConnectorEndpoint, Descriptor, DescriptorError, MAX_DESCRIPTOR_BYTES, Transport,
 };
-use bunny_hole::identity::{
+use carrothole::identity::{
     ED25519_PUBLIC_KEY_LEN, ED25519_SIGNATURE_LEN, HostIdentity, PUBLIC_KEY_LEN, SEED_LEN,
     SIGNATURE_LEN, Signature,
 };
-use bunny_hole::identity::{
+use carrothole::identity::{
     EnrollmentId, Entropy, EntropyUnavailable, IdentityError, KEY_FILE, KeyError, PublicKey,
     REQUEST_LIFETIME, RequestError, VerifiedEnrollmentRequest, VerifiedStatusQuery,
     enrollment_request_message, host_fingerprint, load_or_create, status_request_message,
     verification_phrase,
 };
-use bunny_hole::store::{
+use carrothole::store::{
     BootstrapError, DATABASE_FILE, EnrollmentError, EnrollmentStatus, HostState, MAX_PENDING,
     PENDING_LIFETIME, Store, StoreError, open_host_state,
 };
@@ -30,7 +30,7 @@ use zeroize::Zeroizing;
 
 const NOW: u64 = 1_800_000_000;
 const BUSY: Duration = Duration::from_millis(100);
-const ORIGIN: &str = "https://bunny-hole.example.com";
+const ORIGIN: &str = "https://carrothole.example.com";
 
 /// Deterministic entropy: every fill starts with a big-endian counter.
 struct Seeded(u32);
@@ -62,7 +62,7 @@ impl TempDir {
     fn new(name: &str) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "bunny-hole-a02-{}-{}-{name}",
+            "carrothole-a02-{}-{}-{name}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -440,7 +440,7 @@ fn endpoints() -> Vec<ConnectorEndpoint> {
     vec![
         ConnectorEndpoint {
             transport: Transport::Wss,
-            authority: "bunny-hole.example.com".into(),
+            authority: "carrothole.example.com".into(),
         },
         ConnectorEndpoint {
             transport: Transport::Quic,
@@ -476,7 +476,7 @@ fn regenerate_descriptor_fixtures() {
     fs::create_dir_all(&dir).unwrap();
     let (_, valid) = fixture_descriptor(7, ORIGIN);
     let (_, impostor) = fixture_descriptor(8, ORIGIN);
-    let (_, other_origin) = fixture_descriptor(7, "https://bunny-hole.example.net");
+    let (_, other_origin) = fixture_descriptor(7, "https://carrothole.example.net");
     for (name, bytes) in [
         ("descriptor-valid.hex", valid.clone()),
         ("descriptor-tampered.hex", tampered(valid)),
@@ -491,7 +491,7 @@ fn regenerate_descriptor_fixtures() {
 /// and one byte code: QUIC is 1 and WSS is 2.
 #[test]
 fn descriptor_endpoints_use_the_shared_transport_code() {
-    let shared: bunny_hole::transport::Transport = Transport::Quic;
+    let shared: carrothole::transport::Transport = Transport::Quic;
     assert_eq!(shared.code(), 1);
     assert_eq!(Transport::Wss.code(), 2);
     for t in [Transport::Quic, Transport::Wss] {
@@ -501,7 +501,7 @@ fn descriptor_endpoints_use_the_shared_transport_code() {
     assert_eq!(Transport::from_code(3), None);
     let (_, bytes) = fixture_descriptor(7, ORIGIN);
     for (endpoint, authority) in [
-        (Transport::Wss, &b"bunny-hole.example.com"[..]),
+        (Transport::Wss, &b"carrothole.example.com"[..]),
         (Transport::Quic, &b"quic.example.com:8443"[..]),
     ] {
         let at = bytes
@@ -524,7 +524,7 @@ fn committed_descriptor_fixtures_match_the_signer() {
     );
     assert_eq!(
         fixture("descriptor-other-origin.hex"),
-        fixture_descriptor(7, "https://bunny-hole.example.net").1
+        fixture_descriptor(7, "https://carrothole.example.net").1
     );
 }
 
@@ -616,10 +616,10 @@ fn descriptor_encoding_is_bounded_and_canonical() {
 
     let (host, _) = fixture_descriptor(7, ORIGIN);
     for origin in [
-        "https://Bunny-Hole.example.com",
-        "https://bunny-hole.example.com/",
-        "http://bunny-hole.example.com",
-        "https://bunny-hole.example.com:0",
+        "https://Carrothole.example.com",
+        "https://carrothole.example.com/",
+        "http://carrothole.example.com",
+        "https://carrothole.example.com:0",
     ] {
         assert_eq!(
             Descriptor::new(origin, host.clone(), endpoints()),

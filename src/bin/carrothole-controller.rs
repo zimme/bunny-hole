@@ -1,4 +1,4 @@
-use bunny_hole::{
+use carrothole::{
     client::commands::{self, PersistentRoute, PersistentStatus},
     config::ConnectorConfig,
     controllers::{
@@ -202,7 +202,7 @@ impl DaemonExecutor {
 
     fn submit_replace(
         &mut self,
-        predecessor: bunny_hole::policy::RequestId,
+        predecessor: carrothole::policy::RequestId,
         operation: OperationId,
         route: PersistentRoute,
     ) -> Result<ApplyState, ()> {
@@ -480,7 +480,7 @@ fn run(
     }: Options,
 ) -> Result<(), &'static str> {
     let config = ConnectorConfig::from_lookup(|key| std::env::var(key).ok())
-        .map_err(|_| "set a private absolute BUNNY_HOLE_STATE_DIR")?;
+        .map_err(|_| "set a private absolute CARROTHOLE_STATE_DIR")?;
     let (adapter, scope, zone) = match &mode {
         Mode::Compose { project, zone, .. } => (Adapter::Compose, project.as_str(), zone.clone()),
         Mode::Kubernetes { scope, zone, .. } => (Adapter::Kubernetes, scope.as_str(), zone.clone()),
@@ -511,7 +511,7 @@ fn run(
             if !owns_class(gateway_class, |args| {
                 controllers::run_json_command("kubectl", args)
             }) {
-                eprintln!("bunny-hole-controller: cannot verify GatewayClass ownership");
+                eprintln!("carrothole-controller: cannot verify GatewayClass ownership");
                 std::thread::sleep(Duration::from_secs(3));
                 continue;
             }
@@ -540,7 +540,7 @@ fn run(
                     controllers::run_json_command("kubectl", args)
                 }) {
                     eprintln!(
-                        "bunny-hole-controller: status update failed, waiting for fresh inventory"
+                        "carrothole-controller: status update failed, waiting for fresh inventory"
                     );
                     break;
                 }
@@ -560,7 +560,7 @@ fn run(
             .count();
         if degraded + pending + denied > 0 {
             eprintln!(
-                "bunny-hole-controller: degraded={degraded} pending={pending} denied={denied}"
+                "carrothole-controller: degraded={degraded} pending={pending} denied={denied}"
             );
         }
         std::thread::sleep(Duration::from_secs(3));
@@ -573,26 +573,26 @@ fn main() -> ExitCode {
         .map(|arg| arg.into_string())
         .collect();
     let Ok(args) = args else {
-        eprintln!("bunny-hole-controller: arguments must be valid UTF-8");
+        eprintln!("carrothole-controller: arguments must be valid UTF-8");
         return ExitCode::from(2);
     };
     if args.as_slice() == ["--help"] {
         println!(
-            "Bunny Hole persistent route controller\n\nUsage\n  bunny-hole-controller compose --project <id> --zone <domain> [--snapshot <absolute-path>] [--private-routes <absolute-path>]\n  bunny-hole-controller kubernetes --scope <cluster-id> --gateway-class <name> --zone <domain> --namespace <name> [...] [--snapshot <absolute-path> | --write-status] [--private-routes <absolute-path>]"
+            "Carrothole persistent route controller\n\nUsage\n  carrothole-controller compose --project <id> --zone <domain> [--snapshot <absolute-path>] [--private-routes <absolute-path>]\n  carrothole-controller kubernetes --scope <cluster-id> --gateway-class <name> --zone <domain> --namespace <name> [...] [--snapshot <absolute-path> | --write-status] [--private-routes <absolute-path>]"
         );
         return ExitCode::SUCCESS;
     }
     let mode = match parse_args(&args) {
         Ok(mode) => mode,
         Err(error) => {
-            eprintln!("bunny-hole-controller: {error}");
+            eprintln!("carrothole-controller: {error}");
             return ExitCode::from(2);
         }
     };
     match run(mode) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("bunny-hole-controller: {error}");
+            eprintln!("carrothole-controller: {error}");
             ExitCode::FAILURE
         }
     }

@@ -24,44 +24,44 @@ sh scripts/check-image.sh
 
 ## Rust delivery contract
 
-The Rust runtime is one crate, `bunny-hole`: a library plus four executables. A workspace
+The Rust runtime is one crate, `carrothole`: a library plus four executables. A workspace
 split waits for a dependency boundary that needs it. The toolchain is pinned in
 `rust-toolchain.toml` to the CI container version (1.93.1 with clippy and rustfmt);
 `scripts/check-delivery.sh` rejects drift.
 
 | Executable              | Role                                                                                        |
 | ----------------------- | ------------------------------------------------------------------------------------------- |
-| `bunny-hole`            | CLI and connector. The local control daemon is a subcommand of this binary.                 |
-| `bunny-hole-host`       | Host: management listener, application listener, SQLite policy, identity, and provisioning. |
-| `bunny-hole-controller` | Declarative Docker Compose and Kubernetes Gateway API route reconciler.                     |
-| `bunny-hole-provision`  | Optional isolated Unix provisioning worker (separate credential domain).                    |
+| `carrothole`            | CLI and connector. The local control daemon is a subcommand of this binary.                 |
+| `carrothole-host`       | Host: management listener, application listener, SQLite policy, identity, and provisioning. |
+| `carrothole-controller` | Declarative Docker Compose and Kubernetes Gateway API route reconciler.                     |
+| `carrothole-provision`  | Optional isolated Unix provisioning worker (separate credential domain).                    |
 
 **Supported targets.**
 
 | Target | Built & verified in CI | Artifacts |
 | --- | --- | --- |
-| `x86_64-unknown-linux-gnu` | `rust`, `production-image` | `bunny-hole-host`, `bunny-hole`, `bunny-hole-controller`, `bunny-hole-linux-amd64.tar.gz`, host & connector images |
-| `aarch64-unknown-linux-gnu` | `connector-arm64` | `bunny-hole-linux-arm64.tar.gz`, connector image (multi-arch index) |
-| `aarch64-apple-darwin` | `cli-darwin-arm64` | `bunny-hole-darwin-arm64.tar.gz` (`bunny-hole`, `bunny-hole-controller`) |
-| `x86_64-pc-windows-msvc` | `cli-windows-amd64` | `bunny-hole-windows-amd64.zip` (`bunny-hole.exe`) |
+| `x86_64-unknown-linux-gnu` | `rust`, `production-image` | `carrothole-host`, `carrothole`, `carrothole-controller`, `carrothole-linux-amd64.tar.gz`, host & connector images |
+| `aarch64-unknown-linux-gnu` | `connector-arm64` | `carrothole-linux-arm64.tar.gz`, connector image (multi-arch index) |
+| `aarch64-apple-darwin` | `cli-darwin-arm64` | `carrothole-darwin-arm64.tar.gz` (`carrothole`, `carrothole-controller`) |
+| `x86_64-pc-windows-msvc` | `cli-windows-amd64` | `carrothole-windows-amd64.zip` (`carrothole.exe`) |
 
-`bunny-hole-host` and `bunny-hole-provision` remain Unix/Linux host binaries; the Windows
-build ships the `bunny-hole.exe` CLI and connector using Windows SID ACLs and
+`carrothole-host` and `carrothole-provision` remain Unix/Linux host binaries; the Windows
+build ships the `carrothole.exe` CLI and connector using Windows SID ACLs and
 authenticated loopback TCP IPC (`127.0.0.1:0` with a constant-time token in `control.sock`).
 
 **Configuration.** Typed in `src/config.rs`; behavior covered by `tests/config.rs`. No
 required setting has a default, errors name a setting but never its value, and unknown
-`BUNNY_HOLE_*` names are rejected. CI, development and project-name variables never
+`CARROTHOLE_*` names are rejected. CI, development and project-name variables never
 select behavior.
 
 | Setting                         | Used by   | Rule                                                   |
 | ------------------------------- | --------- | ------------------------------------------------------ |
-| `BUNNY_HOLE_DOMAIN`             | host      | required lowercase DNS name, two or more labels        |
-| `BUNNY_HOLE_STATE_DIR`          | both      | required absolute path                                 |
-| `BUNNY_HOLE_MANAGEMENT_LISTEN`  | host      | required socket address                                |
-| `BUNNY_HOLE_APPLICATION_LISTEN` | host      | required socket address, differs from management       |
-| `BUNNY_HOLE_CONTROL_SOCKET`     | connector | optional absolute path, default `<state>/control.sock` |
-| `BUNNY_HOLE_OWNER_PUBLIC_KEY`   | host      | required 64-hex SHA-256 commitment to the hybrid Ed25519 + ML-DSA-65 owner key |
+| `CARROTHOLE_DOMAIN`             | host      | required lowercase DNS name, two or more labels        |
+| `CARROTHOLE_STATE_DIR`          | both      | required absolute path                                 |
+| `CARROTHOLE_MANAGEMENT_LISTEN`  | host      | required socket address                                |
+| `CARROTHOLE_APPLICATION_LISTEN` | host      | required socket address, differs from management       |
+| `CARROTHOLE_CONTROL_SOCKET`     | connector | optional absolute path, default `<state>/control.sock` |
+| `CARROTHOLE_OWNER_PUBLIC_KEY`   | host      | required 64-hex SHA-256 commitment to the hybrid Ed25519 + ML-DSA-65 owner key |
 
 **Local commands.** Without a local toolchain, run these in the pinned CI image.
 
@@ -144,7 +144,7 @@ No `aws-lc-rs` or C/CMake TLS dependency is required.
 build-only `autocfg` (all MIT and/or Apache-2.0). Its signing half is used only by
 tests: the synthetic authenticator in `tests/owner.rs` and the verifier fuzz test.
 
-**WebAuthn verifier decision.** Bunny Hole keeps its
+**WebAuthn verifier decision.** Carrothole keeps its
 hand-written relying-party verifier in `src/owner/webauthn.rs` instead of a WebAuthn
 library. The audited candidate, `webauthn-rs`/`webauthn-rs-core` 0.6.3, links OpenSSL,
 which the pinned slim CI image does not provide, and is MPL-2.0, which would need a
@@ -177,7 +177,7 @@ and one is refusal headroom). `HelloAck` advertises that value for WSS. A yamux
 reset carries no reason and looks like EOF, so streams carry in-band DATA/END/RESET
 frames; a stream that ends without END is a reset. WSS uses its own TLS configuration
 (ALPN `http/1.1`, TLS 1.3 only, no tickets or early data) and the subprotocol
-`bunny-hole.v1` at `/bunny-hole/v1/connect` (defined in `src/wss/mod.rs`).
+`carrothole.v1` at `/carrothole/v1/connect` (defined in `src/wss/mod.rs`).
 
 ### Rust CI and supply-chain gates
 
@@ -230,31 +230,31 @@ five settings to disable the direct transport.
 
 | Host setting                | Meaning                                                                                    |
 | --------------------------- | ------------------------------------------------------------------------------------------ |
-| `BUNNY_HOLE_QUIC_LISTEN`    | UDP socket address on the host                                                             |
-| `BUNNY_HOLE_QUIC_AUTHORITY` | Canonical DNS name and optional public port, with 443 omitted                              |
-| `BUNNY_HOLE_QUIC_CERT_DER`  | Absolute path to a single DER certificate for that name                                    |
-| `BUNNY_HOLE_QUIC_KEY_DER`   | Absolute path to the host-only PKCS#8 DER key, owned by the runtime user with mode 0600    |
-| `BUNNY_HOLE_QUIC_EPHEMERAL` | Set to `true` to generate a temporary key and certificate in memory instead of using files |
+| `CARROTHOLE_QUIC_LISTEN`    | UDP socket address on the host                                                             |
+| `CARROTHOLE_QUIC_AUTHORITY` | Canonical DNS name and optional public port, with 443 omitted                              |
+| `CARROTHOLE_QUIC_CERT_DER`  | Absolute path to a single DER certificate for that name                                    |
+| `CARROTHOLE_QUIC_KEY_DER`   | Absolute path to the host-only PKCS#8 DER key, owned by the runtime user with mode 0600    |
+| `CARROTHOLE_QUIC_EPHEMERAL` | Set to `true` to generate a temporary key and certificate in memory instead of using files |
 
 Use a DNS name resolving directly to the host for QUIC. The management origin needs
 HTTPS and its exact Host header. For file mode, keep the private key on the host.
 Independently verify the public certificate before installing it on the device. Paths to
 both certificate and key must be regular files. Do not use symlinks.
 
-With a private absolute `BUNNY_HOLE_STATE_DIR` on the device, run
-`bunny-hole login example.com` and compare the host fingerprint independently. After
-owner approval, `bunny-hole status` should report an active enrollment.
+With a private absolute `CARROTHOLE_STATE_DIR` on the device, run
+`carrothole login example.com` and compare the host fingerprint independently. After
+owner approval, `carrothole status` should report an active enrollment.
 
-- In file mode, use `bunny-hole connector --trust-cert /absolute/path/to/public.der`.
+- In file mode, use `carrothole connector --trust-cert /absolute/path/to/public.der`.
   The paired descriptor supplies the QUIC authority.
-- In temporary certificate mode, use `bunny-hole connector`. Each start fetches
-  `/.well-known/bunny-hole/quic` over HTTPS from the pinned management origin. The
+- In temporary certificate mode, use `carrothole connector`. Each start fetches
+  `/.well-known/carrothole/quic` over HTTPS from the pinned management origin. The
   previously paired host key must verify the signed descriptor and certificate together.
   No new pairing is required after the host restarts with the same identity. A stale
   response can prevent a connection. Disable caching for this path.
 
 - To use WebSocket transport with temporary certificates, run
-  `bunny-hole connector --wss`. The client uses the same signed discovery response, then
+  `carrothole connector --wss`. The client uses the same signed discovery response, then
   connects to the management origin on HTTPS port 443. Enable WebSocket upgrades on the
   management CDN and preserve the original Host header. A second TLS connection inside
   the WebSocket authenticates the host behind the CDN. No public UDP mapping or Anycast
@@ -271,18 +271,18 @@ state directory. Create a confirmation grant in the dashboard for TCP 3100, with
 least one hour of remaining validity and a one-hour route lifetime.
 
 ```sh
-bunny-hole tcp 22 --public-port 3100
+carrothole tcp 22 --public-port 3100
 ```
 
 The request targets loopback port 22. Review its binding and destination in the
-dashboard. Use `bunny-hole status <request-id>` to read the decision and
-`bunny-hole stop <request-id>` to release it. HTTP and UDP use the same flow. The
+dashboard. Use `carrothole status <request-id>` to read the decision and
+`carrothole stop <request-id>` to release it. HTTP and UDP use the same flow. The
 connector accepts local commands only from the same user. A second connector cannot take
 over its state directory while running. If a response is lost, check the dashboard
 before creating another request. There is no automatic replay. Approval alone does not
 open a viewer listener for requests that need confirmation.
 
-After the owner approves, run `bunny-hole start <request-id>` within five minutes of the
+After the owner approves, run `carrothole start <request-id>` within five minutes of the
 original request in the same connector session. This works for temporary HTTP routes
 with explicit names and temporary TCP routes with explicit public ports. The connector
 keeps at most 64 pending requests. Start checks the original binding, uses the original
@@ -291,7 +291,7 @@ serving or listening response before testing. If the connector restarted or the 
 entry expired, release the request and issue a new one.
 
 The default local socket is `control.sock` under the private state directory.
-`BUNNY_HOLE_CONTROL_SOCKET` can select an absolute path ending in `.sock` directly
+`CARROTHOLE_CONTROL_SOCKET` can select an absolute path ending in `.sock` directly
 inside that directory. Use the same path for the connector and each CLI caller. Only the
 default socket supports stale file recovery. On SIGTERM or Ctrl-C the host stops
 accepting HTTP work and gives active requests up to two seconds to finish. A failed
@@ -309,20 +309,20 @@ updating the dependency. Keep the agreement with any distributed native binary.
 ### Local HTTP check
 
 Bind the host application listener to loopback and pair a direct QUIC connector. For a
-management origin of `https://bunny-hole.example.test`, grant the device automatic,
+management origin of `https://carrothole.example.test`, grant the device automatic,
 temporary HTTP access to `api.example.test` with a loopback destination. Allow a
 one-hour route lifetime and leave more than an hour on the grant. Start an HTTP service
-on connector loopback port 8080 and run `bunny-hole http 8080 --name api`.
+on connector loopback port 8080 and run `carrothole http 8080 --name api`.
 
 Wait for the serving response. From the host network namespace, send
 `curl -N -H 'Host: api.example.test' http://127.0.0.1:8081/events` with the actual
-application listener port and path. Stop it with `bunny-hole stop <request-id>`. The connector renews short leases within the grant lifetime. This check does not configure DNS, TLS or public ingress.
+application listener port and path. Stop it with `carrothole stop <request-id>`. The connector renews short leases within the grant lifetime. This check does not configure DNS, TLS or public ingress.
 Approval after a pending decision does not start forwarding automatically.
 
 ### HTTP through a separate application CDN
 
 For a non-loopback application listener, explicitly enable
-`BUNNY_HOLE_PUBLIC_HTTP=true`. Leave this unset until the application endpoint is
+`CARROTHOLE_PUBLIC_HTTP=true`. Leave this unset until the application endpoint is
 isolated from management. Use a separate CDN endpoint on the application port with
 caching and retries disabled, preserve the viewer Host header, and provision TLS and DNS
 for the exact granted hostname. Never point application hostnames at the management
@@ -337,21 +337,21 @@ quarantine. Shared DNS and CDN settings remain in place.
 ### Local TCP check
 
 This development check requires a direct QUIC host and a paired connector. Set
-`BUNNY_HOLE_TCP_LOOPBACK=true` on the host before startup. The default is off. Run a
+`CARROTHOLE_TCP_LOOPBACK=true` on the host before startup. The default is off. Run a
 disposable echo service bound to 127.0.0.1 on connector port 8080. Grant the test device
 automatic TCP access to exactly port 3100, with temporary routes, loopback destinations
 and a one-hour route lifetime. Leave more than one hour on the grant. Run
-`bunny-hole tcp 8080 --public-port 3100` on the device.
+`carrothole tcp 8080 --public-port 3100` on the device.
 
 Only a listening response confirms that the host bound 127.0.0.1 on port 3100. Connect
-from the host network namespace and verify the echo. Use `bunny-hole stop <request-id>`
+from the host network namespace and verify the echo. Use `carrothole stop <request-id>`
 to close it. Use distinct local and ingress ports, with ingress above 1023.
-For UDP, set `BUNNY_HOLE_UDP_LOOPBACK=true`, use a direct QUIC connector and
-an explicit UDP grant, and run `bunny-hole udp 8080 --public-port 3100`.
+For UDP, set `CARROTHOLE_UDP_LOOPBACK=true`, use a direct QUIC connector and
+an explicit UDP grant, and run `carrothole udp 8080 --public-port 3100`.
 Neither check provisions DNS or a public Anycast listener.
 
 For a persistent grant, add `--persistent` when requesting the route. Wait for
-approval and issue `bunny-hole start <request-id>`. Keep the connector state directory on a private durable volume.
+approval and issue `carrothole start <request-id>`. Keep the connector state directory on a private durable volume.
 The connector records persistent loopback requests in `persistent-v1.json` there.
 Only a started route can resume. On restart the connector checks the paired
 host, device, enrollment and exact binding, then requests fresh attachment.
@@ -369,9 +369,9 @@ private IPv4 address assigned to its bridge. Do not select a public interface.
 
 ```sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cargo build --locked --bin bunny-hole-controller
-BH_TEST_PRIVATE_IP="$(hostname -i | cut -d' ' -f1)" \
-BH_TEST_CONTROLLER="$CARGO_TARGET_DIR/debug/bunny-hole-controller" \
+cargo build --locked --bin carrothole-controller
+CARROTHOLE_TEST_PRIVATE_IP="$(hostname -i | cut -d' ' -f1)" \
+CARROTHOLE_TEST_CONTROLLER="$CARGO_TARGET_DIR/debug/carrothole-controller" \
 cargo test --locked --lib paired_device_uses_signed_ephemeral_bundle_for_wss_sessions
 ```
 

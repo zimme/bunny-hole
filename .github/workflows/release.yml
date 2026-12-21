@@ -46,7 +46,7 @@ jobs:
           ARTIFACTS_JSON: ${{ steps.inputs.outputs.artifacts_json }}
         run: |
           {
-            printf '### Bunny Hole %s\n\n' "$TAG"
+            printf '### Carrothole %s\n\n' "$TAG"
             printf 'Commit `%s` passed [main CI](%s/%s/actions/runs/%s).\n\n' \
               "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$CI_RUN"
             printf 'Verified artifacts:\n```json\n%s\n```\n' "$ARTIFACTS_JSON"
@@ -187,7 +187,7 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
           format: spdx-json
-          output-file: dist/sbom/bunny-hole-host.spdx.json
+          output-file: dist/sbom/carrothole-host.spdx.json
 
       - name: Generate connector amd64 SPDX SBOM
         uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
@@ -196,7 +196,7 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
           format: spdx-json
-          output-file: dist/sbom/bunny-hole-connector-linux-amd64.spdx.json
+          output-file: dist/sbom/carrothole-connector-linux-amd64.spdx.json
 
       - name: Generate connector arm64 SPDX SBOM
         uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
@@ -205,7 +205,7 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
           format: spdx-json
-          output-file: dist/sbom/bunny-hole-connector-linux-arm64.spdx.json
+          output-file: dist/sbom/carrothole-connector-linux-arm64.spdx.json
 
       - name: Attest host image provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
@@ -241,7 +241,7 @@ jobs:
           subject-name: ${{ env.HOST_IMAGE }}
           subject-digest: ${{ steps.publish.outputs.host_digest }}
           predicate-type: https://spdx.dev/Document
-          predicate-path: dist/sbom/bunny-hole-host.spdx.json
+          predicate-path: dist/sbom/carrothole-host.spdx.json
           push-to-registry: true
 
       - name: Attest connector amd64 SBOM
@@ -250,7 +250,7 @@ jobs:
           subject-name: ${{ env.CONNECTOR_IMAGE }}
           subject-digest: ${{ steps.publish.outputs.connector_amd64_digest }}
           predicate-type: https://spdx.dev/Document
-          predicate-path: dist/sbom/bunny-hole-connector-linux-amd64.spdx.json
+          predicate-path: dist/sbom/carrothole-connector-linux-amd64.spdx.json
           push-to-registry: true
 
       - name: Attest connector arm64 SBOM
@@ -259,7 +259,7 @@ jobs:
           subject-name: ${{ env.CONNECTOR_IMAGE }}
           subject-digest: ${{ steps.publish.outputs.connector_arm64_digest }}
           predicate-type: https://spdx.dev/Document
-          predicate-path: dist/sbom/bunny-hole-connector-linux-arm64.spdx.json
+          predicate-path: dist/sbom/carrothole-connector-linux-arm64.spdx.json
           push-to-registry: true
 
       - name: Assemble release assets from CI inputs
@@ -271,38 +271,38 @@ jobs:
           CONNECTOR_AMD64_DIGEST: ${{ steps.publish.outputs.connector_amd64_digest }}
           CONNECTOR_ARM64_DIGEST: ${{ steps.publish.outputs.connector_arm64_digest }}
         run: |
-          mkdir -p dist/release dist/bunny-hole-deployment dist/manifests
+          mkdir -p dist/release dist/carrothole-deployment dist/manifests
           inputs="$RUNNER_TEMP/release-inputs"
-          tar -xf "$inputs/deployment.tar" -C dist/bunny-hole-deployment
-          cp "$inputs/LICENSE" dist/bunny-hole-deployment/
+          tar -xf "$inputs/deployment.tar" -C dist/carrothole-deployment
+          cp "$inputs/LICENSE" dist/carrothole-deployment/
           jq -n --arg version "$TAG" --arg host_image "$HOST_IMAGE" \
             --arg host_digest "$HOST_DIGEST" \
             '{version: $version, host_image: $host_image, host_digest: $host_digest}' \
-            > dist/bunny-hole-deployment/release.json
-          tar -czf dist/release/bunny-hole-deployment.tar.gz -C dist bunny-hole-deployment
-          cp "$inputs"/bunny-hole*-linux-amd64 \
-            "$inputs/bunny-hole-linux-amd64.tar.gz" \
-            "$inputs/bunny-hole-linux-arm64.tar.gz" \
-            "$inputs/bunny-hole-darwin-arm64.tar.gz" \
-            "$inputs/bunny-hole-windows-amd64.zip" \
+            > dist/carrothole-deployment/release.json
+          tar -czf dist/release/carrothole-deployment.tar.gz -C dist carrothole-deployment
+          cp "$inputs"/carrothole*-linux-amd64 \
+            "$inputs/carrothole-linux-amd64.tar.gz" \
+            "$inputs/carrothole-linux-arm64.tar.gz" \
+            "$inputs/carrothole-darwin-arm64.tar.gz" \
+            "$inputs/carrothole-windows-amd64.zip" \
             "$inputs/LICENSE" \
             "$inputs/webpki-roots.LICENSE" \
             dist/release/
           chmod 0755 \
-            dist/release/bunny-hole-host-linux-amd64 \
-            dist/release/bunny-hole-linux-amd64 \
-            dist/release/bunny-hole-controller-linux-amd64
+            dist/release/carrothole-host-linux-amd64 \
+            dist/release/carrothole-linux-amd64 \
+            dist/release/carrothole-controller-linux-amd64
           (
             cd dist/release
             sha256sum \
-              bunny-hole-host-linux-amd64 \
-              bunny-hole-linux-amd64 \
-              bunny-hole-controller-linux-amd64 \
-              bunny-hole-linux-amd64.tar.gz \
-              bunny-hole-linux-arm64.tar.gz \
-              bunny-hole-darwin-arm64.tar.gz \
-              bunny-hole-windows-amd64.zip \
-              bunny-hole-deployment.tar.gz \
+              carrothole-host-linux-amd64 \
+              carrothole-linux-amd64 \
+              carrothole-controller-linux-amd64 \
+              carrothole-linux-amd64.tar.gz \
+              carrothole-linux-arm64.tar.gz \
+              carrothole-darwin-arm64.tar.gz \
+              carrothole-windows-amd64.zip \
+              carrothole-deployment.tar.gz \
               LICENSE \
               webpki-roots.LICENSE > SHA256SUMS
           )
@@ -311,11 +311,11 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --checksums dist/release/SHA256SUMS \
             --out dist/manifests
-          cp dist/manifests/homebrew/bunny-hole.rb dist/release/bunny-hole.rb
-          cp dist/manifests/scoop/bunny-hole.json dist/release/bunny-hole.scoop.json
+          cp dist/manifests/homebrew/carrothole.rb dist/release/carrothole.rb
+          cp dist/manifests/scoop/carrothole.json dist/release/carrothole.scoop.json
           tar -czf dist/release/winget-manifests.tar.gz -C dist/manifests/winget .
           tar -czf dist/release/chocolatey-package.tar.gz -C dist/manifests/chocolatey .
-          printf 'Bunny Hole %s\nCommit %s\nCI %s\nHost image %s@%s\nConnector index %s@%s\nConnector linux/amd64 %s@%s\nConnector linux/arm64 %s@%s\n' \
+          printf 'Carrothole %s\nCommit %s\nCI %s\nHost image %s@%s\nConnector index %s@%s\nConnector linux/amd64 %s@%s\nConnector linux/arm64 %s@%s\n' \
             "$TAG" "$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" \
             "$HOST_IMAGE" "$HOST_DIGEST" \
             "$CONNECTOR_IMAGE" "$CONNECTOR_DIGEST" \
@@ -326,16 +326,16 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: |
-            dist/release/bunny-hole-host-linux-amd64
-            dist/release/bunny-hole-linux-amd64
-            dist/release/bunny-hole-controller-linux-amd64
-            dist/release/bunny-hole-linux-amd64.tar.gz
-            dist/release/bunny-hole-linux-arm64.tar.gz
-            dist/release/bunny-hole-darwin-arm64.tar.gz
-            dist/release/bunny-hole-windows-amd64.zip
-            dist/release/bunny-hole-deployment.tar.gz
-            dist/release/bunny-hole.rb
-            dist/release/bunny-hole.scoop.json
+            dist/release/carrothole-host-linux-amd64
+            dist/release/carrothole-linux-amd64
+            dist/release/carrothole-controller-linux-amd64
+            dist/release/carrothole-linux-amd64.tar.gz
+            dist/release/carrothole-linux-arm64.tar.gz
+            dist/release/carrothole-darwin-arm64.tar.gz
+            dist/release/carrothole-windows-amd64.zip
+            dist/release/carrothole-deployment.tar.gz
+            dist/release/carrothole.rb
+            dist/release/carrothole.scoop.json
             dist/release/winget-manifests.tar.gz
             dist/release/chocolatey-package.tar.gz
             dist/release/SHA256SUMS
@@ -364,9 +364,9 @@ jobs:
             echo '```'
             echo
             echo '## Install CLI'
-            echo '- **macOS (arm64) / Linux (amd64, arm64):** `curl -fsSL https://raw.githubusercontent.com/zimme/bunny-hole/main/scripts/install.sh | BUNNY_HOLE_VERSION='"$TAG"' sh`'
-            echo '- **Windows (amd64):** `$env:BUNNY_HOLE_VERSION="'"$TAG"'"; irm https://raw.githubusercontent.com/zimme/bunny-hole/main/scripts/install.ps1 | iex`'
-            echo '- **Package manifests attached:** `bunny-hole.rb` (Homebrew), `bunny-hole.scoop.json` (Scoop), `winget-manifests.tar.gz` (Winget), `chocolatey-package.tar.gz` (Chocolatey).'
+            echo '- **macOS (arm64) / Linux (amd64, arm64):** `curl -fsSL https://raw.githubusercontent.com/zimme/carrothole/main/scripts/install.sh | CARROTHOLE_VERSION='"$TAG"' sh`'
+            echo '- **Windows (amd64):** `$env:CARROTHOLE_VERSION="'"$TAG"'"; irm https://raw.githubusercontent.com/zimme/carrothole/main/scripts/install.ps1 | iex`'
+            echo '- **Package manifests attached:** `carrothole.rb` (Homebrew), `carrothole.scoop.json` (Scoop), `winget-manifests.tar.gz` (Winget), `chocolatey-package.tar.gz` (Chocolatey).'
             echo
             echo 'All binaries, archives, manifests, checksums, SBOMs, and SLSA provenance attestations are included.'
             case "$TAG" in *-rc.*) echo 'This is an evaluation release candidate.' ;; esac
@@ -381,5 +381,5 @@ jobs:
           if [[ "$TAG" == *-rc.* ]]; then channel_flags=(--prerelease --latest=false); fi
           gh release create "$TAG" \
             dist/release/* dist/sbom/* \
-            --verify-tag --title "Bunny Hole $TAG" \
+            --verify-tag --title "Carrothole $TAG" \
             --notes-file release-notes.md "${channel_flags[@]}"

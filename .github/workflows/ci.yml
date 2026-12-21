@@ -96,9 +96,9 @@ jobs:
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$connector_id")" = linux/arm64
           test "$(docker image inspect --format '{{.Config.User}}' "$connector_id")" = 65532:65532
           version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
-          test "$(docker run --rm "$connector_id" --version)" = "bunny-hole $version"
+          test "$(docker run --rm "$connector_id" --version)" = "carrothole $version"
           docker run --rm "$connector_id" --help | grep -q 'connector --trust-cert'
-          docker run --rm --entrypoint /usr/local/bin/bunny-hole-controller "$connector_id" --help | grep -q "Bunny Hole persistent route controller"
+          docker run --rm --entrypoint /usr/local/bin/carrothole-controller "$connector_id" --help | grep -q "Carrothole persistent route controller"
       - name: Save tested Linux arm64 connector artifacts
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
@@ -111,12 +111,12 @@ jobs:
           connector_tar_sha256="sha256:$(sha256sum "$out/connector-arm64.tar" | awk '{print $1}')"
           container=$(docker create "$connector_id")
           trap 'docker rm "$container" >/dev/null; rm -rf "$stage"' EXIT
-          docker cp "$container:/usr/local/bin/bunny-hole" "$stage/bunny-hole"
-          docker cp "$container:/usr/local/bin/bunny-hole-controller" "$stage/bunny-hole-controller"
+          docker cp "$container:/usr/local/bin/carrothole" "$stage/carrothole"
+          docker cp "$container:/usr/local/bin/carrothole-controller" "$stage/carrothole-controller"
           cp LICENSE third_party/webpki-roots.LICENSE "$stage/"
-          chmod 0755 "$stage/bunny-hole" "$stage/bunny-hole-controller"
-          tar -czf "$out/bunny-hole-linux-arm64.tar.gz" -C "$stage" \
-            bunny-hole bunny-hole-controller LICENSE webpki-roots.LICENSE
+          chmod 0755 "$stage/carrothole" "$stage/carrothole-controller"
+          tar -czf "$out/carrothole-linux-arm64.tar.gz" -C "$stage" \
+            carrothole carrothole-controller LICENSE webpki-roots.LICENSE
           version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
           jq -n --arg commit "$GITHUB_SHA" --arg version "$version" \
             --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT" \
@@ -146,11 +146,11 @@ jobs:
         run: |
           cargo test --locked --lib cli::
           cargo test --locked --lib client::ipc::
-          cargo build --locked --release --bin bunny-hole --bin bunny-hole-controller
+          cargo build --locked --release --bin carrothole --bin carrothole-controller
           version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
-          test "$(./target/release/bunny-hole --version)" = "bunny-hole $version"
-          ./target/release/bunny-hole --version --json | grep -Fq "\"version\":\"$version\""
-          ./target/release/bunny-hole-controller --help | grep -q "Bunny Hole persistent route controller"
+          test "$(./target/release/carrothole --version)" = "carrothole $version"
+          ./target/release/carrothole --version --json | grep -Fq "\"version\":\"$version\""
+          ./target/release/carrothole-controller --help | grep -q "Carrothole persistent route controller"
       - name: Save tested macOS arm64 CLI artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
@@ -158,10 +158,10 @@ jobs:
           stage=$(mktemp -d)
           trap 'rm -rf "$stage"' EXIT
           mkdir "$out"
-          cp target/release/bunny-hole target/release/bunny-hole-controller LICENSE third_party/webpki-roots.LICENSE "$stage/"
-          chmod 0755 "$stage/bunny-hole" "$stage/bunny-hole-controller"
-          tar -czf "$out/bunny-hole-darwin-arm64.tar.gz" -C "$stage" \
-            bunny-hole bunny-hole-controller LICENSE webpki-roots.LICENSE
+          cp target/release/carrothole target/release/carrothole-controller LICENSE third_party/webpki-roots.LICENSE "$stage/"
+          chmod 0755 "$stage/carrothole" "$stage/carrothole-controller"
+          tar -czf "$out/carrothole-darwin-arm64.tar.gz" -C "$stage" \
+            carrothole carrothole-controller LICENSE webpki-roots.LICENSE
           version=$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)
           jq -n --arg commit "$GITHUB_SHA" --arg version "$version" \
             --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT" \
@@ -194,12 +194,12 @@ jobs:
           cargo test --locked --lib cli::
           cargo test --locked --lib client::ipc::
           cargo test --locked --lib fs_private::
-          cargo build --locked --release --bin bunny-hole
+          cargo build --locked --release --bin carrothole
           $versionLine = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
           $version = $versionLine.Matches[0].Groups[1].Value
-          $actual = (& .\target\release\bunny-hole.exe --version).Trim()
-          if ($actual -ne "bunny-hole $version") { throw "Unexpected version: $actual" }
-          $json = (& .\target\release\bunny-hole.exe --version --json).Trim() | ConvertFrom-Json
+          $actual = (& .\target\release\carrothole.exe --version).Trim()
+          if ($actual -ne "carrothole $version") { throw "Unexpected version: $actual" }
+          $json = (& .\target\release\carrothole.exe --version --json).Trim() | ConvertFrom-Json
           if ($json.version -ne $version) { throw "Unexpected JSON version: $($json.version)" }
       - name: Save tested Windows amd64 CLI artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -208,10 +208,10 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP 'stage-windows-amd64'
           New-Item -ItemType Directory -Path $out -Force | Out-Null
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
-          Copy-Item target\release\bunny-hole.exe $stage\bunny-hole.exe
+          Copy-Item target\release\carrothole.exe $stage\carrothole.exe
           Copy-Item LICENSE $stage\LICENSE
           Copy-Item third_party\webpki-roots.LICENSE $stage\webpki-roots.LICENSE
-          Compress-Archive -Path "$stage\*" -DestinationPath "$out\bunny-hole-windows-amd64.zip" -Force
+          Compress-Archive -Path "$stage\*" -DestinationPath "$out\carrothole-windows-amd64.zip" -Force
           $versionLine = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
           $version = $versionLine.Matches[0].Groups[1].Value
           $meta = [ordered]@{

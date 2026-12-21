@@ -9,33 +9,33 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bunny_hole::identity::{
+use carrothole::identity::{
     Clock, EnrollmentId, Entropy, EntropyUnavailable, HostIdentity, OsEntropy, PublicKey,
     VerifiedEnrollmentRequest, enrollment_request_message,
 };
-use bunny_hole::identity::{
+use carrothole::identity::{
     OfflineOwnerProof, OwnerKeyCommitment, PUBLIC_KEY_LEN, SEED_LEN, SIGNATURE_LEN, Signature,
 };
-use bunny_hole::owner::{ObjectDigest, OwnerAction, OwnerAuthority, RelyingParty};
-use bunny_hole::policy::{
+use carrothole::owner::{ObjectDigest, OwnerAction, OwnerAuthority, RelyingParty};
+use carrothole::policy::{
     Authorization, Destination, GrantScope, GrantSpec, Hostname, OperationId, PolicyError,
     PortRange, PublicRequest, Reserved, RouteSpec, WorkKind,
 };
-use bunny_hole::quic::{
+use carrothole::quic::{
     ChannelBinding, QuicConnector, QuicError, QuicListener, QuicOptions, QuicSession, QuicStream,
     ServerTls, StreamBudget, TrustRoot,
 };
-use bunny_hole::routes::{LEASE_SECONDS, ReservationState};
-use bunny_hole::session::machine::{ConnectorPhase, HostPhase, Kind, Step};
-use bunny_hole::session::{
+use carrothole::routes::{LEASE_SECONDS, ReservationState};
+use carrothole::session::machine::{ConnectorPhase, HostPhase, Kind, Step};
+use carrothole::session::{
     AdmissionTerms, ConnectorAuthenticator, DeviceSigner, HandshakeConfig, HandshakeError,
     HostAuthenticator, PeerLimiter, ReconnectPolicy, SessionHandle, SessionOwner, Transcript,
     accept_quic, admission_message, bind_quic, connect_quic, device_proof_message,
     serve_until_closed,
 };
-use bunny_hole::store::{EnrollmentView, PENDING_LIFETIME, Store, open_host_state};
-use bunny_hole::stream::{ReliableSession, StreamError};
-use bunny_hole::transport::{
+use carrothole::store::{EnrollmentView, PENDING_LIFETIME, Store, open_host_state};
+use carrothole::stream::{ReliableSession, StreamError};
+use carrothole::transport::{
     Capabilities, CloseReason, Generation, HEADER_LEN, Limits, LimitsConfig, Message, Opaque,
     OpaqueBox, SessionId, Transport, decode_frame, encode_frame,
 };
@@ -47,7 +47,7 @@ use zeroize::Zeroizing;
 
 const NOW: u64 = 1_800_000_000;
 const BUSY: Duration = Duration::from_millis(100);
-const RP_ID: &str = "bunny-hole.example.com";
+const RP_ID: &str = "carrothole.example.com";
 const SECOND: Duration = Duration::from_secs(1);
 
 // ---------------------------------------------------------------------------------
@@ -74,7 +74,7 @@ fn lease_authorization(
 ) -> Authorization {
     let grant = GrantSpec {
         scope: GrantScope::Tcp(PortRange::new(port, port + 2).unwrap()),
-        consent: bunny_hole::Consent::Automatic,
+        consent: carrothole::Consent::Automatic,
         private_network: false,
         persistent: false,
         max_lifetime: 600,
@@ -89,7 +89,7 @@ fn lease_authorization(
     let store = Arc::clone(&world.store);
     let reserved = Reserved::new(
         Hostname::parse("example.com").unwrap(),
-        Hostname::parse("bunny-hole.example.com").unwrap(),
+        Hostname::parse("carrothole.example.com").unwrap(),
         vec![443_u16.try_into().unwrap()],
         vec![443_u16.try_into().unwrap()],
     );
@@ -134,7 +134,7 @@ fn additional_lease_authorization(
 ) -> Authorization {
     let reserved = Reserved::new(
         Hostname::parse("example.com").unwrap(),
-        Hostname::parse("bunny-hole.example.com").unwrap(),
+        Hostname::parse("carrothole.example.com").unwrap(),
         vec![443_u16.try_into().unwrap()],
         vec![443_u16.try_into().unwrap()],
     );
@@ -187,7 +187,7 @@ impl TempDir {
     fn new(name: &str) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "bunny-hole-a05-{}-{}-{name}",
+            "carrothole-a05-{}-{}-{name}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -401,7 +401,7 @@ impl World {
         action: OwnerAction,
         subject: ObjectDigest,
         revision: u64,
-    ) -> bunny_hole::owner::VerifiedOwnerCommand {
+    ) -> carrothole::owner::VerifiedOwnerCommand {
         let host = self.host_key();
         let mut store = self.store.lock().unwrap();
         let request = self
@@ -535,14 +535,14 @@ impl World {
 }
 
 type Host = Result<(QuicSession, QuicStream, SessionHandle), HandshakeError>;
-type Client = Result<(QuicSession, QuicStream, bunny_hole::quic::CancelTrigger), HandshakeError>;
+type Client = Result<(QuicSession, QuicStream, carrothole::quic::CancelTrigger), HandshakeError>;
 
 struct Live {
     generation: Generation,
     served: JoinHandle<CloseReason>,
     client: Arc<QuicSession>,
     _client_control: QuicStream,
-    _cancel: bunny_hole::quic::CancelTrigger,
+    _cancel: carrothole::quic::CancelTrigger,
 }
 
 fn serve(
@@ -1370,10 +1370,10 @@ async fn out_of_order_completion_and_late_release_never_displace_the_newer_sessi
         w: &World,
         auth: &ConnectorAuthenticator<TestKey>,
     ) -> (
-        bunny_hole::quic::PendingConnection,
-        bunny_hole::session::HostAdmission,
-        bunny_hole::quic::PendingConnection,
-        bunny_hole::session::ConnectorAdmission,
+        carrothole::quic::PendingConnection,
+        carrothole::session::HostAdmission,
+        carrothole::quic::PendingConnection,
+        carrothole::session::ConnectorAdmission,
         QuicStream,
         QuicStream,
     ) {
@@ -1436,9 +1436,9 @@ async fn a_newer_handshake_that_never_binds_leaves_the_live_session_in_place() {
         w: &World,
         auth: &ConnectorAuthenticator<TestKey>,
     ) -> (
-        bunny_hole::quic::PendingConnection,
-        bunny_hole::session::HostAdmission,
-        bunny_hole::quic::PendingConnection,
+        carrothole::quic::PendingConnection,
+        carrothole::session::HostAdmission,
+        carrothole::quic::PendingConnection,
         QuicStream,
         QuicStream,
     ) {
@@ -2305,7 +2305,7 @@ async fn the_durable_generation_never_moves_back_or_disappears() {
     let state_dir = dir.0.join("state");
     // Create the schema, then release the store's exclusive lock.
     drop(open_host_state(&state_dir, &mut Constant(7), BUSY).unwrap());
-    let db = rusqlite::Connection::open(state_dir.join(bunny_hole::store::DATABASE_FILE)).unwrap();
+    let db = rusqlite::Connection::open(state_dir.join(carrothole::store::DATABASE_FILE)).unwrap();
     let high_water = |db: &rusqlite::Connection| -> i64 {
         db.query_row("SELECT high_water FROM session_generation", [], |r| {
             r.get(0)
@@ -2634,8 +2634,8 @@ async fn shutdown_fences_an_issuance_blocked_in_the_store() {
 
 #[tokio::test]
 async fn authenticated_wss_with_distinct_certificates_replaces_quic_only_after_binding() {
-    use bunny_hole::session::{accept_wss, connect_wss};
-    use bunny_hole::wss::{self, ManagementAuthority, WssConnector, WssListener, WssOptions};
+    use carrothole::session::{accept_wss, connect_wss};
+    use carrothole::wss::{self, ManagementAuthority, WssConnector, WssListener, WssOptions};
 
     let limits = Limits::new(LimitsConfig {
         max_queued_bytes: 16 << 20,
@@ -2865,7 +2865,7 @@ async fn route_lease_requires_current_enrollment_session_and_verified_readiness(
                 )
                 .unwrap()
                 .status,
-            bunny_hole::policy::RequestStatus::Released
+            carrothole::policy::RequestStatus::Released
         );
         assert_eq!(
             store
@@ -2891,7 +2891,7 @@ async fn atomic_http_route_replacement_swaps_reservation_and_preserves_old_route
     let second = world.active_device(62);
     let reserved = Reserved::new(
         Hostname::parse("example.com").unwrap(),
-        Hostname::parse("bunny-hole.example.com").unwrap(),
+        Hostname::parse("carrothole.example.com").unwrap(),
         vec![443_u16.try_into().unwrap()],
         vec![443_u16.try_into().unwrap()],
     );
@@ -2900,7 +2900,7 @@ async fn atomic_http_route_replacement_swaps_reservation_and_preserves_old_route
     let host_confirm = Hostname::parse("confirm.example.com").unwrap();
     let grant_auto = GrantSpec {
         scope: GrantScope::Http(host_auto.clone()),
-        consent: bunny_hole::Consent::Automatic,
+        consent: carrothole::Consent::Automatic,
         private_network: false,
         persistent: true,
         max_lifetime: 3600,
@@ -2909,7 +2909,7 @@ async fn atomic_http_route_replacement_swaps_reservation_and_preserves_old_route
     };
     let grant_confirm = GrantSpec {
         scope: GrantScope::Http(host_confirm.clone()),
-        consent: bunny_hole::Consent::Confirm,
+        consent: carrothole::Consent::Confirm,
         private_network: false,
         persistent: true,
         max_lifetime: 3600,
@@ -3150,7 +3150,7 @@ async fn atomic_http_route_replacement_swaps_reservation_and_preserves_old_route
                 .device_route_request(&first.public(), &first.enrollment, &auto_req.id, NOW + 2)
                 .unwrap()
                 .status,
-            bunny_hole::policy::RequestStatus::Released
+            carrothole::policy::RequestStatus::Released
         );
         assert!(
             !store

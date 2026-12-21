@@ -113,10 +113,10 @@ use crate::transport::{AdmitError, Capabilities, CloseReason, Limits, Transport}
 use std::fmt;
 
 /// WebSocket subprotocol of wire revision 1 over WSS (RFC 6455 token).
-pub const SUBPROTOCOL: &str = "bunny-hole.v1";
+pub const SUBPROTOCOL: &str = "carrothole.v1";
 
 /// The only request target a management upgrade may use.
-pub const PATH: &str = "/bunny-hole/v1/connect";
+pub const PATH: &str = "/carrothole/v1/connect";
 
 /// Largest WebSocket message this transport sends or accepts, enforced by the library.
 pub const MAX_MESSAGE_BYTES: usize = 32 * 1024;

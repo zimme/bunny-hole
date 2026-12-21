@@ -1,4 +1,4 @@
-use bunny_hole::identity::descriptor::Descriptor;
+use carrothole::identity::descriptor::Descriptor;
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
@@ -41,7 +41,7 @@ fn send(addr: SocketAddr, message: &str) -> Vec<u8> {
 
 #[test]
 fn discovery_is_signed_persistent_and_management_only() {
-    let dir = std::env::temp_dir().join(format!("bh-control-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("ch-control-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let mut pin = None;
     for signal in ["-TERM", "-INT"] {
@@ -49,30 +49,30 @@ fn discovery_is_signed_persistent_and_management_only() {
         let [management, application] = sockets.each_ref().map(|s| s.local_addr().unwrap());
         drop(sockets);
         let mut process = Host(
-            Command::new(env!("CARGO_BIN_EXE_bunny-hole-host"))
+            Command::new(env!("CARGO_BIN_EXE_carrothole-host"))
                 .env_clear()
-                .env("BUNNY_HOLE_DOMAIN", "example.com")
-                .env("BUNNY_HOLE_STATE_DIR", &dir)
-                .env("BUNNY_HOLE_MANAGEMENT_LISTEN", management.to_string())
-                .env("BUNNY_HOLE_APPLICATION_LISTEN", application.to_string())
+                .env("CARROTHOLE_DOMAIN", "example.com")
+                .env("CARROTHOLE_STATE_DIR", &dir)
+                .env("CARROTHOLE_MANAGEMENT_LISTEN", management.to_string())
+                .env("CARROTHOLE_APPLICATION_LISTEN", application.to_string())
                 .env(
-                    "BUNNY_HOLE_OWNER_PUBLIC_KEY",
+                    "CARROTHOLE_OWNER_PUBLIC_KEY",
                     "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
                 )
                 .spawn()
                 .unwrap(),
         );
-        let name = "bunny-hole.example.com";
-        let path = "/.well-known/bunny-hole";
+        let name = "carrothole.example.com";
+        let path = "/.well-known/carrothole";
         let reply = request(management, name, path);
         assert!(reply.starts_with(b"HTTP/1.1 200 "));
         let split = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         let headers = std::str::from_utf8(&reply[..split]).unwrap();
         assert!(headers.contains("cache-control: no-store"));
-        assert!(headers.contains("application/vnd.bunny-hole.descriptor"));
+        assert!(headers.contains("application/vnd.carrothole.descriptor"));
         let descriptor = Descriptor::verify(
             &reply[split + 4..],
-            "https://bunny-hole.example.com",
+            "https://carrothole.example.com",
             pin.as_ref(),
         )
         .unwrap();
@@ -91,19 +91,19 @@ fn discovery_is_signed_persistent_and_management_only() {
             (management, "example.com", path),
             (
                 management,
-                "example.com\r\nX-Forwarded-Host: bunny-hole.example.com",
+                "example.com\r\nX-Forwarded-Host: carrothole.example.com",
                 path,
             ),
             (
                 management,
-                "bunny-hole.example.com\r\nHost: other.example.com",
+                "carrothole.example.com\r\nHost: other.example.com",
                 path,
             ),
-            (management, name, "/.well-known/bunny-hole?bad"),
+            (management, name, "/.well-known/carrothole?bad"),
             (
                 management,
                 name,
-                "https://other.example.com/.well-known/bunny-hole",
+                "https://other.example.com/.well-known/carrothole",
             ),
         ] {
             let denied = request(addr, host, url);
@@ -146,7 +146,7 @@ fn check_registration(
     descriptor: &Descriptor,
     first: bool,
 ) {
-    use bunny_hole::identity::{
+    use carrothole::identity::{
         HostIdentity, SEED_LEN, enrollment_request_message, verification_phrase,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -174,7 +174,7 @@ fn check_registration(
         let reply = send(
             addr,
             &format!(
-                "POST {path} HTTP/1.1\r\nHost: bunny-hole.example.com\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                "POST {path} HTTP/1.1\r\nHost: carrothole.example.com\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             ),
         );
@@ -202,7 +202,7 @@ fn check_registration(
         view["verificationPhrase"],
         verification_phrase(&descriptor.host_key, &key).as_str()
     );
-    use bunny_hole::identity::{EnrollmentId, status_request_message};
+    use carrothole::identity::{EnrollmentId, status_request_message};
     let id = EnrollmentId::parse(view["id"].as_str().unwrap()).unwrap();
     let path = format!("/api/v1/enrollments/{id}/status");
     let proof = |signer: &HostIdentity, id: &EnrollmentId| {

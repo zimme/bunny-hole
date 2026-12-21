@@ -13,7 +13,7 @@ terraform {
   # To use HCP Terraform instead, replace backend.tf with backend.hcp.tf.example.
   backend "s3" {
     bucket = "REPLACE_WITH_BUNNY_STATE_STORAGE_ZONE"
-    key    = "bunny-hole/terraform.tfstate"
+    key    = "carrothole/terraform.tfstate"
     region = "us-east-1" # Ignored by Bunny; required by the S3 backend schema.
 
     endpoints = {

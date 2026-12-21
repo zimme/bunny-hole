@@ -15,7 +15,7 @@ use crate::identity::{HostIdentity, PublicKey, SIGNATURE_LEN, Signature};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::sync::Mutex;
 
-const INTENT_TAG: &[u8] = b"bunny-hole/provision-intent/v2";
+const INTENT_TAG: &[u8] = b"carrothole/provision-intent/v2";
 const MAX_ID_LEN: usize = 256;
 const MAX_RETRY_SECONDS: u64 = 300;
 const CLAIM_LEASE_SECONDS: u64 = 60;
@@ -161,7 +161,7 @@ impl WorkerConfig {
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
             || self.management_hostname == self.zone_domain
             || if self.integrated {
-                self.management_hostname != format!("bunny-hole.{}", self.zone_domain)
+                self.management_hostname != format!("carrothole.{}", self.zone_domain)
             } else {
                 self.management_hostname
                     .ends_with(&format!(".{}", self.zone_domain))

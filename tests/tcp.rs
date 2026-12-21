@@ -7,24 +7,24 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use bunny_hole::Consent;
-use bunny_hole::identity::{
+use carrothole::Consent;
+use carrothole::identity::{
     Entropy, EntropyUnavailable, VerifiedEnrollmentRequest, enrollment_request_message,
 };
-use bunny_hole::identity::{HostIdentity, OfflineOwnerProof, OwnerKeyCommitment, SEED_LEN};
-use bunny_hole::owner::{ObjectDigest, OwnerAction, OwnerAuthority, RelyingParty};
-use bunny_hole::policy::{
+use carrothole::identity::{HostIdentity, OfflineOwnerProof, OwnerKeyCommitment, SEED_LEN};
+use carrothole::owner::{ObjectDigest, OwnerAction, OwnerAuthority, RelyingParty};
+use carrothole::policy::{
     Authorization, Destination, GrantScope, GrantSpec, Hostname, OperationId, PortRange,
     PublicRequest, RouteSpec,
 };
-use bunny_hole::quic::{
+use carrothole::quic::{
     AdmittedSession, CurrentGeneration, QuicConnector, QuicListener, QuicOptions, ServerTls,
     StreamBudget, TrustRoot, cancel_pair,
 };
-use bunny_hole::store::open_host_state;
-use bunny_hole::stream::{ReliableSession, ReliableStream};
-use bunny_hole::tcp::{TcpError, TcpTarget, forward_tcp};
-use bunny_hole::transport::{Capabilities, CloseReason, Generation, Limits, SessionId, Transport};
+use carrothole::store::open_host_state;
+use carrothole::stream::{ReliableSession, ReliableStream};
+use carrothole::tcp::{TcpError, TcpTarget, forward_tcp};
+use carrothole::transport::{Capabilities, CloseReason, Generation, Limits, SessionId, Transport};
 use rcgen::generate_simple_self_signed;
 use std::sync::Arc;
 use std::time::Instant;
@@ -41,7 +41,7 @@ impl TempDir {
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "bunny-hole-r04-{}-{}",
+            "carrothole-r04-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -79,7 +79,7 @@ fn authorization(address: SocketAddr) -> Authorization {
     .unwrap();
     let owner_key = HostIdentity::from_seed(&zeroize::Zeroizing::new([9; SEED_LEN])).unwrap();
     let owner_public = OwnerKeyCommitment::from_public_key(&owner_key.public_key());
-    let rp = RelyingParty::for_management_host("bunny-hole.example.com").unwrap();
+    let rp = RelyingParty::for_management_host("carrothole.example.com").unwrap();
     let (mut owner, _) =
         OwnerAuthority::bootstrap(&mut state.store, owner_public, rp, NOW).unwrap();
     let host_public = state.identity.public_key();
@@ -101,7 +101,7 @@ fn authorization(address: SocketAddr) -> Authorization {
         .unwrap();
 
     let command = |owner: &mut OwnerAuthority,
-                   store: &mut bunny_hole::store::Store,
+                   store: &mut carrothole::store::Store,
                    action,
                    subject,
                    revision| {
@@ -157,9 +157,9 @@ fn authorization(address: SocketAddr) -> Authorization {
             grant_command,
             &enrollment.id,
             &grant_spec,
-            &bunny_hole::policy::Reserved::new(
+            &carrothole::policy::Reserved::new(
                 Hostname::parse("example.com").unwrap(),
-                Hostname::parse("bunny-hole.example.com").unwrap(),
+                Hostname::parse("carrothole.example.com").unwrap(),
                 vec![1_u16.try_into().unwrap()],
                 vec![443_u16.try_into().unwrap()],
             ),
@@ -182,9 +182,9 @@ fn authorization(address: SocketAddr) -> Authorization {
             &enrollment.id,
             &operation,
             route,
-            &bunny_hole::policy::Reserved::new(
+            &carrothole::policy::Reserved::new(
                 Hostname::parse("example.com").unwrap(),
-                Hostname::parse("bunny-hole.example.com").unwrap(),
+                Hostname::parse("carrothole.example.com").unwrap(),
                 vec![1_u16.try_into().unwrap()],
                 vec![443_u16.try_into().unwrap()],
             ),
@@ -267,10 +267,10 @@ async fn echo_listener() -> (TcpListener, SocketAddr) {
 }
 
 async fn quic_pair() -> (
-    Arc<bunny_hole::quic::QuicSession>,
-    Arc<bunny_hole::quic::QuicSession>,
-    bunny_hole::quic::CancelTrigger,
-    bunny_hole::quic::CancelTrigger,
+    Arc<carrothole::quic::QuicSession>,
+    Arc<carrothole::quic::QuicSession>,
+    carrothole::quic::CancelTrigger,
+    carrothole::quic::CancelTrigger,
     QuicListener,
     QuicConnector,
 ) {
@@ -312,7 +312,7 @@ async fn quic_pair() -> (
         .unwrap()
         .with_ack(&limits, limits.max_streams_per_session(), 0)
         .unwrap();
-    let make_admission = |pending: &bunny_hole::quic::PendingConnection| {
+    let make_admission = |pending: &carrothole::quic::PendingConnection| {
         let (trigger, cancel) = cancel_pair();
         (
             AdmittedSession {

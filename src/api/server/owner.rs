@@ -173,7 +173,7 @@ pub(super) fn owner_status(err: OwnerError) -> Response<Full<Bytes>> {
     }
 }
 
-const RESUME_COOKIE: &str = "__Host-bunny-hole-resume";
+const RESUME_COOKIE: &str = "__Host-carrothole-resume";
 
 fn resume_cookie(token: &str, seconds: u64) -> String {
     format!("{RESUME_COOKIE}={token}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite=Strict")
@@ -314,7 +314,7 @@ pub(super) async fn handle(
                             session.expires_at.saturating_sub(now),
                         ),
                     )
-                    .header("X-Bunny-Hole-CSRF", session.csrf.expose())
+                    .header("X-Carrothole-CSRF", session.csrf.expose())
                     .body(Full::new(Bytes::new()))
                     .unwrap()
             })
@@ -355,7 +355,7 @@ pub(super) async fn handle(
                 let mut response = Response::builder()
                     .status(StatusCode::NO_CONTENT)
                     .header(header::CACHE_CONTROL, "no-store")
-                    .header("X-Bunny-Hole-CSRF", resume);
+                    .header("X-Carrothole-CSRF", resume);
                 if let Some(token) = checked.rotated {
                     response = response.header(
                         header::SET_COOKIE,
@@ -374,7 +374,7 @@ pub(super) async fn handle(
             return error(StatusCode::FORBIDDEN, "wrong-origin");
         };
         let Some(csrf) =
-            has_single_header(&req, header::HeaderName::from_static("x-bunny-hole-csrf"))
+            has_single_header(&req, header::HeaderName::from_static("x-carrothole-csrf"))
         else {
             return error(StatusCode::FORBIDDEN, "wrong-origin");
         };
@@ -662,7 +662,7 @@ pub(super) async fn passkeys(site: &Management, req: Request<Incoming>) -> Respo
     if method != Method::POST || !json_body(&req) {
         return reject(400, "invalid-request");
     }
-    let Some(csrf) = has_single_header(&req, header::HeaderName::from_static("x-bunny-hole-csrf"))
+    let Some(csrf) = has_single_header(&req, header::HeaderName::from_static("x-carrothole-csrf"))
         .map(str::to_owned)
     else {
         return reject(403, "wrong-origin");

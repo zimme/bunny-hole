@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible Bunny Hole defect without sensitive data.
+description: Report a reproducible Carrothole defect without sensitive data.
 body:
   - type: textarea
     attributes:

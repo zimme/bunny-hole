@@ -52,7 +52,7 @@ Default ceilings are 1,024 concurrent transport streams per host and 128 per
 session. The route owner allows 16 routes per session and 16 concurrent TCP
 flows per listener. Local UDP admits 64 peers per listener and expires them
 after 30 seconds of inactivity. A connector admits 64 associations in total.
-See [UDP framing](protocol.md#udp-on-loopback) for packet limits.
+See [UDP framing](protocol.md#udp-listeners) for packet limits.
 
 Run `sh scripts/rust-docker.sh 'sh scripts/check-load.sh'` after caching locked
 dependencies to exercise concurrent connector, TCP, and UDP regression scenarios in a

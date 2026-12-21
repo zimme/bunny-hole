@@ -7,7 +7,7 @@ trap 'if [[ -n "$temporary" ]]; then rm -f -- "$temporary"; fi' EXIT
 for name in backend.tf deployment.auto.tfvars.json; do
   destination="terraform/$name"
   if [[ ! -e "$destination" && ! -L "$destination" ]]; then
-    temporary="$(mktemp "terraform/.bunny-hole-config.XXXXXX")"
+    temporary="$(mktemp "terraform/.carrothole-config.XXXXXX")"
     cat "$destination.example" > "$temporary"
     # Atomic no-overwrite creation, including a racing file, directory, or symlink.
     python3 - "$temporary" "$destination" <<'PY'

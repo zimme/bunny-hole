@@ -9,7 +9,7 @@ binary() {
   # Only run fresh Cargo test artifacts for this checkout, never stale glob matches.
   sed -n '/"reason":"compiler-artifact"/{ /"name":"'"$1"'"/{ /"test":true/s/.*"executable":"\([^"]*\)".*/\1/p; }; }' "$work/build"
 }
-client=$(binary bunny_hole)
+client=$(binary carrothole)
 tcp=$(binary tcp)
 udp=$(binary udp)
 for file in "$client" "$tcp" "$udp"; do test -x "$file"; done

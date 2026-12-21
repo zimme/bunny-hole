@@ -27,7 +27,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     getrandom::fill(&mut random).unwrap();
     let dir = std::env::temp_dir().join(hex(&random));
     let state = dir.join("client");
-    let name = "bunny-hole.example.test";
+    let name = "carrothole.example.test";
     let discovery = Discovery::parse("example.test").unwrap();
     let cert = rcgen::generate_simple_self_signed(vec![name.to_owned()]).unwrap();
     let der = cert.cert.der().clone();
@@ -131,7 +131,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         &discovery,
         &state,
         |origin, fingerprint| {
-            assert_eq!(origin, "https://bunny-hole.example.test");
+            assert_eq!(origin, "https://carrothole.example.test");
             assert!(!fingerprint.is_empty());
             true
         },
@@ -635,7 +635,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     .unwrap();
     let mut host = host;
     if transport == crate::identity::descriptor::Transport::Wss {
-        if let Ok(ip) = std::env::var("BH_TEST_PRIVATE_IP") {
+        if let Ok(ip) = std::env::var("CARROTHOLE_TEST_PRIVATE_IP") {
             for kube in [false, true] {
                 controller_probe(&local, app, ip.parse().unwrap(), kube).await;
             }
@@ -1141,7 +1141,7 @@ async fn controller_probe(
     let snapshot = if kube {
         json!({
           "gateways":{"items":[{"metadata":{"name":"edge","namespace":"app","uid":"gateway-1"},"spec":{"gatewayClassName":"bunny","listeners":[{"name":"web","port":443,"protocol":"HTTPS","allowedRoutes":{"namespaces":{"from":"Same"},"kinds":[{"kind":"HTTPRoute"}]}}]}}]},
-          "httproutes":{"items":[{"metadata":{"name":"api","namespace":"app","uid":"route-1","generation":3,"annotations":{"dev.bunny-hole/allow-private-network":"true"}},
+          "httproutes":{"items":[{"metadata":{"name":"api","namespace":"app","uid":"route-1","generation":3,"annotations":{"dev.carrothole/allow-private-network":"true"}},
               "spec":{"parentRefs":[{"name":"edge","namespace":"app","sectionName":"web"}],"hostnames":[hostname],"rules":[{"backendRefs":[{"name":"api","port":port}]}]}}]},
           "tcproutes":{"items":[]},"udproutes":{"items":[]},"referencegrants":{"items":[]},
           "services":{"items":[{"metadata":{"name":"api","namespace":"app"},"spec":{"clusterIP":ip,"ports":[{"port":port}]}}]},
@@ -1149,9 +1149,9 @@ async fn controller_probe(
         })
     } else {
         json!({"name":"demo","services":{"api":{"labels":{
-          "dev.bunny-hole.routes.api.protocol":"http","dev.bunny-hole.routes.api.name":name,
-          "dev.bunny-hole.routes.api.target-port":port.to_string(),"dev.bunny-hole.routes.api.target-address":ip.to_string(),
-          "dev.bunny-hole.routes.api.allow-private-network":"true"
+          "dev.carrothole.routes.api.protocol":"http","dev.carrothole.routes.api.name":name,
+          "dev.carrothole.routes.api.target-port":port.to_string(),"dev.carrothole.routes.api.target-address":ip.to_string(),
+          "dev.carrothole.routes.api.allow-private-network":"true"
         }}}})
     };
     persist(
@@ -1169,10 +1169,11 @@ async fn controller_probe(
             let _ = self.0.wait();
         }
     }
-    let mut cmd = std::process::Command::new(std::env::var_os("BH_TEST_CONTROLLER").unwrap());
+    let mut cmd =
+        std::process::Command::new(std::env::var_os("CARROTHOLE_TEST_CONTROLLER").unwrap());
     cmd.env_clear()
-        .env("BUNNY_HOLE_STATE_DIR", state)
-        .env("BUNNY_HOLE_CONTROL_SOCKET", &local.control_socket)
+        .env("CARROTHOLE_STATE_DIR", state)
+        .env("CARROTHOLE_CONTROL_SOCKET", &local.control_socket)
         .arg(kind);
     if kube {
         cmd.args([

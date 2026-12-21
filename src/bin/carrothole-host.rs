@@ -1,9 +1,9 @@
-use bunny_hole::config::{HostConfig, reject_unknown};
+use carrothole::config::{HostConfig, reject_unknown};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
-        println!("bunny-hole-host {}", env!("CARGO_PKG_VERSION"));
+        println!("carrothole-host {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     let names: Vec<String> = std::env::vars_os()
@@ -13,13 +13,13 @@ async fn main() {
         .and_then(|()| HostConfig::from_lookup(|k| std::env::var(k).ok()));
     match result {
         Ok(config) => {
-            if bunny_hole::api::server::run(config).await.is_err() {
-                eprintln!("bunny-hole-host: listener or persistent state unavailable");
+            if carrothole::api::server::run(config).await.is_err() {
+                eprintln!("carrothole-host: listener or persistent state unavailable");
                 std::process::exit(1);
             }
         }
         Err(error) => {
-            eprintln!("bunny-hole-host: {error}");
+            eprintln!("carrothole-host: {error}");
             std::process::exit(78);
         }
     }

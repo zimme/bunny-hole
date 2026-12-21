@@ -45,7 +45,7 @@ fi
 grep -q 'lock file' "$work/out" || { cat "$work/out"; fail "unlocked build failed for another reason"; }
 
 # Host refuses to start without configuration.
-if "$work/target/release/bunny-hole-host" >/dev/null 2>&1; then
+if "$work/target/release/carrothole-host" >/dev/null 2>&1; then
   fail "host started without configuration"
 fi
 echo "check-delivery: ok"

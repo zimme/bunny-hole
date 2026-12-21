@@ -7,10 +7,10 @@ use sha2::{Digest, Sha256};
 use crate::identity::{EnrollmentId, Entropy, EntropyUnavailable, PublicKey, hex, push_bytes};
 use crate::store::EnrollmentView;
 
-/// Distinct from every device message tag (`bunny-hole/enrollment-*`,
-/// `bunny-hole/host-*`, descriptor): a device proof can never parse as an owner proof.
-const OWNER_PROOF_TAG: &[u8] = b"bunny-hole/owner-proof/v2";
-const OBJECT_DIGEST_TAG: &[u8] = b"bunny-hole/owner-object/v1";
+/// Distinct from every device message tag (`carrothole/enrollment-*`,
+/// `carrothole/host-*`, descriptor): a device proof can never parse as an owner proof.
+const OWNER_PROOF_TAG: &[u8] = b"carrothole/owner-proof/v2";
+const OBJECT_DIGEST_TAG: &[u8] = b"carrothole/owner-object/v1";
 
 /// What a proof is for. Part of every signed message and WebAuthn challenge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -282,14 +282,14 @@ fn dashboard_enrollment_subject_matches_browser() {
     });
     assert_eq!(
         hex(crate::policy::access_extension_digest(digest, &id, &grants).as_bytes()),
-        "2d21bc6412f59cad9e9ac0c60112dbb526b92ea4350bcf986e25f41640d96396"
+        "84e31aa005bccf71ec3dbf4a3897aad39d2453082cd0c77269d522f874342ddd"
     );
     assert_eq!(
         hex(approval_digest(digest, &id, &grants).as_bytes()),
-        "cccf9869ce52000ed59549adfac2b358e7fc57fb535ac91343780ca06c6c918f"
+        "faf160ef498e378797c4f63ab6c514c66c8106b6176ca7aacabc6666ecd9321f"
     );
     assert_eq!(
         hex(digest.as_bytes()),
-        "fd2a8335ab379f0a0c044ec7b587a5ef5d628aa6b6c640e50c76d969cd0eee71"
+        "2bcc094af98d541a5edd02ed9b8c2f9731040f8b2539406023cd4b306ef458cb"
     );
 }

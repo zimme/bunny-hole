@@ -51,7 +51,7 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
     return elements.get(id);
   };
   getElementById('grant-protocol').value = 'http';
-  const hostname = 'bunny-hole.example.com';
+  const hostname = 'carrothole.example.com';
   const calls = [];
   const bodies = [];
   let assertions = 0;
@@ -88,7 +88,7 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
       if (options.body) bodies.push(JSON.parse(String(options.body)));
       const authOptions = { ceremony: 'signin', challenge: 'AQ', rpId: hostname, allowCredentials: ['Aw'], verifier: 'passkey' };
       if (path.endsWith('/sign-in/challenges')) return Response.json(authOptions);
-      if (path.endsWith('/sign-in/finish')) return new Response(null, { status: 204, headers: { 'X-Bunny-Hole-CSRF': 'test-csrf' } });
+      if (path.endsWith('/sign-in/finish')) return new Response(null, { status: 204, headers: { 'X-Carrothole-CSRF': 'test-csrf' } });
       if (path.endsWith('/overview')) return Response.json({ reservations: [{ hostname: 'app.example.com', persistent: true, state: 'offline', serving: false }, {hostname: 'api.example.com', persistent: false, state: 'ready', serving: true}, {hostname: 'stale.example.com', persistent: false, state: 'ready', serving: false }, {hostname: 'new.example.com', persistent: false, state: 'provisioning', serving: false}, {hostname: 'conflict.example.com', persistent: false, state: 'failed', serving: false}], events: [{ event: 'approved', at: 100 }] });
       if (path.includes('/enrollments?')) return Response.json({ items: [{ id: 'enr_00112233445566778899aabbccddeeff', status: 'active', activeGrants: 1, pendingRequests: 2, devicePublicKey: pending.devicePublicKey, label: 'Laptop', revision: 1, createdAt: 100, verificationPhrase: 'code' }, pending], suggestions: { trustedHttpZone: 'dev.example.com', http: ['app.example.com', '*.example.com', 'app.example.com'], tcp: [2222, 0, '2223'], udp: [5353, 65536] } });
       if (path.endsWith('/commands/challenges')) return Response.json({ options: authOptions, scope: { purpose: 'command', ...JSON.parse(String(options.body)) } });

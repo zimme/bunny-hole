@@ -314,7 +314,7 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
             return error(403, "wrong-origin");
         };
         let Some(csrf) =
-            owner::has_single_header(&req, header::HeaderName::from_static("x-bunny-hole-csrf"))
+            owner::has_single_header(&req, header::HeaderName::from_static("x-carrothole-csrf"))
                 .map(str::to_owned)
         else {
             return error(403, "csrf");

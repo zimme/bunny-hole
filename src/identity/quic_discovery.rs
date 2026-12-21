@@ -8,9 +8,9 @@
 use super::descriptor::{Descriptor, Transport};
 use super::{HostIdentity, PublicKey, SIGNATURE_LEN, Signature};
 
-pub(crate) const PATH: &str = "/.well-known/bunny-hole/quic";
-pub(crate) const CONTENT_TYPE: &str = "application/vnd.bunny-hole.quic";
-const TAG: &[u8] = b"bunny-hole/quic-discovery-bundle/v2";
+pub(crate) const PATH: &str = "/.well-known/carrothole/quic";
+pub(crate) const CONTENT_TYPE: &str = "application/vnd.carrothole.quic";
+const TAG: &[u8] = b"carrothole/quic-discovery-bundle/v2";
 pub(crate) const MAX_BUNDLE_BYTES: usize = 12288;
 
 /// Sign a descriptor and its matching public TLS certificate as one discovery object.

@@ -167,7 +167,7 @@ impl<R: Runner> Publisher<R> {
                             site.application
                                 .publish(&intent, Some(Publication::Blocked));
                             eprintln!(
-                                "Bunny Hole publication blocked. Check DNS and Pull Zone ownership."
+                                "Carrothole publication blocked. Check DNS and Pull Zone ownership."
                             );
                         }
                     }

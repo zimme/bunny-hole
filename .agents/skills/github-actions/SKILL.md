@@ -1,6 +1,6 @@
 ---
 name: github-actions
-description: Change or review Bunny Hole GitHub Actions workflows, composite actions, and Copilot setup.
+description: Change or review Carrothole GitHub Actions workflows, composite actions, and Copilot setup.
 ---
 
 # GitHub Actions work

@@ -696,11 +696,11 @@ fn relative_name<'a>(config: &WorkerConfig, hostname: &'a str) -> Result<&'a str
 
 fn dns_marker(intent: &Intent) -> String {
     let mut digest = Sha256::new();
-    digest.update(b"bunny-hole/provision-dns/v1");
+    digest.update(b"carrothole/provision-dns/v1");
     digest.update(intent.route_id);
     digest.update(intent.grant_id);
     digest.update(intent.hostname.as_bytes());
-    format!("bunny-hole:v1:{}", crate::identity::hex(&digest.finalize()))
+    format!("carrothole:v1:{}", crate::identity::hex(&digest.finalize()))
 }
 
 fn same_dns_name(left: &str, right: &str) -> bool {

@@ -19,12 +19,12 @@ variable "region" {
 }
 
 variable "management_hostname" {
-  description = "Exact lower-case Bunny Hole management hostname. It must be bunny-hole.<domain>; the host adds the bunny-hole. prefix to BUNNY_HOLE_DOMAIN."
+  description = "Exact lower-case Carrothole management hostname. It must be carrothole.<domain>; the host adds the carrothole. prefix to CARROTHOLE_DOMAIN."
   type        = string
 
   validation {
-    condition     = length(var.management_hostname) <= 253 && startswith(var.management_hostname, "bunny-hole.") && length(split(".", var.management_hostname)) >= 3 && can(regex("^bunny-hole\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$", var.management_hostname)) && !strcontains(var.management_hostname, "*")
-    error_message = "management_hostname must be an exact lower-case bunny-hole.<domain> hostname with at least two domain labels and no scheme, path, wildcard, or trailing dot."
+    condition     = length(var.management_hostname) <= 253 && startswith(var.management_hostname, "carrothole.") && length(split(".", var.management_hostname)) >= 3 && can(regex("^carrothole\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$", var.management_hostname)) && !strcontains(var.management_hostname, "*")
+    error_message = "management_hostname must be an exact lower-case carrothole.<domain> hostname with at least two domain labels and no scheme, path, wildcard, or trailing dot."
   }
 }
 
@@ -112,7 +112,7 @@ variable "image_namespace" {
 variable "image_name" {
   description = "Public GHCR host image name."
   type        = string
-  default     = "bunny-hole-host"
+  default     = "carrothole-host"
 
   validation {
     condition     = can(regex("^[a-z0-9][a-z0-9._-]{0,127}$", var.image_name))
@@ -150,7 +150,7 @@ variable "image_digest" {
 }
 
 variable "owner_public_key" {
-  description = "Bunny Hole owner Ed25519 public key printed by the private owner-generation command. This is public configuration, never the private key."
+  description = "Carrothole owner Ed25519 public key printed by the private owner-generation command. This is public configuration, never the private key."
   type        = string
 
   validation {
@@ -274,7 +274,7 @@ variable "replica_count" {
 
   validation {
     condition     = var.replica_count == 1
-    error_message = "replica_count must be exactly 1. Bunny Hole supports one region, one host instance and one active connector per enrollment."
+    error_message = "replica_count must be exactly 1. Carrothole supports one region, one host instance and one active connector per enrollment."
   }
 }
 

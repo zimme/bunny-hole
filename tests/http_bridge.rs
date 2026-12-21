@@ -1,7 +1,7 @@
-use bunny_hole::http_bridge::{HttpLimits, HttpRoute, OriginScheme, bridge_http1};
-use bunny_hole::quic::cancel_pair;
-use bunny_hole::stream::ReliableStream;
-use bunny_hole::transport::CloseReason;
+use carrothole::http_bridge::{HttpLimits, HttpRoute, OriginScheme, bridge_http1};
+use carrothole::quic::cancel_pair;
+use carrothole::stream::ReliableStream;
+use carrothole::transport::CloseReason;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -92,7 +92,7 @@ async fn streams_sse_and_preserves_application_headers_while_stripping_spoofing(
 
     let mut viewer = viewer;
     viewer.write_all(
-        b"GET /events HTTP/1.1\r\nHost: api.example.test:443\r\nConnection: x-drop, keep-alive\r\nX-Drop: no\r\nX-Bunny-Hole-Token: secret\r\nX-Forwarded-Host: evil.test\r\nForwarded: for=attacker\r\nAuthorization: Bearer app\r\nCookie: sid=app\r\n\r\n",
+        b"GET /events HTTP/1.1\r\nHost: api.example.test:443\r\nConnection: x-drop, keep-alive\r\nX-Drop: no\r\nX-Carrothole-Token: secret\r\nX-Forwarded-Host: evil.test\r\nForwarded: for=attacker\r\nAuthorization: Bearer app\r\nCookie: sid=app\r\n\r\n",
     ).await.unwrap();
     let mut response = Vec::new();
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -116,7 +116,7 @@ async fn streams_sse_and_preserves_application_headers_while_stripping_spoofing(
     assert!(forwarded.contains("x-forwarded-host: api.example.test"));
     assert!(forwarded.contains("x-forwarded-proto: https"));
     assert!(!forwarded.contains("x-drop:"));
-    assert!(!forwarded.contains("x-bunny-hole-token:"));
+    assert!(!forwarded.contains("x-carrothole-token:"));
     assert!(!forwarded.contains("evil.test"));
     assert!(!forwarded.contains("for=attacker"));
     assert!(response.contains("content-type: text/event-stream"));
@@ -233,7 +233,7 @@ async fn header_count_over_the_limit_fails_before_origin_connect() {
     drop(trigger);
     assert!(matches!(
         bridge.await.unwrap(),
-        Err(bunny_hole::http_bridge::HttpError::Protocol)
+        Err(carrothole::http_bridge::HttpError::Protocol)
     ));
 }
 
@@ -297,7 +297,7 @@ async fn oversized_declared_response_is_rejected_before_forwarding() {
     drop(trigger);
 }
 
-const WS_REQUEST: &str = "GET /socket HTTP/1.1\r\nHost: api.example.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: chat\r\nX-Bunny-Hole-Route: fake\r\n\r\n";
+const WS_REQUEST: &str = "GET /socket HTTP/1.1\r\nHost: api.example.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: chat\r\nX-Carrothole-Route: fake\r\n\r\n";
 const WS_ACCEPT: &str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Protocol: chat\r\n\r\n";
 
 async fn headers_only(io: &mut DuplexStream) -> String {
@@ -380,7 +380,7 @@ async fn websocket_authenticates_the_upgrade_and_cancels_both_halves() {
         viewer.write_all(WS_REQUEST.as_bytes()).await.unwrap();
         let forwarded = headers_only(&mut peer).await.to_ascii_lowercase();
         assert!(forwarded.contains("upgrade: websocket"));
-        assert!(!forwarded.contains("x-bunny-hole-route"));
+        assert!(!forwarded.contains("x-carrothole-route"));
         peer.write_all(reply.as_bytes()).await.unwrap();
         let response = headers_only(&mut viewer).await;
         if reply != WS_ACCEPT {

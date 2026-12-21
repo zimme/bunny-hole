@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
-use bunny_hole::config::*;
+use carrothole::config::*;
 
 fn host_env() -> HashMap<&'static str, &'static str> {
     HashMap::from([
         (DOMAIN, "example.com"),
-        (STATE_DIR, "/var/lib/bunny-hole"),
+        (STATE_DIR, "/var/lib/carrothole"),
         (MANAGEMENT_LISTEN, "127.0.0.1:8443"),
         (APPLICATION_LISTEN, "127.0.0.1:8444"),
         // RFC 8032 test 1 public key: a synthetic, well-known value.
@@ -23,7 +23,7 @@ fn host(env: &HashMap<&'static str, &'static str>) -> Result<HostConfig, ConfigE
 #[test]
 fn complete_host_configuration_is_accepted() {
     let config = host(&host_env()).unwrap();
-    assert_eq!(config.management_host(), "bunny-hole.example.com");
+    assert_eq!(config.management_host(), "carrothole.example.com");
 }
 
 #[test]
@@ -44,8 +44,8 @@ fn quic_settings_are_opt_in_and_must_be_complete() {
 
     env.extend([
         (QUIC_LISTEN, "0.0.0.0:443"),
-        (QUIC_CERT_DER, "/etc/bunny-hole/quic-chain.der"),
-        (QUIC_KEY_DER, "/etc/bunny-hole/quic-key.der"),
+        (QUIC_CERT_DER, "/etc/carrothole/quic-chain.der"),
+        (QUIC_KEY_DER, "/etc/carrothole/quic-key.der"),
         (QUIC_AUTHORITY, "quic.example.com"),
     ]);
     let quic = host(&env).unwrap().quic.unwrap();
@@ -53,8 +53,8 @@ fn quic_settings_are_opt_in_and_must_be_complete() {
     assert_eq!(
         quic.credentials,
         QuicCredentials::Files {
-            certificate_der: "/etc/bunny-hole/quic-chain.der".into(),
-            private_key_der: "/etc/bunny-hole/quic-key.der".into(),
+            certificate_der: "/etc/carrothole/quic-chain.der".into(),
+            private_key_der: "/etc/carrothole/quic-key.der".into(),
         }
     );
     assert_eq!(quic.authority, "quic.example.com");
@@ -252,8 +252,8 @@ fn connector_requires_state_and_defaults_only_the_socket() {
 #[test]
 fn unknown_prefixed_settings_are_rejected_but_foreign_names_are_ignored() {
     assert_eq!(
-        reject_unknown(["BUNNY_HOLE_UNKNOWN", "PATH"], &HostConfig::KEYS),
-        Err(ConfigError::Unknown("BUNNY_HOLE_UNKNOWN".into()))
+        reject_unknown(["CARROTHOLE_UNKNOWN", "PATH"], &HostConfig::KEYS),
+        Err(ConfigError::Unknown("CARROTHOLE_UNKNOWN".into()))
     );
     assert_eq!(reject_unknown(["PATH", DOMAIN], &HostConfig::KEYS), Ok(()));
 }
@@ -284,7 +284,7 @@ fn websocket_opt_in_is_exact_and_excludes_management() {
     assert!(host(&env).unwrap().websocket_hosts.is_empty());
     for name in [
         "*.example.com",
-        "bunny-hole.example.com",
+        "carrothole.example.com",
         "bad",
         "one.example.com,one.example.com",
         "",
@@ -355,7 +355,7 @@ fn provisioning_requires_a_separate_key_and_dedicated_child_zone() {
     assert!(host(&env).is_err());
     for name in [
         "example.com",
-        "bunny-hole.example.com",
+        "carrothole.example.com",
         "other.net",
         "nested.apps.example.com",
         "quic.example.com",

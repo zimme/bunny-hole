@@ -1,11 +1,11 @@
 ---
-name: bunny-hole-setup
-description: Scaffold, review, and guide a consumer through a credential-safe Bunny Hole GitOps deployment using the repository template, Terraform, or the Bunny dashboard.
+name: carrothole-setup
+description: Scaffold, review, and guide a consumer through a credential-safe Carrothole GitOps deployment using the repository template, Terraform, or the Bunny dashboard.
 ---
 
-# Bunny Hole consumer setup
+# Carrothole consumer setup
 
-Use this skill for deploying, adopting, reviewing, or operating a released Bunny Hole
+Use this skill for deploying, adopting, reviewing, or operating a released Carrothole
 template on Bunny Magic Containers. If the task modifies application code, protocol
 behavior, release artifacts, or repository CI, switch to `tunnel-protocol`,
 `bunny-deployment`, or `github-actions` instead.
@@ -34,7 +34,7 @@ template `README.md`. Load only the reference needed for the task:
 
 - **Releases:** default to stable `MAJOR.MINOR.0`. Lowercase `MAJOR.MINOR.0-rc.N` requires
   explicit evaluation opt-in (`allow_release_candidate=true`). Verify the GitHub
-  attestation on `bunny-hole-deployment.tar.gz` before extraction and pin the host image
+  attestation on `carrothole-deployment.tar.gz` before extraction and pin the host image
   by immutable `sha256:` digest. Never use `latest`, branches, or local builds.
 - **Topology:** one region, one host instance, one persistent volume (`/data`, state in
   `/data/state`), one active connector per enrollment. Management/WSS on port `8080`,
@@ -43,7 +43,7 @@ template `README.md`. Load only the reference needed for the task:
   No wildcards, no direct public transport port. Loopback origins unless explicitly opted
   into the documented private-network exception.
 - **Identity:** `owner_public_key` is the 64-hex SHA-256 commitment printed by
-  `bunny-hole owner-init`. Never request or accept Bunny API keys, backend/registry
+  `carrothole owner-init`. Never request or accept Bunny API keys, backend/registry
   credentials, owner/device private keys, passkey responses, connector configs,
   Kubernetes Secrets, session tokens, raw Terraform state, or binary plans.
 - **Two-stage Pull Zone adoption:** target only `bunnynet_compute_container_app.host` at

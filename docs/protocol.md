@@ -1,6 +1,6 @@
 # Protocol
 
-Pair with the HTTPS management origin via `/.well-known/bunny-hole`. Verify the
+Pair with the HTTPS management origin via `/.well-known/carrothole`. Verify the
 fingerprint independently and retain the host key. An owner can sign the device and up to 16 initial
 permissions together. An empty selection uses the enrollment digest and
 authorizes no routes. For a nonempty selection, use ObjectDigest::of with kind
@@ -28,8 +28,8 @@ and returns host-signed ensure intents bound to its nonce. See the
 [worker contract](provisioning.md) and [wire format](../src/provision/snapshot.rs).
 
 The connector obtains the host-signed certificate binding from
-`/.well-known/bunny-hole/quic`. It uses direct QUIC or opens
-`/bunny-hole/v1/connect` with subprotocol `bunny-hole.v1` and
+`/.well-known/carrothole/quic`. It uses direct QUIC or opens
+`/carrothole/v1/connect` with subprotocol `carrothole.v1` and
 [inner TLS](decisions/wss-inner-tls.md). Both ends authenticate the session.
 The [wire implementation](../src/transport.rs) defines framing and bounds.
 Use matching binaries during evaluation. Wire revisions are internal.
@@ -55,7 +55,7 @@ transports. This is local evidence only.
 
 ## UDP listeners
 
-`BUNNY_HOLE_UDP_LOOPBACK` enables a local UDP listener on an explicitly granted
+`CARROTHOLE_UDP_LOOPBACK` enables a local UDP listener on an explicitly granted
 public port. The connector uses the independently selected local port on IPv4
 loopback. This requires authenticated QUIC with datagrams negotiated at both
 ends. WSS refuses UDP. No Bunny Anycast mapping is implied.

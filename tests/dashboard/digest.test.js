@@ -24,7 +24,7 @@ const route = {
 };
 
 test('enrollment command subject matches the Rust canonical digest', async () => {
-  const expected = 'fd2a8335ab379f0a0c044ec7b587a5ef5d628aa6b6c640e50c76d969cd0eee71';
+  const expected = '2bcc094af98d541a5edd02ed9b8c2f9731040f8b2539406023cd4b306ef458cb';
   assert.equal(await digest(enrollment), expected);
   assert.notEqual(await digest({ ...enrollment, label: 'other' }), expected);
 });
@@ -32,10 +32,10 @@ test('enrollment command subject matches the Rust canonical digest', async () =>
 test('approval binds the enrollment and ordered exact grants in one subject', async () => {
   const http = { ...grant, scope: { protocol: 'http', hostname: 'app.example.com' } };
   const tcp = { ...grant, scope: { protocol: 'tcp', ports: { first: 8000, last: 8000 } } };
-  const expected = 'cccf9869ce52000ed59549adfac2b358e7fc57fb535ac91343780ca06c6c918f';
+  const expected = 'faf160ef498e378797c4f63ab6c514c66c8106b6176ca7aacabc6666ecd9321f';
   assert.equal(await enrollmentApprovalDigest(enrollment, [http, tcp]), expected);
   assert.equal(await enrollmentApprovalDigest(enrollment, [http, tcp], true),
-    '2d21bc6412f59cad9e9ac0c60112dbb526b92ea4350bcf986e25f41640d96396');
+    '84e31aa005bccf71ec3dbf4a3897aad39d2453082cd0c77269d522f874342ddd');
   assert.equal(await enrollmentApprovalDigest(enrollment, []), await digest(enrollment));
   for (const grants of [[tcp, http], [http], [http, { ...tcp, persistent: true }]]) {
     assert.notEqual(await enrollmentApprovalDigest(enrollment, grants), expected);
@@ -44,7 +44,7 @@ test('approval binds the enrollment and ordered exact grants in one subject', as
 });
 
 test('grant creation digest matches Rust canonical grant encoding', async () => {
-  const expected = '91d70da14cea78779b5571ee34ad2733d03fd510db70175833b104f7ed6ad2dc';
+  const expected = '3df58701de22a3da48281a2fb66ed6ad95b3ad3a5759e44470b75074db08197f';
   assert.equal(await grantCreationDigest(enrollment.id, grant), expected);
   assert.notEqual(await grantCreationDigest(enrollment.id, { ...grant, expiresAt: grant.expiresAt + 1 }), expected);
 });
@@ -54,11 +54,11 @@ test('stored grant digest matches Rust revoke subject encoding', async () => {
     id: 'grt_ffeeddccbbaa99887766554433221100', enrollmentId: enrollment.id,
     ...grant,
   };
-  assert.equal(await grantDigest(enrollment.id, stored), 'b1ebfce7765fca21fda241f1e53ebdbdc76bb89142abb189d935479c6cdc69ad');
+  assert.equal(await grantDigest(enrollment.id, stored), 'dd690b5e61212e880c80a35920481dfad34ca8c71fdc6be93aa1c36b96f7cc64');
 });
 
 test('route decision digest binds destination, public route, policy and device', async () => {
-  assert.equal(await routeDigest(route), '8f5a7b7a41bc5a3eb8c645084bc9ffb398b72aadcf0014b30e744f13d65773ef');
+  assert.equal(await routeDigest(route), 'b491afda08c9353196732cd098cb918853efc4e672e0a9fc48300040bfddb3cc');
   for (const changed of [
     { destination: { ...route.destination, port: 23 } },
     { public: { ...route.public, port: 3101 } },
@@ -80,10 +80,10 @@ test('approval rejects malformed keys and enrollment IDs before requesting a pro
 
 test('zone approval binds limits and distinguishes extensions using the Rust vectors', async () => {
   const terms = { zone: 'dev.example.com', maxLifetimeSeconds: 3600, quota: 1, expiresAt: 1800000000 };
-  const expected = '853c7351defd83733123b342087a6281a2995c202ee802d6a51435b547e15ced';
+  const expected = '687a0f9fd704d83f4bfdf413e0f29091aee04db344895d902a2582770261d25c';
   assert.equal(await enrollmentApprovalDigest(enrollment, [], false, terms), expected);
   assert.equal(await enrollmentApprovalDigest(enrollment, [], true, terms),
-    '66aa7eebde9a77232dbd73f50a910d09a58ec5d72a31bd7762c69eb61d5919ff');
+    '16fad18c605cf892230d6fe86e67f6e0f5b6dd42696f679ff68579cba5727692');
   for (const change of [{zone: 'other.example.com'}, {quota: 2}, {expiresAt: 1800000001}, {maxLifetimeSeconds: 60}]) {
     assert.notEqual(await enrollmentApprovalDigest(enrollment, [], false, {...terms, ...change}), expected);
   }

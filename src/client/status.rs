@@ -89,7 +89,7 @@ pub(super) async fn query(
     let data = timeout(
         Duration::from_secs(10),
         exchange(
-            &format!("{origin}/.well-known/bunny-hole"),
+            &format!("{origin}/.well-known/carrothole"),
             None,
             roots.clone(),
             address,

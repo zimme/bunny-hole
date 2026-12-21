@@ -19,8 +19,8 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedSemaphorePermit, mpsc, onesh
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
-const BINDING_LABEL: &[u8] = b"bunny-hole-wss-binding-v1";
-pub(super) const EXPORTER_LABEL: &[u8] = b"EXPORTER-bunny-hole-wss-binding-v1";
+const BINDING_LABEL: &[u8] = b"carrothole-wss-binding-v1";
+pub(super) const EXPORTER_LABEL: &[u8] = b"EXPORTER-carrothole-wss-binding-v1";
 
 /// Longest the closing side waits for the peer to finish the WebSocket close.
 const CLOSE_LINGER: Duration = Duration::from_millis(500);

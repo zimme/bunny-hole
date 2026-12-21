@@ -8,12 +8,12 @@ Examples use reserved domains.
 
 An owner chooses a domain such as `example.com`. Leave the apex available for their
 website. Put the dashboard, HTTPS API and connector WSS upgrade on
-`bunny-hole.example.com:443` behind a management CDN endpoint. Reserve that hostname
+`carrothole.example.com:443` behind a management CDN endpoint. Reserve that hostname
 against all application grants. Use a separate public CDN endpoint for exact application
 hostnames so untrusted applications never share the dashboard origin.
 
-For `bunny-hole login example.com`, fetch a public descriptor at
-`https://bunny-hole.example.com/.well-known/bunny-hole` first. Only authoritative name
+For `carrothole login example.com`, fetch a public descriptor at
+`https://carrothole.example.com/.well-known/carrothole` first. Only authoritative name
 absence permits trying the same path on the apex. A timeout, certificate error,
 redirect, missing path or malformed response stops discovery. Explicit HTTPS URLs select
 one origin. Never send credentials during discovery. Show the origin and key fingerprint

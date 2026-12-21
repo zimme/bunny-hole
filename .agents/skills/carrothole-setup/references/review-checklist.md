@@ -38,7 +38,7 @@ implementation and approves each external action.
   connections and makes no zero-downtime claim.
 - Port 8080 is the management endpoint and carries connector WSS. Port 8081 is the
   separate exact-host application endpoint. WebSocket upgrades are enabled only on the
-  management endpoint. Verify `/healthz` and `/.well-known/bunny-hole`.
+  management endpoint. Verify `/healthz` and `/.well-known/carrothole`.
 - CDN dynamic traffic is uncached; methods, bodies, query strings, auth headers,
   cookies, and `Set-Cookie` are preserved as required. TLS/DNS and custom hostnames are
   verified rather than assumed.

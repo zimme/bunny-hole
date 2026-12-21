@@ -41,7 +41,7 @@ pub struct RelyingParty {
 }
 
 impl RelyingParty {
-    /// `id` is the management host (`bunny-hole.example.com`); `origin` is
+    /// `id` is the management host (`carrothole.example.com`); `origin` is
     /// `https://` + `id`, optionally with an explicit nonzero port.
     pub fn new(id: &str, origin: &str) -> Result<Self, OwnerError> {
         let valid_id = (3..=253).contains(&id.len())
@@ -508,7 +508,7 @@ mod tests {
         }
     }
 
-    const FUZZ_HOST: &str = "bunny-hole.example.com";
+    const FUZZ_HOST: &str = "carrothole.example.com";
 
     fn fuzz_client_data(kind: &str, challenge: &[u8; 32]) -> Vec<u8> {
         format!(
@@ -695,17 +695,17 @@ mod tests {
 
     #[test]
     fn relying_party_requires_exact_https_origin_for_the_id() {
-        let host = "bunny-hole.example.com";
+        let host = "carrothole.example.com";
         assert!(RelyingParty::for_management_host(host).is_ok());
-        assert!(RelyingParty::new(host, "https://bunny-hole.example.com:8443").is_ok());
+        assert!(RelyingParty::new(host, "https://carrothole.example.com:8443").is_ok());
         for origin in [
-            "http://bunny-hole.example.com",
-            "https://bunny-hole.example.com/",
-            "https://bunny-hole.example.com:0",
-            "https://bunny-hole.example.com:08443",
-            "https://bunny-hole.example.com:65536",
-            "https://evil.bunny-hole.example.com",
-            "https://bunny-hole.example.com.evil.test",
+            "http://carrothole.example.com",
+            "https://carrothole.example.com/",
+            "https://carrothole.example.com:0",
+            "https://carrothole.example.com:08443",
+            "https://carrothole.example.com:65536",
+            "https://evil.carrothole.example.com",
+            "https://carrothole.example.com.evil.test",
         ] {
             assert_eq!(
                 RelyingParty::new(host, origin),
@@ -713,6 +713,6 @@ mod tests {
                 "{origin}"
             );
         }
-        assert!(RelyingParty::for_management_host("Bunny-Hole.example.com").is_err());
+        assert!(RelyingParty::for_management_host("Carrothole.example.com").is_err());
     }
 }

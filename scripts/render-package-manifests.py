@@ -13,10 +13,10 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 REQUIRED_ARCHIVES = (
-    "bunny-hole-darwin-arm64.tar.gz",
-    "bunny-hole-linux-amd64.tar.gz",
-    "bunny-hole-linux-arm64.tar.gz",
-    "bunny-hole-windows-amd64.zip",
+    "carrothole-darwin-arm64.tar.gz",
+    "carrothole-linux-amd64.tar.gz",
+    "carrothole-linux-arm64.tar.gz",
+    "carrothole-windows-amd64.zip",
 )
 
 
@@ -48,7 +48,7 @@ def render_homebrew(version: str, repo: str, digests: dict[str, str]) -> str:
     return f"""# typed: false
 # frozen_string_literal: true
 
-class BunnyHole < Formula
+class Carrothole < Formula
   desc "Post-quantum encrypted tunnels over Bunny CDN"
   homepage "https://github.com/{repo}"
   version "{version}"
@@ -56,36 +56,36 @@ class BunnyHole < Formula
 
   on_macos do
     on_arm do
-      url "{base}/bunny-hole-darwin-arm64.tar.gz"
-      sha256 "{digests['bunny-hole-darwin-arm64.tar.gz']}"
+      url "{base}/carrothole-darwin-arm64.tar.gz"
+      sha256 "{digests['carrothole-darwin-arm64.tar.gz']}"
     end
   end
 
   on_linux do
     on_arm do
-      url "{base}/bunny-hole-linux-arm64.tar.gz"
-      sha256 "{digests['bunny-hole-linux-arm64.tar.gz']}"
+      url "{base}/carrothole-linux-arm64.tar.gz"
+      sha256 "{digests['carrothole-linux-arm64.tar.gz']}"
     end
     on_intel do
-      url "{base}/bunny-hole-linux-amd64.tar.gz"
-      sha256 "{digests['bunny-hole-linux-amd64.tar.gz']}"
+      url "{base}/carrothole-linux-amd64.tar.gz"
+      sha256 "{digests['carrothole-linux-amd64.tar.gz']}"
     end
   end
 
   def install
-    bin.install "bunny-hole"
-    bin.install "bunny-hole-controller" if File.exist?("bunny-hole-controller")
+    bin.install "carrothole"
+    bin.install "carrothole-controller" if File.exist?("carrothole-controller")
   end
 
   test do
-    assert_match version.to_s, shell_output("#{{bin}}/bunny-hole --version")
+    assert_match version.to_s, shell_output("#{{bin}}/carrothole --version")
   end
 end
 """
 
 
 def render_scoop(version: str, repo: str, digests: dict[str, str]) -> str:
-    url = f"https://github.com/{repo}/releases/download/{version}/bunny-hole-windows-amd64.zip"
+    url = f"https://github.com/{repo}/releases/download/{version}/carrothole-windows-amd64.zip"
     manifest = {
         "version": version,
         "description": "Post-quantum encrypted tunnels over Bunny CDN",
@@ -94,17 +94,17 @@ def render_scoop(version: str, repo: str, digests: dict[str, str]) -> str:
         "architecture": {
             "64bit": {
                 "url": url,
-                "hash": digests["bunny-hole-windows-amd64.zip"],
+                "hash": digests["carrothole-windows-amd64.zip"],
             }
         },
-        "bin": "bunny-hole.exe",
+        "bin": "carrothole.exe",
         "checkver": {
             "github": f"https://github.com/{repo}",
         },
         "autoupdate": {
             "architecture": {
                 "64bit": {
-                    "url": f"https://github.com/{repo}/releases/download/$version/bunny-hole-windows-amd64.zip",
+                    "url": f"https://github.com/{repo}/releases/download/$version/carrothole-windows-amd64.zip",
                     "hash": {
                         "url": f"https://github.com/{repo}/releases/download/$version/SHA256SUMS",
                     },
@@ -117,23 +117,23 @@ def render_scoop(version: str, repo: str, digests: dict[str, str]) -> str:
 
 def render_winget(version: str, repo: str, digests: dict[str, str]) -> dict[str, str]:
     owner = repo.split("/", 1)[0]
-    win_url = f"https://github.com/{repo}/releases/download/{version}/bunny-hole-windows-amd64.zip"
-    win_sha = digests["bunny-hole-windows-amd64.zip"].upper()
+    win_url = f"https://github.com/{repo}/releases/download/{version}/carrothole-windows-amd64.zip"
+    win_sha = digests["carrothole-windows-amd64.zip"].upper()
     version_yaml = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json
-PackageIdentifier: Zimme.BunnyHole
+PackageIdentifier: Zimme.Carrothole
 PackageVersion: {version}
 DefaultLocale: en-US
 ManifestType: version
 ManifestVersion: 1.6.0
 """
     installer_yaml = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
-PackageIdentifier: Zimme.BunnyHole
+PackageIdentifier: Zimme.Carrothole
 PackageVersion: {version}
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
-  - RelativeFilePath: bunny-hole.exe
-    PortableCommandAlias: bunny-hole
+  - RelativeFilePath: carrothole.exe
+    PortableCommandAlias: carrothole
 Installers:
   - Architecture: x64
     InstallerUrl: {win_url}
@@ -142,12 +142,12 @@ ManifestType: installer
 ManifestVersion: 1.6.0
 """
     locale_yaml = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
-PackageIdentifier: Zimme.BunnyHole
+PackageIdentifier: Zimme.Carrothole
 PackageVersion: {version}
 PackageLocale: en-US
 Publisher: {owner}
 PublisherUrl: https://github.com/{owner}
-PackageName: Bunny Hole
+PackageName: Carrothole
 PackageUrl: https://github.com/{repo}
 License: MIT
 LicenseUrl: https://github.com/{repo}/blob/{version}/LICENSE
@@ -161,29 +161,29 @@ ManifestType: defaultLocale
 ManifestVersion: 1.6.0
 """
     return {
-        "Zimme.BunnyHole.yaml": version_yaml,
-        "Zimme.BunnyHole.installer.yaml": installer_yaml,
-        "Zimme.BunnyHole.locale.en-US.yaml": locale_yaml,
+        "Zimme.Carrothole.yaml": version_yaml,
+        "Zimme.Carrothole.installer.yaml": installer_yaml,
+        "Zimme.Carrothole.locale.en-US.yaml": locale_yaml,
     }
 
 
 def render_chocolatey(version: str, repo: str, digests: dict[str, str]) -> tuple[str, str]:
     owner = repo.split("/", 1)[0]
-    win_url = f"https://github.com/{repo}/releases/download/{version}/bunny-hole-windows-amd64.zip"
-    win_sha = digests["bunny-hole-windows-amd64.zip"]
+    win_url = f"https://github.com/{repo}/releases/download/{version}/carrothole-windows-amd64.zip"
+    win_sha = digests["carrothole-windows-amd64.zip"]
     nuspec = f"""<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
-    <id>bunny-hole</id>
+    <id>carrothole</id>
     <version>{version}</version>
-    <title>Bunny Hole CLI</title>
+    <title>Carrothole CLI</title>
     <authors>{owner}</authors>
     <projectUrl>https://github.com/{repo}</projectUrl>
     <licenseUrl>https://github.com/{repo}/blob/{version}/LICENSE</licenseUrl>
     <requireLicenseAcceptance>false</requireLicenseAcceptance>
     <summary>Post-quantum encrypted tunnels over Bunny CDN.</summary>
-    <description>Bunny Hole CLI exposes local HTTP, TCP, and UDP services through a self-hosted Bunny CDN tunnel endpoint using post-quantum encrypted connections.</description>
-    <tags>bunny-hole tunnel cli bunny post-quantum</tags>
+    <description>Carrothole CLI exposes local HTTP, TCP, and UDP services through a self-hosted Bunny CDN tunnel endpoint using post-quantum encrypted connections.</description>
+    <tags>carrothole tunnel cli bunny post-quantum</tags>
   </metadata>
   <files>
     <file src="tools\\**" target="tools" />
@@ -218,16 +218,16 @@ def render_all(version: str, repo: str, checksums: Path, out: Path) -> None:
     for directory in (homebrew_dir, scoop_dir, winget_dir, choco_tools_dir):
         directory.mkdir(parents=True, exist_ok=True)
 
-    (homebrew_dir / "bunny-hole.rb").write_text(
+    (homebrew_dir / "carrothole.rb").write_text(
         render_homebrew(version, repo, digests), encoding="utf-8"
     )
-    (scoop_dir / "bunny-hole.json").write_text(
+    (scoop_dir / "carrothole.json").write_text(
         render_scoop(version, repo, digests), encoding="utf-8"
     )
     for filename, content in render_winget(version, repo, digests).items():
         (winget_dir / filename).write_text(content, encoding="utf-8")
     nuspec, install_ps1 = render_chocolatey(version, repo, digests)
-    (out / "chocolatey" / "bunny-hole.nuspec").write_text(nuspec, encoding="utf-8")
+    (out / "chocolatey" / "carrothole.nuspec").write_text(nuspec, encoding="utf-8")
     (choco_tools_dir / "chocolateyinstall.ps1").write_text(install_ps1, encoding="utf-8")
 
 

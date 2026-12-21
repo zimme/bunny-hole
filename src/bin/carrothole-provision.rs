@@ -7,19 +7,19 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(unix))]
 fn main() -> std::process::ExitCode {
-    eprintln!("bunny-hole-provision: only supported on Unix hosts");
+    eprintln!("carrothole-provision: only supported on Unix hosts");
     std::process::ExitCode::FAILURE
 }
 
 #[cfg(unix)]
 mod unix_app {
-    use bunny_hole::discovery::Discovery;
-    use bunny_hole::identity::{
+    use carrothole::discovery::Discovery;
+    use carrothole::identity::{
         Clock, HostIdentity, OwnerKeyCommitment, PUBLIC_KEY_LEN, PublicKey, SEED_LEN, SystemClock,
     };
-    use bunny_hole::provision::ProviderError;
-    use bunny_hole::provision::bunny::{BunnyProvider, ProcessOutput, ProcessRunner, Runner};
-    use bunny_hole::provision::{
+    use carrothole::provision::ProviderError;
+    use carrothole::provision::bunny::{BunnyProvider, ProcessOutput, ProcessRunner, Runner};
+    use carrothole::provision::{
         Authority, Error, Intent, Ledger, Operation, Outcome, SignedIntent, WorkerConfig,
         reconcile, snapshot_request, verify_snapshot,
     };
@@ -33,14 +33,14 @@ mod unix_app {
     use std::time::{Duration, Instant};
     use zeroize::Zeroizing;
 
-    const STATE_DIR: &str = "BUNNY_HOLE_PROVISION_STATE_DIR";
-    const DOMAIN: &str = "BUNNY_HOLE_DOMAIN";
-    const ZONE_DOMAIN: &str = "BUNNY_HOLE_TRUSTED_HTTP_ZONE";
-    const HOST_KEY: &str = "BUNNY_HOLE_PROVISION_HOST_KEY";
-    const DNS_ZONE_ID: &str = "BUNNY_HOLE_PROVISION_DNS_ZONE_ID";
-    const DNS_TARGET: &str = "BUNNY_HOLE_PROVISION_DNS_TARGET";
-    const PULL_ZONE_ID: &str = "BUNNY_HOLE_PROVISION_PULL_ZONE_ID";
-    const PROFILE: &str = "BUNNY_HOLE_PROVISION_PROFILE";
+    const STATE_DIR: &str = "CARROTHOLE_PROVISION_STATE_DIR";
+    const DOMAIN: &str = "CARROTHOLE_DOMAIN";
+    const ZONE_DOMAIN: &str = "CARROTHOLE_TRUSTED_HTTP_ZONE";
+    const HOST_KEY: &str = "CARROTHOLE_PROVISION_HOST_KEY";
+    const DNS_ZONE_ID: &str = "CARROTHOLE_PROVISION_DNS_ZONE_ID";
+    const DNS_TARGET: &str = "CARROTHOLE_PROVISION_DNS_TARGET";
+    const PULL_ZONE_ID: &str = "CARROTHOLE_PROVISION_PULL_ZONE_ID";
+    const PROFILE: &str = "CARROTHOLE_PROVISION_PROFILE";
     const KEY_FILE: &str = "worker.seed";
     const LEDGER_FILE: &str = "provision.sqlite3";
     const SNAPSHOT_PATH: &str = "/api/v1/provision/snapshot";
@@ -48,7 +48,7 @@ mod unix_app {
     const POLL_SECONDS: u64 = 5;
     const MAX_BACKOFF_SECONDS: u64 = 60;
     const STATE_ERROR: &str = "provisioning state is unavailable or has invalid permissions";
-    const HELP: &str = "Usage: bunny-hole-provision [--init | --once | --help | --version]";
+    const HELP: &str = "Usage: carrothole-provision [--init | --once | --help | --version]";
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Mode {
@@ -68,7 +68,7 @@ mod unix_app {
                 return ExitCode::SUCCESS;
             }
             [arg] if arg == "--version" => {
-                println!("bunny-hole-provision {}", env!("CARGO_PKG_VERSION"));
+                println!("carrothole-provision {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
             }
             _ => {
@@ -79,7 +79,7 @@ mod unix_app {
         match run(mode) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
-                eprintln!("bunny-hole-provision: {message}");
+                eprintln!("carrothole-provision: {message}");
                 ExitCode::FAILURE
             }
         }
@@ -100,15 +100,15 @@ mod unix_app {
 
         let domain = setting(DOMAIN)?;
         let (management_hostname, endpoint) =
-            management_endpoint(&domain).ok_or("invalid BUNNY_HOLE_DOMAIN")?;
+            management_endpoint(&domain).ok_or("invalid CARROTHOLE_DOMAIN")?;
         let zone_domain = setting(ZONE_DOMAIN)?;
         if !dedicated_zone(&domain, &zone_domain) {
             return Err(
-                "BUNNY_HOLE_TRUSTED_HTTP_ZONE must be a dedicated child of BUNNY_HOLE_DOMAIN",
+                "CARROTHOLE_TRUSTED_HTTP_ZONE must be a dedicated child of CARROTHOLE_DOMAIN",
             );
         }
         let host =
-            parse_host_key(&setting(HOST_KEY)?).ok_or("invalid BUNNY_HOLE_PROVISION_HOST_KEY")?;
+            parse_host_key(&setting(HOST_KEY)?).ok_or("invalid CARROTHOLE_PROVISION_HOST_KEY")?;
         let dns_zone_id = numeric_id(&setting(DNS_ZONE_ID)?).ok_or("invalid DNS zone ID")?;
         let pull_zone_id = setting(PULL_ZONE_ID)?;
         numeric_id(&pull_zone_id).ok_or("invalid application Pull Zone ID")?;
@@ -148,7 +148,7 @@ mod unix_app {
                     POLL_SECONDS
                 }
                 Err(message) => {
-                    eprintln!("bunny-hole-provision: {message}; retrying in {backoff}s");
+                    eprintln!("carrothole-provision: {message}; retrying in {backoff}s");
                     let delay = backoff;
                     backoff = (2 * backoff).min(MAX_BACKOFF_SECONDS);
                     delay
@@ -166,11 +166,11 @@ mod unix_app {
     }
 
     fn management_endpoint(domain: &str) -> Option<(String, String)> {
-        let hostname = format!("bunny-hole.{domain}");
+        let hostname = format!("carrothole.{domain}");
         let origin = format!("https://{hostname}");
         let discovery = Discovery::parse(domain).ok()?;
         // Require a canonical bare domain and pin the management origin.
-        if discovery.primary_url() != format!("{origin}/.well-known/bunny-hole") {
+        if discovery.primary_url() != format!("{origin}/.well-known/carrothole") {
             return None;
         }
         Some((hostname, format!("{origin}{SNAPSHOT_PATH}")))
@@ -178,7 +178,7 @@ mod unix_app {
 
     fn dedicated_zone(domain: &str, zone: &str) -> bool {
         zone.strip_suffix(&format!(".{domain}"))
-            .is_some_and(|label| !label.is_empty() && label != "bunny-hole" && !label.contains('.'))
+            .is_some_and(|label| !label.is_empty() && label != "carrothole" && !label.contains('.'))
     }
 
     fn numeric_id(text: &str) -> Option<u64> {
@@ -208,7 +208,7 @@ mod unix_app {
     fn state_directory() -> Result<PathBuf, &'static str> {
         let dir = PathBuf::from(setting(STATE_DIR)?);
         if !dir.is_absolute() {
-            return Err("BUNNY_HOLE_PROVISION_STATE_DIR must be absolute");
+            return Err("CARROTHOLE_PROVISION_STATE_DIR must be absolute");
         }
         fs::DirBuilder::new()
             .recursive(true)
@@ -500,15 +500,15 @@ mod unix_app {
             blocked |= matches!(outcome, Outcome::Blocked | Outcome::Quarantined);
             match outcome {
                 Outcome::Ready => eprintln!(
-                    "bunny-hole-provision: publication verified for {}",
+                    "carrothole-provision: publication verified for {}",
                     signed.intent.hostname
                 ),
                 Outcome::Blocked => eprintln!(
-                    "bunny-hole-provision: provisioning blocked for {}",
+                    "carrothole-provision: provisioning blocked for {}",
                     signed.intent.hostname
                 ),
                 Outcome::Quarantined => eprintln!(
-                    "bunny-hole-provision: provisioning quarantined for {}",
+                    "carrothole-provision: provisioning quarantined for {}",
                     signed.intent.hostname
                 ),
                 Outcome::RetryAt(_) | Outcome::Released => {}
@@ -548,8 +548,8 @@ mod unix_app {
             assert_eq!(
                 management_endpoint("example.test"),
                 Some((
-                    "bunny-hole.example.test".to_owned(),
-                    "https://bunny-hole.example.test/api/v1/provision/snapshot".to_owned(),
+                    "carrothole.example.test".to_owned(),
+                    "https://carrothole.example.test/api/v1/provision/snapshot".to_owned(),
                 ))
             );
             for domain in [
@@ -571,7 +571,7 @@ mod unix_app {
             assert!(dedicated_zone("example.test", "apps.example.test"));
             for zone in [
                 "example.test",
-                "bunny-hole.example.test",
+                "carrothole.example.test",
                 "nested.apps.example.test",
                 "apps.other.test",
             ] {

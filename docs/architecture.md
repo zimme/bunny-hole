@@ -2,7 +2,7 @@
 
 One region has one host process and a durable private volume for host identity and
 SQLite state. Live sessions belong to that process. Restarting it drops every session.
-See the [routing evidence](decisions/bunny-hole-edge-routing.md) and
+See the [routing evidence](decisions/carrothole-edge-routing.md) and
 [runtime decision](decisions/rust-runtime.md).
 
 | Connection | Destination | Role |

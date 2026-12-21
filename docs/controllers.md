@@ -42,15 +42,15 @@ services:
   api:
     image: example/api
     labels:
-      dev.bunny-hole.routes.api.protocol: http
-      dev.bunny-hole.routes.api.name: api
-      dev.bunny-hole.routes.api.target-port: "3000"
+      dev.carrothole.routes.api.protocol: http
+      dev.carrothole.routes.api.name: api
+      dev.carrothole.routes.api.target-port: "3000"
   ssh:
     image: example/ssh
     labels:
-      dev.bunny-hole.routes.ssh.protocol: tcp
-      dev.bunny-hole.routes.ssh.public-port: "2222"
-      dev.bunny-hole.routes.ssh.target-port: "22"
+      dev.carrothole.routes.ssh.protocol: tcp
+      dev.carrothole.routes.ssh.public-port: "2222"
+      dev.carrothole.routes.ssh.target-port: "22"
 ```
 
 The adapter invokes `docker compose --project-name <id> config --format json` without a
@@ -78,10 +78,10 @@ protocols prevent publication.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
-  name: bunny-hole
+  name: carrothole
   namespace: edge
 spec:
-  gatewayClassName: bunny-hole
+  gatewayClassName: carrothole
   listeners:
     - name: web
       hostname: api.example.test
@@ -92,7 +92,7 @@ spec:
           from: Selector
           selector:
             matchLabels:
-              bunny-hole-routes: "enabled"
+              carrothole-routes: "enabled"
         kinds:
           - kind: HTTPRoute
 ```
@@ -104,10 +104,10 @@ metadata:
   name: api
   namespace: app
   annotations:
-    dev.bunny-hole/allow-private-network: "true"
+    dev.carrothole/allow-private-network: "true"
 spec:
   parentRefs:
-    - name: bunny-hole
+    - name: carrothole
       namespace: edge
       sectionName: web
   hostnames:
@@ -131,8 +131,8 @@ deletion. Revocation and grant checks remain host policy decisions.
 
 ## Running the controller
 
-The multi-arch connector image `ghcr.io/zimme/bunny-hole-connector:<version>`
-(`linux/amd64` + `linux/arm64`) includes `/usr/local/bin/bunny-hole-controller`. Run it as
+The multi-arch connector image `ghcr.io/zimme/carrothole-connector:<version>`
+(`linux/amd64` + `linux/arm64`) includes `/usr/local/bin/carrothole-controller`. Run it as
 the connector user with access to the private control socket and a writable private
 journal directory. In a separate container, share the connector state and network
 namespace only with trusted processes. A loopback target is relative to the
@@ -142,30 +142,30 @@ Docker and kubectl. For example:
 ```yaml
 services:
   connector:
-    image: ghcr.io/zimme/bunny-hole-connector:<version>
+    image: ghcr.io/zimme/carrothole-connector:<version>
     command: ["connector", "--wss"]
     environment:
-      BUNNY_HOLE_STATE_DIR: /state
+      CARROTHOLE_STATE_DIR: /state
     volumes:
-      - bunny-hole-state:/state
+      - carrothole-state:/state
   controller:
-    image: ghcr.io/zimme/bunny-hole-connector:<version>
-    entrypoint: ["/usr/local/bin/bunny-hole-controller"]
+    image: ghcr.io/zimme/carrothole-connector:<version>
+    entrypoint: ["/usr/local/bin/carrothole-controller"]
     command: ["compose", "--project", "demo", "--zone", "example.test", "--snapshot", "/input/compose.json"]
     network_mode: "service:connector"
     environment:
-      BUNNY_HOLE_STATE_DIR: /state
+      CARROTHOLE_STATE_DIR: /state
     volumes:
-      - bunny-hole-state:/state
+      - carrothole-state:/state
       - ./snapshots:/input:ro
 volumes:
-  bunny-hole-state:
+  carrothole-state:
 ```
 
 Or run the controller command directly:
 
 ```sh
-bunny-hole-controller compose --project demo --zone example.test --snapshot /input/compose.json
+carrothole-controller compose --project demo --zone example.test --snapshot /input/compose.json
 ```
 
 Publish a complete rendered Compose JSON model using an atomic rename into a
@@ -232,7 +232,7 @@ revocation to stop exposure immediately.
 Pass `--write-status` to a native Kubernetes controller with live kubectl
 discovery. By default the controller performs no cluster writes. Snapshot
 and Compose modes reject this flag. Configure the selected GatewayClass
-with `spec.controllerName: dev.bunny-hole/gateway-controller`. When the
+with `spec.controllerName: dev.carrothole/gateway-controller`. When the
 class cannot be verified, reconciliation pauses and existing routes remain
 subject to host policy and lease expiry.
 

@@ -9,17 +9,17 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use bunny_hole::Consent;
-use bunny_hole::identity::{
+use carrothole::Consent;
+use carrothole::identity::{
     EnrollmentId, Entropy, EntropyUnavailable, PublicKey, VerifiedEnrollmentRequest,
     enrollment_request_message,
 };
-use bunny_hole::identity::{HostIdentity, OfflineOwnerProof, OwnerKeyCommitment, SEED_LEN};
-use bunny_hole::owner::{
+use carrothole::identity::{HostIdentity, OfflineOwnerProof, OwnerKeyCommitment, SEED_LEN};
+use carrothole::owner::{
     Assertion, Attestation, CreationOptions, ObjectDigest, OwnerAction, OwnerAuthority,
     RelyingParty, VerifiedOwnerCommand, WriteSession,
 };
-use bunny_hole::policy::{
+use carrothole::policy::{
     AUDIT_RETENTION, Authorization, CONFIRMATION_WINDOW, DECISION_VERSION, Destination, GrantScope,
     GrantSpec, GrantStatus, Hostname, MAX_CLOCK_JUMP, MAX_DEVICE_AUDIT, MAX_GRANTS,
     MAX_PENDING_CLEANUP, MAX_RETAINED_REQUESTS, MAX_ROUTE_LIFETIME, OperationId, PolicyError,
@@ -27,15 +27,15 @@ use bunny_hole::policy::{
     RouteSpec, ServerName, TrustRoot, TrustedHttpSpec, WorkKind, access_extension_digest,
     approval_digest, check_authorization, check_enrollment_active, trusted_http_approval_digest,
 };
-use bunny_hole::routes::{LEASE_SECONDS, QUARANTINE_SECONDS, ReservationState};
-use bunny_hole::store::{EnrollmentView, HostState, Store, open_host_state};
+use carrothole::routes::{LEASE_SECONDS, QUARANTINE_SECONDS, ReservationState};
+use carrothole::store::{EnrollmentView, HostState, Store, open_host_state};
 use sha2::{Digest, Sha256};
 
 const NOW: u64 = 1_800_000_000;
 const DAY: u64 = 24 * 60 * 60;
 const BUSY: Duration = Duration::from_millis(100);
-const RP_ID: &str = "bunny-hole.example.com";
-const ORIGIN: &str = "https://bunny-hole.example.com";
+const RP_ID: &str = "carrothole.example.com";
+const ORIGIN: &str = "https://carrothole.example.com";
 
 // ---- Fixtures ----
 
@@ -68,7 +68,7 @@ impl TempDir {
     fn new(name: &str) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "bunny-hole-a04-{}-{}-{name}",
+            "carrothole-a04-{}-{}-{name}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -120,7 +120,7 @@ fn addr(text: &str) -> SocketAddr {
 fn reserved() -> Reserved {
     Reserved::new(
         name("example.com"),
-        name("bunny-hole.example.com"),
+        name("carrothole.example.com"),
         vec![port(443), port(8443)],
         vec![port(443)],
     )
@@ -345,7 +345,7 @@ impl Host {
 }
 
 struct GrantViewLite {
-    id: bunny_hole::policy::GrantId,
+    id: carrothole::policy::GrantId,
     digest: ObjectDigest,
 }
 
@@ -722,7 +722,7 @@ fn owner_actions_cannot_stand_in_for_each_other() {
             .owner_enrollment_status(reader.owner(), &device.enrollment, NOW)
             .unwrap()
             .status,
-        bunny_hole::store::EnrollmentStatus::Active
+        carrothole::store::EnrollmentStatus::Active
     );
 
     let grant_spec = http_grant("app.example.com", Consent::Confirm);
@@ -989,7 +989,7 @@ fn grant_terms_are_bounded_exact_and_never_cover_reserved_bindings() {
             PolicyError::InvalidLifetime,
         ),
         (
-            http_grant("bunny-hole.example.com", Consent::Automatic),
+            http_grant("carrothole.example.com", Consent::Automatic),
             PolicyError::Reserved,
         ),
         (
@@ -997,7 +997,7 @@ fn grant_terms_are_bounded_exact_and_never_cover_reserved_bindings() {
             PolicyError::Reserved,
         ),
         (
-            http_grant("x.bunny-hole.example.com", Consent::Automatic),
+            http_grant("x.carrothole.example.com", Consent::Automatic),
             PolicyError::Reserved,
         ),
         (
@@ -1348,7 +1348,7 @@ fn requests_outside_a_grant_are_denied() {
         .unwrap();
     let reserved_port = Reserved::new(
         name("example.com"),
-        name("bunny-hole.example.com"),
+        name("carrothole.example.com"),
         vec![port(4105)],
         vec![],
     );
@@ -1615,7 +1615,7 @@ fn allocation_draws_only_from_the_granted_pool() {
     // Configuration reserved 5001 after the grant: allocation skips it.
     let reserved_now = Reserved::new(
         name("example.com"),
-        name("bunny-hole.example.com"),
+        name("carrothole.example.com"),
         vec![port(5001)],
         vec![],
     );
@@ -2188,7 +2188,7 @@ fn a_version_two_database_upgrades_with_zero_revisions() {
         conn.execute(
             "INSERT INTO enrollments (id, public_key, label, status, created_at)
              VALUES (zeroblob(16), ?1, 'laptop', 'active', 1)",
-            [[3u8; bunny_hole::identity::PUBLIC_KEY_LEN].as_slice()],
+            [[3u8; carrothole::identity::PUBLIC_KEY_LEN].as_slice()],
         )
         .unwrap();
     }
@@ -2949,7 +2949,7 @@ fn approve_batch(
     signed: &[GrantSpec],
     applied: &[GrantSpec],
 ) -> Result<u64, PolicyError> {
-    let subject = bunny_hole::policy::approval_digest(
+    let subject = carrothole::policy::approval_digest(
         ObjectDigest::enrollment(&device.view),
         &device.enrollment,
         signed,
@@ -3032,7 +3032,7 @@ fn initial_permissions_reject_private_origins_ranges_and_reserved_names() {
             PolicyError::InvalidPorts,
         ),
         (
-            http_grant("bunny-hole.example.com", Consent::Automatic),
+            http_grant("carrothole.example.com", Consent::Automatic),
             PolicyError::Reserved,
         ),
         (
@@ -3069,7 +3069,7 @@ fn extend_batch(
 
 #[test]
 fn one_extension_binds_the_ordered_batch_and_rolls_back_conflicts() {
-    use bunny_hole::policy::{access_extension_digest, approval_digest};
+    use carrothole::policy::{access_extension_digest, approval_digest};
 
     let mut host = Host::new("extend");
     let device = host.enroll(1, NOW);
@@ -3175,7 +3175,7 @@ fn one_extension_binds_the_ordered_batch_and_rolls_back_conflicts() {
 
 #[test]
 fn access_extension_rejects_empty_private_ranged_and_expired_permissions() {
-    use bunny_hole::policy::access_extension_digest;
+    use carrothole::policy::access_extension_digest;
 
     let mut host = Host::new("extend-invalid");
     let device = host.active_device(1);
@@ -3479,7 +3479,7 @@ fn trusted_http_requests_are_exact_temporary_loopback_and_respect_ownership() {
     )
     .unwrap();
     let protected = [
-        "bunny-hole.dev.example.com",
+        "carrothole.dev.example.com",
         "quic.dev.example.com",
         "www.dev.example.com",
         "mail.dev.example.com",
@@ -3713,9 +3713,9 @@ fn trusted_http_quota_expiry_and_revocation_are_durable() {
 fn trusted_http_approval_digest_matches_the_dashboard_vectors() {
     let enrollment = EnrollmentId::parse("enr_00112233445566778899aabbccddeeff").unwrap();
     let identity = ObjectDigest([
-        0xfd, 0x2a, 0x83, 0x35, 0xab, 0x37, 0x9f, 0x0a, 0x0c, 0x04, 0x4e, 0xc7, 0xb5, 0x87, 0xa5,
-        0xef, 0x5d, 0x62, 0x8a, 0xa6, 0xb6, 0xc6, 0x40, 0xe5, 0x0c, 0x76, 0xd9, 0x69, 0xcd, 0x0e,
-        0xee, 0x71,
+        0x2b, 0xcc, 0x09, 0x4a, 0xf9, 0x8d, 0x54, 0x1a, 0x5e, 0xdd, 0x02, 0xed, 0x9b, 0x8c, 0x2f,
+        0x97, 0x31, 0x04, 0x0f, 0x8b, 0x25, 0x39, 0x40, 0x60, 0x23, 0xcd, 0x4b, 0x30, 0x6e, 0xf4,
+        0x58, 0xcb,
     ]);
     let terms = TrustedHttpSpec {
         zone: name("dev.example.com"),
@@ -3735,11 +3735,11 @@ fn trusted_http_approval_digest_matches_the_dashboard_vectors() {
     };
     assert_eq!(
         hex(pending),
-        "853c7351defd83733123b342087a6281a2995c202ee802d6a51435b547e15ced"
+        "687a0f9fd704d83f4bfdf413e0f29091aee04db344895d902a2582770261d25c"
     );
     assert_eq!(
         hex(active),
-        "66aa7eebde9a77232dbd73f50a910d09a58ec5d72a31bd7762c69eb61d5919ff"
+        "16fad18c605cf892230d6fe86e67f6e0f5b6dd42696f679ff68579cba5727692"
     );
 }
 

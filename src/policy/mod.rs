@@ -558,7 +558,7 @@ fn single_label_below<'a>(name: &'a Hostname, zone: &Hostname) -> Option<&'a str
 pub(crate) fn protected_http_label(label: &str) -> bool {
     matches!(
         label,
-        "bunny-hole"
+        "carrothole"
             | "quic"
             | "www"
             | "mail"
@@ -1144,6 +1144,6 @@ fn dashboard_route_digest_matches_the_approved_terms() {
         .collect();
     assert_eq!(
         actual,
-        "8f5a7b7a41bc5a3eb8c645084bc9ffb398b72aadcf0014b30e744f13d65773ef"
+        "b491afda08c9353196732cd098cb918853efc4e672e0a9fc48300040bfddb3cc"
     );
 }

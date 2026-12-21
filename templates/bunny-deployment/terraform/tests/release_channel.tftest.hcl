@@ -18,16 +18,16 @@ mock_provider "bunnynet" {
 
 # Every input is explicit so consumer auto tfvars cannot change these scenarios.
 variables {
-  application_name           = "bunny-hole-test"
+  application_name           = "carrothole-test"
   region                     = "DE"
-  management_hostname        = "bunny-hole.hole.example"
+  management_hostname        = "carrothole.hole.example"
   application_hostnames      = ["app.hole.example"]
   management_pullzone_id     = "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_ID"
   management_pullzone_name   = "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_NAME"
   application_pullzone_id    = "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_ID"
   application_pullzone_name  = "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_NAME"
   image_namespace            = "zimme"
-  image_name                 = "bunny-hole-host"
+  image_name                 = "carrothole-host"
   image_tag                  = "1.0.0-rc.1"
   image_digest               = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   owner_public_key           = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

@@ -22,30 +22,30 @@ Terraform root by leaving `dns_zone_domain` unset. Set `worker_dns_zone_domain` 
 configuration rejects a worker zone nested inside a Terraform-managed DNS zone.
 
 Install `bunny`, `curl` and `dig` on the worker's trusted PATH. Build the matching worker
-from the repository with `cargo build --locked --release --bin bunny-hole-provision`.
+from the repository with `cargo build --locked --release --bin carrothole-provision`.
 Configure the named Bunny CLI profile from the worker account in a private terminal.
 Place the state directory under a parent controlled by that account. Supervise one
 worker process per configured zone and ledger.
 
 ## Pin both identities
 
-Set `BUNNY_HOLE_PROVISION_STATE_DIR` on the worker and run `bunny-hole-provision --init`.
+Set `CARROTHOLE_PROVISION_STATE_DIR` on the worker and run `carrothole-provision --init`.
 It creates `worker.seed` with mode 0600 and prints its 64-hex SHA-256 key commitment
 (`OwnerKeyCommitment`). Running it again prints the same commitment. Configure it on the host as
-`BUNNY_HOLE_PROVISION_PUBLIC_KEY`. Set `BUNNY_HOLE_TRUSTED_HTTP_ZONE` to the same delegated
+`CARROTHOLE_PROVISION_PUBLIC_KEY`. Set `CARROTHOLE_TRUSTED_HTTP_ZONE` to the same delegated
 zone on both processes. Copy the host's `provision_host_public_key` value from trusted host
-startup logs into the worker's `BUNNY_HOLE_PROVISION_HOST_KEY` setting.
+startup logs into the worker's `CARROTHOLE_PROVISION_HOST_KEY` setting.
 
 | Worker setting | Value |
 | --- | --- |
-| `BUNNY_HOLE_DOMAIN` | Site domain, such as `example.com` |
-| `BUNNY_HOLE_TRUSTED_HTTP_ZONE` | Dedicated direct child, such as `apps.example.com` |
-| `BUNNY_HOLE_PROVISION_STATE_DIR` | Absolute private state directory owned by the worker account |
-| `BUNNY_HOLE_PROVISION_HOST_KEY` | Pinned host hybrid `Ed25519 + ML-DSA-65` public key, 3,968 lowercase hex characters (1,984 bytes) |
-| `BUNNY_HOLE_PROVISION_DNS_ZONE_ID` | Numeric Bunny ID for the delegated DNS zone |
-| `BUNNY_HOLE_PROVISION_DNS_TARGET` | Canonical public system or managed CDN hostname listed on the application Pull Zone |
-| `BUNNY_HOLE_PROVISION_PULL_ZONE_ID` | Numeric ID of the application Pull Zone |
-| `BUNNY_HOLE_PROVISION_PROFILE` | Name of the worker account's private Bunny CLI profile |
+| `CARROTHOLE_DOMAIN` | Site domain, such as `example.com` |
+| `CARROTHOLE_TRUSTED_HTTP_ZONE` | Dedicated direct child, such as `apps.example.com` |
+| `CARROTHOLE_PROVISION_STATE_DIR` | Absolute private state directory owned by the worker account |
+| `CARROTHOLE_PROVISION_HOST_KEY` | Pinned host hybrid `Ed25519 + ML-DSA-65` public key, 3,968 lowercase hex characters (1,984 bytes) |
+| `CARROTHOLE_PROVISION_DNS_ZONE_ID` | Numeric Bunny ID for the delegated DNS zone |
+| `CARROTHOLE_PROVISION_DNS_TARGET` | Canonical public system or managed CDN hostname listed on the application Pull Zone |
+| `CARROTHOLE_PROVISION_PULL_ZONE_ID` | Numeric ID of the application Pull Zone |
+| `CARROTHOLE_PROVISION_PROFILE` | Name of the worker account's private Bunny CLI profile |
 
 The designated site domain can still be used with host-only policy and manually
 provisioned exact names. Automatic provider writes require the separately delegated
@@ -53,10 +53,10 @@ child zone.
 
 ## Run and recover
 
-Run `bunny-hole-provision` under a supervisor, or use `bunny-hole-provision --once` for a
+Run `carrothole-provision` under a supervisor, or use `carrothole-provision --once` for a
 single pass. Blocked or quarantined work returns a failure. A successful pass can include work that is awaiting retry. The worker
 submits only signed, time-bound reads to
-`https://bunny-hole.<domain>/api/v1/provision/snapshot`. Allow direct HTTPS to that origin,
+`https://carrothole.<domain>/api/v1/provision/snapshot`. Allow direct HTTPS to that origin,
 bypass CDN caching on the snapshot path and keep the worker and host clocks synchronized.
 The worker verifies the host signature and fresh nonce on each response and requests
 another snapshot immediately before each provider write. Revoking access cannot cancel a request already sent to Bunny. Host poll failures retry with delays up to
@@ -82,4 +82,4 @@ The worker treats a completed intent as terminal. If a completed publication is
 changed out of band, verify and repair its provider resources separately.
 
 See [provisioning state and recovery](provisioning.md) for the ledger contract and
-`cargo test --locked --bin bunny-hole-provision` for worker boundary tests.
+`cargo test --locked --bin carrothole-provision` for worker boundary tests.

@@ -42,7 +42,7 @@ pub const AUDIT_RETENTION: u64 = 90 * 24 * 60 * 60;
 /// failures cannot push them out.
 pub const MAX_AUDIT_FAILURES: i64 = 10_000;
 
-const USER_HANDLE_TAG: &[u8] = b"bunny-hole/owner-user/v1";
+const USER_HANDLE_TAG: &[u8] = b"carrothole/owner-user/v1";
 /// Removes the oldest failure events beyond [`MAX_AUDIT_FAILURES`]. Only `failed:*`
 /// rows match; success and state-change events are never pruned by count.
 const PRUNE_FAILURES: &str = "DELETE FROM owner_audit WHERE event LIKE 'failed:%' AND seq <= (
@@ -1018,7 +1018,7 @@ impl OwnerAuthority {
             ceremony,
             challenge: webauthn_challenge(&message),
             rp_id: self.rp.id().to_owned(),
-            rp_name: "Bunny Hole",
+            rp_name: "Carrothole",
             user_id: self.user_id,
             user_name: "owner",
             algorithms: [COSE_ES256, COSE_EDDSA],

@@ -237,7 +237,7 @@ impl fmt::Debug for PublicKey {
     }
 }
 
-const OWNER_KEY_TAG: &[u8] = b"bunny-hole/owner-key/v2";
+const OWNER_KEY_TAG: &[u8] = b"carrothole/owner-key/v2";
 
 /// 32-byte SHA-256 commitment to a hybrid offline owner public key so env vars,
 /// Terraform configuration, and SQLite remain compact 64-hex values.
@@ -384,7 +384,7 @@ impl fmt::Debug for HostIdentity {
     }
 }
 
-const FINGERPRINT_TAG: &[u8] = b"bunny-hole/host-fingerprint/v2";
+const FINGERPRINT_TAG: &[u8] = b"carrothole/host-fingerprint/v2";
 
 /// Raw 32-byte SHA-256 digest underlying [`host_fingerprint`].
 pub fn host_fingerprint_digest(host: &PublicKey) -> [u8; 32] {
@@ -417,7 +417,7 @@ impl fmt::Display for VerificationPhrase {
     }
 }
 
-const PHRASE_TAG: &[u8] = b"bunny-hole/verification-phrase/v2";
+const PHRASE_TAG: &[u8] = b"carrothole/verification-phrase/v2";
 
 /// Derive the phrase a human compares between the requesting terminal and the
 /// approval screen. Connector and host call this same pure function with the host
@@ -442,8 +442,8 @@ pub const MAX_LABEL: usize = 64;
 pub const MAX_SKEW: u64 = 60;
 pub const REQUEST_LIFETIME: u64 = 300;
 
-const ENROLL_TAG: &[u8] = b"bunny-hole/enrollment-request/v2";
-const STATUS_TAG: &[u8] = b"bunny-hole/enrollment-status/v2";
+const ENROLL_TAG: &[u8] = b"carrothole/enrollment-request/v2";
+const STATUS_TAG: &[u8] = b"carrothole/enrollment-status/v2";
 
 /// Device label: 1–64 bytes of printable ASCII without leading or trailing space.
 pub fn valid_label(label: &str) -> bool {
@@ -654,7 +654,7 @@ mod tests {
     fn hybrid_signature_requires_both_ed25519_and_mldsa65() {
         let id = test_identity(7);
         let pk = id.public_key();
-        let message = b"bunny-hole hybrid signature test";
+        let message = b"carrothole hybrid signature test";
         let sig = id.sign(message);
         assert!(pk.verify(message, &sig));
         assert!(!pk.verify(b"different message", &sig));

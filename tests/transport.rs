@@ -1,5 +1,5 @@
-use bunny_hole::Endpoint;
-use bunny_hole::transport::*;
+use carrothole::Endpoint;
+use carrothole::transport::*;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZeroU16;
@@ -1214,16 +1214,16 @@ fn handshake_messages() -> Vec<Message> {
         },
         Message::Authenticate {
             enrollment: Opaque([2; 16]),
-            device_key: OpaqueBox(Box::new([3; bunny_hole::identity::PUBLIC_KEY_LEN])),
+            device_key: OpaqueBox(Box::new([3; carrothole::identity::PUBLIC_KEY_LEN])),
             max_streams: ceiling::STREAMS,
             max_datagram_bytes: ceiling::DATAGRAM_BYTES,
-            signature: OpaqueBox(Box::new([4; bunny_hole::identity::SIGNATURE_LEN])),
+            signature: OpaqueBox(Box::new([4; carrothole::identity::SIGNATURE_LEN])),
         },
         Message::Admission {
             session,
             generation: Generation::new(MAX_ID).unwrap(),
             expires_in_ms: 1,
-            signature: OpaqueBox(Box::new([5; bunny_hole::identity::SIGNATURE_LEN])),
+            signature: OpaqueBox(Box::new([5; carrothole::identity::SIGNATURE_LEN])),
         },
     ]
 }
@@ -1279,10 +1279,10 @@ fn handshake_frames_reject_bad_windows_sizes_and_zero_identifiers() {
     }
     let auth = |max_streams, max_datagram_bytes| Message::Authenticate {
         enrollment: Opaque([2; 16]),
-        device_key: OpaqueBox(Box::new([3; bunny_hole::identity::PUBLIC_KEY_LEN])),
+        device_key: OpaqueBox(Box::new([3; carrothole::identity::PUBLIC_KEY_LEN])),
         max_streams,
         max_datagram_bytes,
-        signature: OpaqueBox(Box::new([4; bunny_hole::identity::SIGNATURE_LEN])),
+        signature: OpaqueBox(Box::new([4; carrothole::identity::SIGNATURE_LEN])),
     };
     assert!(encode_frame(&auth(0, 0), &limits()).is_err());
     assert!(encode_frame(&auth(ceiling::STREAMS + 1, 0), &limits()).is_err());

@@ -1,5 +1,5 @@
-use bunny_hole::identity::{HostIdentity, SEED_LEN};
-use bunny_hole::provision::{
+use carrothole::identity::{HostIdentity, SEED_LEN};
+use carrothole::provision::{
     Authority, Error, Intent, Ledger, Observation, Operation, Outcome, Provider, ProviderError,
     ResourceKind, SignedIntent, WorkerConfig, reconcile,
 };
@@ -14,7 +14,7 @@ fn config() -> WorkerConfig {
     WorkerConfig {
         integrated: false,
         zone_domain: "apps.example.com".into(),
-        management_hostname: "bunny-hole.example.com".into(),
+        management_hostname: "carrothole.example.com".into(),
         dns_target: "application.b-cdn.net".into(),
         application_pull_zone_id: "42".into(),
     }
@@ -182,7 +182,7 @@ fn validates_exact_dedicated_zone_and_reserved_hostname() {
     for rejected in [
         "apps.example.com",
         "api.example.com",
-        "bunny-hole.example.com",
+        "carrothole.example.com",
         "*.apps.example.com",
         "Api.apps.example.com",
         "api.apps.example.com.",
@@ -530,7 +530,7 @@ fn durable_route_claim_serializes_duplicate_delivery_across_worker_connections()
 
 fn exercise_duplicate_delivery() {
     let path = std::env::temp_dir().join(format!(
-        "bunny-hole-provision-{}-{}.sqlite",
+        "carrothole-provision-{}-{}.sqlite",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

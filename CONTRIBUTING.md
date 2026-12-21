@@ -1,4 +1,4 @@
-# Contributing to Bunny Hole
+# Contributing to Carrothole
 
 Read [AGENTS.md](AGENTS.md) before making changes.
 Follow the [development guide](docs/development.md) to build and validate the change.

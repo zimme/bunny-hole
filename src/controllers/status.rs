@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const CONTROLLER_NAME: &str = "dev.bunny-hole/gateway-controller";
+pub const CONTROLLER_NAME: &str = "dev.carrothole/gateway-controller";
 
 const ROUTE_RESOURCES: [(&str, &str); 3] = [
     ("httproutes", "httproutes.gateway.networking.k8s.io"),

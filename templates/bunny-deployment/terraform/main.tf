@@ -60,22 +60,22 @@ resource "bunnynet_compute_container_app" "host" {
 
     # Environment blocks must remain sorted by name for provider 0.18.2.
     env {
-      name  = "BUNNY_HOLE_APPLICATION_LISTEN"
+      name  = "CARROTHOLE_APPLICATION_LISTEN"
       value = "0.0.0.0:8081"
     }
 
     env {
-      name  = "BUNNY_HOLE_DOMAIN"
-      value = trimprefix(var.management_hostname, "bunny-hole.")
+      name  = "CARROTHOLE_DOMAIN"
+      value = trimprefix(var.management_hostname, "carrothole.")
     }
 
     env {
-      name  = "BUNNY_HOLE_MANAGEMENT_LISTEN"
+      name  = "CARROTHOLE_MANAGEMENT_LISTEN"
       value = "0.0.0.0:8080"
     }
 
     env {
-      name  = "BUNNY_HOLE_OWNER_PUBLIC_KEY"
+      name  = "CARROTHOLE_OWNER_PUBLIC_KEY"
       value = var.owner_public_key
     }
 
@@ -88,34 +88,34 @@ resource "bunnynet_compute_container_app" "host" {
     }
 
     env {
-      name  = "BUNNY_HOLE_PUBLIC_HTTP"
+      name  = "CARROTHOLE_PUBLIC_HTTP"
       value = "true"
     }
 
     env {
-      name  = "BUNNY_HOLE_QUIC_AUTHORITY"
+      name  = "CARROTHOLE_QUIC_AUTHORITY"
       value = "${var.management_hostname}:7443"
     }
 
     env {
-      name  = "BUNNY_HOLE_QUIC_EPHEMERAL"
+      name  = "CARROTHOLE_QUIC_EPHEMERAL"
       value = "true"
     }
 
     env {
-      name  = "BUNNY_HOLE_QUIC_LISTEN"
+      name  = "CARROTHOLE_QUIC_LISTEN"
       value = "127.0.0.1:7443"
     }
 
     env {
-      name  = "BUNNY_HOLE_STATE_DIR"
+      name  = "CARROTHOLE_STATE_DIR"
       value = "/data/state"
     }
 
     dynamic "env" {
       for_each = local.trusted_http_zone == null ? [] : [local.trusted_http_zone]
       content {
-        name  = "BUNNY_HOLE_TRUSTED_HTTP_ZONE"
+        name  = "CARROTHOLE_TRUSTED_HTTP_ZONE"
         value = env.value
       }
     }
@@ -195,7 +195,7 @@ resource "bunnynet_compute_container_app" "host" {
       condition = var.provision_public_key == null ? true : (
         var.worker_dns_zone_id != null &&
         try(var.worker_dns_zone_domain == "${split(".", var.worker_dns_zone_domain)[0]}.${local.site_domain}", false) &&
-        !contains(["bunny-hole", "quic", "www", "mail"], try(split(".", var.worker_dns_zone_domain)[0], ""))
+        !contains(["carrothole", "quic", "www", "mail"], try(split(".", var.worker_dns_zone_domain)[0], ""))
       )
       error_message = "An external worker public key requires a numeric ID and a dedicated, non-reserved direct child of the site domain as its DNS zone."
     }

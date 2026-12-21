@@ -18,16 +18,16 @@ mock_provider "bunnynet" {
 
 # Every input is explicit so consumer auto tfvars cannot change these scenarios.
 variables {
-  application_name           = "bunny-hole-test"
+  application_name           = "carrothole-test"
   region                     = "DE"
-  management_hostname        = "bunny-hole.hole.example"
+  management_hostname        = "carrothole.hole.example"
   application_hostnames      = ["app.hole.example"]
   management_pullzone_id     = "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_ID"
   management_pullzone_name   = "REPLACE_WITH_BOOTSTRAP_MANAGEMENT_PULLZONE_NAME"
   application_pullzone_id    = "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_ID"
   application_pullzone_name  = "REPLACE_WITH_BOOTSTRAP_APPLICATION_PULLZONE_NAME"
   image_namespace            = "zimme"
-  image_name                 = "bunny-hole-host"
+  image_name                 = "carrothole-host"
   image_tag                  = "0.1.0"
   image_digest               = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   owner_public_key           = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -47,9 +47,9 @@ run "bootstrap_permits_null_dns_zone_and_sentinels" {
   }
 
   variables {
-    application_name    = "bunny-hole-test"
+    application_name    = "carrothole-test"
     region              = "DE"
-    management_hostname = "bunny-hole.hole.example"
+    management_hostname = "carrothole.hole.example"
     application_hostnames = [
       "app.hole.example",
     ]
@@ -72,9 +72,9 @@ run "bootstrap_accepts_an_existing_dns_zone_within_scope" {
   }
 
   variables {
-    application_name    = "bunny-hole-test"
+    application_name    = "carrothole-test"
     region              = "DE"
-    management_hostname = "bunny-hole.hole.example"
+    management_hostname = "carrothole.hole.example"
     application_hostnames = [
       "app.hole.example",
     ]
@@ -99,9 +99,9 @@ run "full_plan_reports_the_adoption_gate_for_sentinels" {
   ]
 
   variables {
-    application_name    = "bunny-hole-test"
+    application_name    = "carrothole-test"
     region              = "DE"
-    management_hostname = "bunny-hole.hole.example"
+    management_hostname = "carrothole.hole.example"
     application_hostnames = [
       "app.hole.example",
     ]
@@ -131,9 +131,9 @@ run "adopted_external_dns_can_plan_hostname_tls" {
   }
 
   variables {
-    application_name    = "bunny-hole-test"
+    application_name    = "carrothole-test"
     region              = "DE"
-    management_hostname = "bunny-hole.hole.example"
+    management_hostname = "carrothole.hole.example"
     application_hostnames = [
       "app.hole.example",
     ]

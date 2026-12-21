@@ -9,7 +9,7 @@ completed handoff must identify immutable artifacts.
 
 ```json
 {
-  "schema": "bunny-hole-setup/v1",
+  "schema": "carrothole-setup/v1",
   "status": "pending-manual-items",
   "release": {
     "version": "<verified-published-version>",
@@ -39,7 +39,7 @@ completed handoff must identify immutable artifacts.
     "healthyAt": "2026-09-12T12:00:00Z"
   },
   "edge": {
-    "managementHostname": "bunny-hole.example.com",
+    "managementHostname": "carrothole.example.com",
     "routeHostnames": ["service.example"],
     "tls": "verified",
     "dns": "verified",

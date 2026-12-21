@@ -1,6 +1,6 @@
 # Compatible Versioning
 
-Bunny Hole follows the canonical
+Carrothole follows the canonical
 [Compatible Versioning specification](https://gitlab.com/staltz/comver), expressed in
 its recommended SemVer-compatible `MAJOR.MINOR.0` form. The patch component is always
 zero and must never be incremented. Major zero follows exactly the same compatibility
@@ -32,11 +32,11 @@ A stable release closes that candidate line. Never move a tag or overwrite an as
 3. Push the exact version tag. The [release workflow](../.github/workflows/release.yml)
    checks the tag and verifies all four CI artifacts, attempt IDs, and digests before
    requesting approval. The protected job verifies the exact same artifacts again,
-   publishes `bunny-hole-host` (`linux/amd64`) and the multi-arch
-   `bunny-hole-connector` index (`linux/amd64` + `linux/arm64`), renders Homebrew, Scoop,
+   publishes `carrothole-host` (`linux/amd64`) and the multi-arch
+   `carrothole-connector` index (`linux/amd64` + `linux/arm64`), renders Homebrew, Scoop,
    Winget, and Chocolatey manifests from `SHA256SUMS`, generates SPDX SBOMs, and attests
    all images, archives, binaries, and manifests. Never publish manually.
-4. Verify the `bunny-hole-host` and multi-arch `bunny-hole-connector` GHCR digests,
+4. Verify the `carrothole-host` and multi-arch `carrothole-connector` GHCR digests,
    provenance, SBOMs, deployment archive, platform archive checksums, and rendered
    package manifests before deployment. Record failures and use a new version for any
    replacement.

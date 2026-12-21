@@ -144,7 +144,7 @@ fn journal_requires_matching_pairing_private_file_and_explicit_start() {
     getrandom::fill(&mut random).unwrap();
     let dir = std::env::temp_dir().join(crate::identity::hex(&random));
     std::fs::create_dir(&dir).unwrap();
-    let management = "https://bunny-hole.example.test";
+    let management = "https://carrothole.example.test";
     let open = |owner: &str| LocalRoutes::open(&dir, management, owner.to_string());
     let mut saved = open("first").unwrap();
     let id = RequestId::from_bytes([1; 16]);

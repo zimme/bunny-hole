@@ -85,7 +85,7 @@ use std::time::Instant;
 use tokio::sync::{Notify, watch};
 
 /// ALPN protocol identifier of wire revision 1 over QUIC.
-pub const ALPN: &[u8] = b"bunny-hole/1";
+pub const ALPN: &[u8] = b"carrothole/1";
 
 /// Endpoint-level options fixed before any admission exists.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

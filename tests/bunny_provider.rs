@@ -1,6 +1,6 @@
-use bunny_hole::provision::WorkerConfig;
-use bunny_hole::provision::bunny::{BunnyProvider, ProcessOutput, Runner};
-use bunny_hole::provision::{
+use carrothole::provision::WorkerConfig;
+use carrothole::provision::bunny::{BunnyProvider, ProcessOutput, Runner};
+use carrothole::provision::{
     Intent, Observation, Operation, Provider, ProviderError, ResourceKind,
 };
 use serde_json::{Value, json};
@@ -58,7 +58,7 @@ fn fixture() -> (BunnyProvider<FakeRunner>, FakeRunner, WorkerConfig, Intent) {
     let config = WorkerConfig {
         integrated: false,
         zone_domain: "tunnel.example.com".to_owned(),
-        management_hostname: "bunny-hole.example.com".to_owned(),
+        management_hostname: "carrothole.example.com".to_owned(),
         dns_target: TARGET.to_owned(),
         application_pull_zone_id: "27".to_owned(),
     };
@@ -77,7 +77,7 @@ fn fixture() -> (BunnyProvider<FakeRunner>, FakeRunner, WorkerConfig, Intent) {
 
 fn marker(intent: &Intent) -> String {
     let mut digest = Sha256::new();
-    digest.update(b"bunny-hole/provision-dns/v1");
+    digest.update(b"carrothole/provision-dns/v1");
     digest.update(intent.route_id);
     digest.update(intent.grant_id);
     digest.update(intent.hostname.as_bytes());
@@ -86,7 +86,7 @@ fn marker(intent: &Intent) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    format!("bunny-hole:v1:{hex}")
+    format!("carrothole:v1:{hex}")
 }
 
 fn record(intent: &Intent) -> Value {
@@ -394,8 +394,8 @@ fn certificate_deletion_requires_the_exact_hostname_id_and_certificate_fingerpri
 fn integrated_reuses_only_an_exact_certified_binding_without_writes() {
     let (mut provider, runner, mut config, intent) = fixture();
     config.integrated = true;
-    config.management_hostname = format!("bunny-hole.{}", config.zone_domain);
-    for name in ["bunny-hole", "mail", "www", "quic", "a.b"] {
+    config.management_hostname = format!("carrothole.{}", config.zone_domain);
+    for name in ["carrothole", "mail", "www", "quic", "a.b"] {
         assert!(
             config
                 .validate_hostname(&format!("{name}.{}", config.zone_domain))
@@ -445,7 +445,7 @@ fn integrated_reuses_only_an_exact_certified_binding_without_writes() {
 fn existing_pull_hostname_blocks_new_dns_in_shared_zone() {
     let (mut provider, runner, mut config, intent) = fixture();
     config.integrated = true;
-    config.management_hostname = format!("bunny-hole.{}", config.zone_domain);
+    config.management_hostname = format!("carrothole.{}", config.zone_domain);
     runner.json(dns(&[]));
     runner.json(pull(Some((77, true, None))));
     assert_eq!(
@@ -466,7 +466,7 @@ fn issuance_timeout_with_verified_hostname_waits_for_edge_without_reissuing() {
 }
 
 fn exercise_publication(delayed: bool) {
-    use bunny_hole::provision::{Authority, Error, Ledger, Outcome, reconcile};
+    use carrothole::provision::{Authority, Error, Ledger, Outcome, reconcile};
     struct Approved;
     impl Authority for Approved {
         fn current(&mut self, _: &Intent) -> Result<bool, Error> {
@@ -475,7 +475,7 @@ fn exercise_publication(delayed: bool) {
     }
     let (mut provider, runner, mut config, intent) = fixture();
     config.integrated = true;
-    config.management_hostname = format!("bunny-hole.{}", config.zone_domain);
+    config.management_hostname = format!("carrothole.{}", config.zone_domain);
     runner.json(dns(&[]));
     assert_eq!(provider.preconfigured(&config, &intent), Ok(None));
     let pending = pull(Some((41, false, None)));
@@ -511,8 +511,8 @@ fn exercise_publication(delayed: bool) {
     runner.json(issued_forced);
     runner.output(0, CNAME);
     runner.output(0, "404");
-    let key = bunny_hole::identity::HostIdentity::from_seed(&zeroize::Zeroizing::new(
-        [8; bunny_hole::identity::SEED_LEN],
+    let key = carrothole::identity::HostIdentity::from_seed(&zeroize::Zeroizing::new(
+        [8; carrothole::identity::SEED_LEN],
     ))
     .unwrap();
     let ledger = Ledger::in_memory().unwrap();
@@ -570,7 +570,7 @@ fn exercise_publication(delayed: bool) {
 fn observed_certificate_requires_unchanged_hostname_and_cannot_authorize_deletion() {
     let (mut provider, runner, mut config, mut intent) = fixture();
     config.integrated = true;
-    config.management_hostname = format!("bunny-hole.{}", config.zone_domain);
+    config.management_hostname = format!("carrothole.{}", config.zone_domain);
     let issued = pull(Some((41, true, None)));
     runner.json(issued.clone());
     assert_eq!(

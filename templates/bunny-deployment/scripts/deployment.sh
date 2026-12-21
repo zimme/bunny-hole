@@ -38,7 +38,7 @@ if [[ "$OPERATION" == apply ]]; then
   fi
 fi
 # Keep plans and normalized JSON private and ephemeral, never upload either.
-plan_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/bunny-hole-plan.XXXXXX")"
+plan_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/carrothole-plan.XXXXXX")"
 trap 'rm -rf "$plan_dir"' EXIT
 plan_path="$plan_dir/reviewed.tfplan"
 if [[ "$OPERATION" == "bootstrap" ]] && ! "$TF_BIN" -chdir=terraform state show bunnynet_compute_container_app.host >/dev/null 2>&1; then

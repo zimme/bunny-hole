@@ -46,7 +46,7 @@ class InstallersTest(unittest.TestCase):
         self.serve_dir.mkdir()
         self.install_dir = self.base / "bin"
         self.target = current_target()
-        self.archive_name = f"bunny-hole-{self.target}.tar.gz"
+        self.archive_name = f"carrothole-{self.target}.tar.gz"
         self.archive_path = self.serve_dir / self.archive_name
         self.build_archive(self.archive_path)
         self.digest = hashlib.sha256(self.archive_path.read_bytes()).hexdigest()
@@ -66,9 +66,9 @@ class InstallersTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def build_archive(self, destination: Path) -> None:
-        script = b"#!/bin/sh\necho 'bunny-hole 1.2.3'\n"
+        script = b"#!/bin/sh\necho 'carrothole 1.2.3'\n"
         with tarfile.open(destination, "w:gz") as tar:
-            info = tarfile.TarInfo("bunny-hole")
+            info = tarfile.TarInfo("carrothole")
             info.size = len(script)
             info.mode = 0o755
             tar.addfile(info, io.BytesIO(script))
@@ -77,11 +77,11 @@ class InstallersTest(unittest.TestCase):
         env = dict(os.environ)
         env.update(
             {
-                "BUNNY_HOLE_REPO": "zimme/bunny-hole",
-                "BUNNY_HOLE_VERSION": "1.2.3",
-                "BUNNY_HOLE_BASE_URL": f"http://127.0.0.1:{self.port}",
-                "BUNNY_HOLE_INSTALL_DIR": str(self.install_dir),
-                "BUNNY_HOLE_VERIFY_ATTESTATION": "0",
+                "CARROTHOLE_REPO": "zimme/carrothole",
+                "CARROTHOLE_VERSION": "1.2.3",
+                "CARROTHOLE_BASE_URL": f"http://127.0.0.1:{self.port}",
+                "CARROTHOLE_INSTALL_DIR": str(self.install_dir),
+                "CARROTHOLE_VERIFY_ATTESTATION": "0",
             }
         )
         return subprocess.run(
@@ -95,11 +95,11 @@ class InstallersTest(unittest.TestCase):
     def test_install_sh_verifies_checksum_and_installs_executable(self):
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
-        binary = self.install_dir / "bunny-hole"
+        binary = self.install_dir / "carrothole"
         self.assertTrue(binary.is_file())
         mode = stat.S_IMODE(binary.stat().st_mode)
         self.assertEqual(mode, 0o755)
-        self.assertIn("bunny-hole 1.2.3", result.stdout)
+        self.assertIn("carrothole 1.2.3", result.stdout)
 
     def test_install_sh_rejects_tampered_checksum(self):
         bad = "0" * 64
@@ -109,23 +109,23 @@ class InstallersTest(unittest.TestCase):
         result = self.run_installer()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SHA-256 mismatch", result.stderr)
-        self.assertFalse((self.install_dir / "bunny-hole").exists())
+        self.assertFalse((self.install_dir / "carrothole").exists())
 
     def test_install_sh_rejects_missing_checksum_entry(self):
         (self.serve_dir / "SHA256SUMS").write_text(
-            f"{self.digest}  bunny-hole-other.tar.gz\n", encoding="utf-8"
+            f"{self.digest}  carrothole-other.tar.gz\n", encoding="utf-8"
         )
         result = self.run_installer()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing", result.stderr)
-        self.assertFalse((self.install_dir / "bunny-hole").exists())
+        self.assertFalse((self.install_dir / "carrothole").exists())
 
     def test_install_ps1_enforces_sha256_verification(self):
         content = INSTALL_PS1.read_text(encoding="utf-8")
         self.assertIn("Get-FileHash -Algorithm SHA256", content)
         self.assertIn("SHA256SUMS", content)
         self.assertIn("SHA-256 mismatch", content)
-        self.assertIn("bunny-hole-windows-amd64.zip", content)
+        self.assertIn("carrothole-windows-amd64.zip", content)
         self.assertIn("Remove-Item -Path $TempDir -Recurse -Force", content)
 
 

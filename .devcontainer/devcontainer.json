@@ -1,10 +1,10 @@
 {
-  "name": "Bunny Hole",
+  "name": "Carrothole",
   "initializeCommand": ["sh", ".devcontainer/initialize.sh"],
   "dockerComposeFile": "../compose.yaml",
   "service": "development",
   "runServices": ["development"],
-  "workspaceFolder": "/workspaces/bunny-hole",
+  "workspaceFolder": "/workspaces/carrothole",
   "shutdownAction": "stopCompose",
   "remoteUser": "vscode",
   "updateRemoteUserUID": false,

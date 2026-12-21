@@ -11,7 +11,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 pub(super) const ALPN_HTTP1: &[u8] = b"http/1.1";
-pub(super) const ALPN_INNER: &[u8] = b"bunny-hole-inner.v1";
+pub(super) const ALPN_INNER: &[u8] = b"carrothole-inner.v1";
 
 /// The one certificate (or issuing CA) a client accepts. There are no other roots.
 #[derive(Clone)]

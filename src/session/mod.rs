@@ -92,8 +92,8 @@ use std::time::Duration;
 /// Longest a challenge or an admission may stay valid.
 pub const MAX_PROOF_WINDOW: Duration = Duration::from_secs(60);
 
-const DEVICE_PROOF_TAG: &[u8] = b"bunny-hole/session-proof/v2";
-const ADMISSION_TAG: &[u8] = b"bunny-hole/session-admission/v2";
+const DEVICE_PROOF_TAG: &[u8] = b"carrothole/session-proof/v2";
+const ADMISSION_TAG: &[u8] = b"carrothole/session-admission/v2";
 
 /// The connection-specific value both sides sign into the transcript. Implemented by
 /// each transport's pending connection.

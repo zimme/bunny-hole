@@ -85,22 +85,22 @@ def check(root):
         if name_match and value_match:
             env[name_match.group(1)] = value_match.group(1).strip()
     expected_env = {
-        "BUNNY_HOLE_APPLICATION_LISTEN": '"0.0.0.0:8081"',
-        "BUNNY_HOLE_DOMAIN": 'trimprefix(var.management_hostname, "bunny-hole.")',
-        "BUNNY_HOLE_MANAGEMENT_LISTEN": '"0.0.0.0:8080"',
-        "BUNNY_HOLE_OWNER_PUBLIC_KEY": "var.owner_public_key",
-        "BUNNY_HOLE_PUBLIC_HTTP": '"true"',
-        "BUNNY_HOLE_QUIC_AUTHORITY": '"${var.management_hostname}:7443"',
-        "BUNNY_HOLE_QUIC_EPHEMERAL": '"true"',
-        "BUNNY_HOLE_QUIC_LISTEN": '"127.0.0.1:7443"',
-        "BUNNY_HOLE_STATE_DIR": '"/data/state"',
+        "CARROTHOLE_APPLICATION_LISTEN": '"0.0.0.0:8081"',
+        "CARROTHOLE_DOMAIN": 'trimprefix(var.management_hostname, "carrothole.")',
+        "CARROTHOLE_MANAGEMENT_LISTEN": '"0.0.0.0:8080"',
+        "CARROTHOLE_OWNER_PUBLIC_KEY": "var.owner_public_key",
+        "CARROTHOLE_PUBLIC_HTTP": '"true"',
+        "CARROTHOLE_QUIC_AUTHORITY": '"${var.management_hostname}:7443"',
+        "CARROTHOLE_QUIC_EPHEMERAL": '"true"',
+        "CARROTHOLE_QUIC_LISTEN": '"127.0.0.1:7443"',
+        "CARROTHOLE_STATE_DIR": '"/data/state"',
     }
     if env != expected_env:
         differing = sorted(key for key in set(env) | set(expected_env) if env.get(key) != expected_env.get(key))
         out.append(f"host-env: Rust host settings differ from the supported deployment contract: {differing}")
     hostname = re.search(r'variable "management_hostname" \{.*?\n\}', variables, re.S)
-    if not hostname or 'startswith(var.management_hostname, "bunny-hole.")' not in hostname.group(0) or 'length(split(".", var.management_hostname)) >= 3' not in hostname.group(0):
-        out.append("hostname: management_hostname must be bunny-hole.<domain> with at least two domain labels")
+    if not hostname or 'startswith(var.management_hostname, "carrothole.")' not in hostname.group(0) or 'length(split(".", var.management_hostname)) >= 3' not in hostname.group(0):
+        out.append("hostname: management_hostname must be carrothole.<domain> with at least two domain labels")
     owner = re.search(r'variable "owner_public_key" \{.*?\n\}', variables, re.S)
     if not owner or 'regex("^[0-9a-f]{64}$", var.owner_public_key)' not in owner.group(0):
         out.append("owner key: must be 64 lower-case hexadecimal characters")
@@ -112,7 +112,7 @@ def check(root):
         block = match.group(0) if match else ""
         if not block or f"websockets_enabled         = {websockets}" not in block or "cache_enabled              = false" not in block or "forward_host_header   = true" not in block:
             out.append(f"Pull Zone: {label} must preserve Host, disable caching, and apply the expected WebSocket policy")
-    if "7000" in main or "FRP" in main or "BUNNY_HOLE_CONNECTOR_PORT" in main:
+    if "7000" in main or "FRP" in main or "CARROTHOLE_CONNECTOR_PORT" in main:
         out.append("legacy runtime: FRP port/settings must not appear in the Rust template")
 
     # Required persistent volume, mounted where the host keeps identity and state.
@@ -139,19 +139,19 @@ def check(root):
     # Terraform may pass public provisioning settings and the fixed private-file
     # path. It must not pass the runtime key itself.
     optional_provision_env = {
-        "BUNNY_HOLE_PROVISION_API_KEY_FILE": '"/data/provision-api-key"',
-        "BUNNY_HOLE_PROVISION_DNS_TARGET": "var.bunny_provision_dns_target",
-        "BUNNY_HOLE_PROVISION_DNS_ZONE_ID": 'var.dns_zone_id == null ? "" : tostring(var.dns_zone_id)',
-        "BUNNY_HOLE_PROVISION_PULL_ZONE_ID": "var.application_pullzone_id",
-        "BUNNY_HOLE_PROVISION_PUBLIC_KEY": "var.provision_public_key",
+        "CARROTHOLE_PROVISION_API_KEY_FILE": '"/data/provision-api-key"',
+        "CARROTHOLE_PROVISION_DNS_TARGET": "var.bunny_provision_dns_target",
+        "CARROTHOLE_PROVISION_DNS_ZONE_ID": 'var.dns_zone_id == null ? "" : tostring(var.dns_zone_id)',
+        "CARROTHOLE_PROVISION_PULL_ZONE_ID": "var.application_pullzone_id",
+        "CARROTHOLE_PROVISION_PUBLIC_KEY": "var.provision_public_key",
     }
-    provision_env = re.findall(r"^\s*(BUNNY_HOLE_PROVISION_\w+)\s*=\s*(.+)$", locals_tf, re.M)
+    provision_env = re.findall(r"^\s*(CARROTHOLE_PROVISION_\w+)\s*=\s*(.+)$", locals_tf, re.M)
     if dict(provision_env) != optional_provision_env or len(provision_env) != len(optional_provision_env):
         out.append("host-env: optional provisioning may pass only the private file path and reviewed public settings")
     dynamic_env = [re.sub(r"\s+", " ", body).strip() for _, body in _blocks(main, r'\n    dynamic "env" \{')]
     if dynamic_env != [
         '{ for_each = local.provision_env content { name = env.key value = env.value } }',
-        '{ for_each = local.trusted_http_zone == null ? [] : [local.trusted_http_zone] content { name = "BUNNY_HOLE_TRUSTED_HTTP_ZONE" value = env.value } }',
+        '{ for_each = local.trusted_http_zone == null ? [] : [local.trusted_http_zone] content { name = "CARROTHOLE_TRUSTED_HTTP_ZONE" value = env.value } }',
     ]:
         out.append("host-env: unexpected dynamic environment injection")
 

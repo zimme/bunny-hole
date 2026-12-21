@@ -1,7 +1,7 @@
 # Consumer GitOps deployment template
 
 [`templates/bunny-deployment`](../templates/bunny-deployment) is a complete, copyable
-starting repository for operating one released Bunny Hole host. It is a GitHub
+starting repository for operating one released Carrothole host. It is a GitHub
 repository template, not a Bunny dashboard-catalog entry: Bunny does not currently
 publish a documented repository schema that creates a complete Magic Container
 application, both CDN policies, custom hostnames, TLS, and DNS from a dashboard “deploy
@@ -12,9 +12,9 @@ rather than a source checkout:
 
 ```sh
 version=VERSION # Replace VERSION with the selected published release.
-archive="bunny-hole-deployment.tar.gz"
-gh release download "$version" --repo zimme/bunny-hole --pattern "$archive"
-gh attestation verify "$archive" --repo zimme/bunny-hole
+archive="carrothole-deployment.tar.gz"
+gh release download "$version" --repo zimme/carrothole --pattern "$archive"
+gh attestation verify "$archive" --repo zimme/carrothole
 mkdir my-bunny-deployment
 tar -xzf "$archive" -C my-bunny-deployment --strip-components=1
 cd my-bunny-deployment
@@ -38,7 +38,7 @@ terminal or dashboard procedure remains available with human checkpoints, but do
 provide equivalent independent review. See
 [GitHub environment availability](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
 
-Download and verify the attested `bunny-hole-deployment.tar.gz` asset from the selected
+Download and verify the attested `carrothole-deployment.tar.gz` asset from the selected
 release to create a consumer repository. Extract it into an empty directory, then run
 `bash scripts/setup.sh`; this creates the public configuration files without overwriting
 edits. Configure those files, then follow the template's protected plan/review/apply
@@ -148,7 +148,7 @@ token in Terraform state.
 
 Download the attested template asset from the selected release to create a consumer
 repository. An agent may fill public values and review changes after reading the copied
-`AGENTS.md` and `bunny-hole-setup` skill. A human must enter credentials and handle private
+`AGENTS.md` and `carrothole-setup` skill. A human must enter credentials and handle private
 identity, passkey, enrollment, state, plan, and connector material outside the agent
 conversation.
 

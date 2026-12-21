@@ -1,6 +1,6 @@
 # Third-party notices
 
-Bunny Hole uses the dependencies pinned in [Cargo.lock](Cargo.lock). The
+Carrothole uses the dependencies pinned in [Cargo.lock](Cargo.lock). The
 [dependency inventory](docs/development.md) records direct dependencies and licenses.
 The [license policy](deny.toml) is checked with cargo-deny.
 

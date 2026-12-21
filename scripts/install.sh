@@ -1,15 +1,15 @@
 #!/bin/sh
-# Verified POSIX installer for Bunny Hole CLI (Linux amd64/arm64, macOS arm64).
+# Verified POSIX installer for Carrothole CLI (Linux amd64/arm64, macOS arm64).
 set -eu
 
-REPO="${BUNNY_HOLE_REPO:-zimme/bunny-hole}"
-VERSION="${BUNNY_HOLE_VERSION:-}"
-BASE_URL="${BUNNY_HOLE_BASE_URL:-}"
-INSTALL_DIR="${BUNNY_HOLE_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}"
-VERIFY_ATTESTATION="${BUNNY_HOLE_VERIFY_ATTESTATION:-0}"
+REPO="${CARROTHOLE_REPO:-zimme/carrothole}"
+VERSION="${CARROTHOLE_VERSION:-}"
+BASE_URL="${CARROTHOLE_BASE_URL:-}"
+INSTALL_DIR="${CARROTHOLE_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}"
+VERIFY_ATTESTATION="${CARROTHOLE_VERIFY_ATTESTATION:-0}"
 
 fail() {
-  printf 'bunny-hole install: %s\n' "$*" >&2
+  printf 'carrothole install: %s\n' "$*" >&2
   exit 1
 }
 
@@ -46,7 +46,7 @@ resolve_version() {
     return 0
   fi
   if [ -n "$BASE_URL" ]; then
-    fail "BUNNY_HOLE_VERSION is required when BUNNY_HOLE_BASE_URL is set"
+    fail "CARROTHOLE_VERSION is required when CARROTHOLE_BASE_URL is set"
   fi
   api_url="https://api.github.com/repos/$REPO/releases/latest"
   body=$(curl -fsSL "$api_url") || fail "failed to resolve latest release from $api_url"
@@ -123,7 +123,7 @@ main() {
   printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' ||
     fail "invalid version format: $version"
 
-  archive_name="bunny-hole-${target}.tar.gz"
+  archive_name="carrothole-${target}.tar.gz"
   if [ -n "$BASE_URL" ]; then
     base="${BASE_URL%/}"
   else
@@ -148,19 +148,19 @@ main() {
 
   mkdir -p "$tmp/extract"
   tar -xzf "$tmp/$archive_name" -C "$tmp/extract"
-  [ -f "$tmp/extract/bunny-hole" ] || fail "archive missing bunny-hole binary"
+  [ -f "$tmp/extract/carrothole" ] || fail "archive missing carrothole binary"
 
-  install_binary "$tmp/extract/bunny-hole" bunny-hole
-  if [ -f "$tmp/extract/bunny-hole-controller" ]; then
-    install_binary "$tmp/extract/bunny-hole-controller" bunny-hole-controller
+  install_binary "$tmp/extract/carrothole" carrothole
+  if [ -f "$tmp/extract/carrothole-controller" ]; then
+    install_binary "$tmp/extract/carrothole-controller" carrothole-controller
   fi
 
-  installed_version=$("$INSTALL_DIR/bunny-hole" --version) ||
+  installed_version=$("$INSTALL_DIR/carrothole" --version) ||
     fail "installed binary failed --version check"
-  printf 'Installed %s to %s/bunny-hole\n' "$installed_version" "$INSTALL_DIR"
+  printf 'Installed %s to %s/carrothole\n' "$installed_version" "$INSTALL_DIR"
   case ":$PATH:" in
     *":$INSTALL_DIR:"*) ;;
-    *) printf 'Add %s to your PATH to run bunny-hole directly.\n' "$INSTALL_DIR" ;;
+    *) printf 'Add %s to your PATH to run carrothole directly.\n' "$INSTALL_DIR" ;;
   esac
 }
 

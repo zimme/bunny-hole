@@ -1,4 +1,4 @@
-use bunny_hole::controllers::{
+use carrothole::controllers::{
     Adapter, ApplyState, Binding, Condition, ControllerCommand, Executor, PrivateRoutes,
     Reconciler, RouteDeclaration, RouteKey, Snapshot, compose, kubernetes,
 };
@@ -10,14 +10,14 @@ fn compose_doc() -> Value {
         "name":"sample",
         "services":{
             "api":{"labels":{
-                "dev.bunny-hole.routes.api.protocol":"http",
-                "dev.bunny-hole.routes.api.name":"api",
-                "dev.bunny-hole.routes.api.target-port":"3000"
+                "dev.carrothole.routes.api.protocol":"http",
+                "dev.carrothole.routes.api.name":"api",
+                "dev.carrothole.routes.api.target-port":"3000"
             }},
             "game":{"labels":[
-                "dev.bunny-hole.routes.game.protocol=udp",
-                "dev.bunny-hole.routes.game.public-port=30000",
-                "dev.bunny-hole.routes.game.target-port=27015"
+                "dev.carrothole.routes.game.protocol=udp",
+                "dev.carrothole.routes.game.public-port=30000",
+                "dev.carrothole.routes.game.target-port=27015"
             ]}
         }
     })
@@ -68,8 +68,8 @@ fn compose_parses_only_scoped_single_replica_explicit_routes() {
 fn compose_duplicate_labels_and_replicas_are_partial_not_empty() {
     let mut doc = compose_doc();
     doc["services"]["api"]["labels"] = json!([
-        "dev.bunny-hole.routes.api.protocol=http",
-        "dev.bunny-hole.routes.api.protocol=tcp"
+        "dev.carrothole.routes.api.protocol=http",
+        "dev.carrothole.routes.api.protocol=tcp"
     ]);
     doc["services"]["game"]["deploy"]["replicas"] = json!(2);
     let Snapshot::Partial { items, errors } =
@@ -83,7 +83,7 @@ fn compose_duplicate_labels_and_replicas_are_partial_not_empty() {
 
 fn k8s_docs() -> BTreeMap<&'static str, Value> {
     let route = json!({
-      "metadata":{"name":"api","namespace":"app","uid":"route-1","generation":3,"annotations":{"dev.bunny-hole/allow-private-network":"true"}},
+      "metadata":{"name":"api","namespace":"app","uid":"route-1","generation":3,"annotations":{"dev.carrothole/allow-private-network":"true"}},
       "spec":{"parentRefs":[{"name":"edge","namespace":"app","sectionName":"web"}],"hostnames":["api.example.test"],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/"}}],"backendRefs":[{"name":"api","port":3000}]}]}
     });
     BTreeMap::from([
@@ -557,7 +557,7 @@ fn compose_reappearing_route_gets_a_new_operation_after_journal_reload() {
     let mut nonce = [0; 16];
     getrandom::fill(&mut nonce).unwrap();
     let dir = std::env::temp_dir().join(format!(
-        "bunny-hole-controller-{:032x}",
+        "carrothole-controller-{:032x}",
         u128::from_be_bytes(nonce)
     ));
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
@@ -575,7 +575,7 @@ fn compose_reappearing_route_gets_a_new_operation_after_journal_reload() {
             &journal,
         );
     }
-    let restored = bunny_hole::controllers::load_journal(&journal).unwrap();
+    let restored = carrothole::controllers::load_journal(&journal).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
     assert!(restored.state().is_empty());
     assert_eq!(executor.removed, vec![first.clone()]);
@@ -683,13 +683,13 @@ fn private_allowlist_requires_exact_resource_protocol_endpoint_and_destination()
 
 #[test]
 fn private_allowlist_file_requires_private_regular_file_and_exact_entries() {
-    use bunny_hole::controllers::load_private_routes;
+    use carrothole::controllers::load_private_routes;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 
     let mut nonce = [0; 16];
     getrandom::fill(&mut nonce).unwrap();
     let dir = std::env::temp_dir().join(format!(
-        "bunny-hole-private-routes-{:032x}",
+        "carrothole-private-routes-{:032x}",
         u128::from_be_bytes(nonce)
     ));
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();

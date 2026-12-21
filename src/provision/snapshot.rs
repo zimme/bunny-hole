@@ -6,8 +6,8 @@ use crate::identity::{
 };
 use serde::{Deserialize, Serialize};
 
-const POLL: &[u8] = b"bunny-hole/provision-poll/v2";
-const SNAPSHOT: &[u8] = b"bunny-hole/provision-snapshot/v2";
+const POLL: &[u8] = b"carrothole/provision-poll/v2";
+const SNAPSHOT: &[u8] = b"carrothole/provision-snapshot/v2";
 pub const MAX_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]

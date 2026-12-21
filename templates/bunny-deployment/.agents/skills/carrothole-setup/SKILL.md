@@ -1,15 +1,15 @@
 ---
-name: bunny-hole-setup
-description: Configure, review, provision, verify, update, or retire this Bunny Hole GitOps deployment while keeping credentials outside the agent context.
+name: carrothole-setup
+description: Configure, review, provision, verify, update, or retire this Carrothole GitOps deployment while keeping credentials outside the agent context.
 ---
 
-# Bunny Hole deployment setup
+# Carrothole deployment setup
 
 Read `AGENTS.md`, `README.md`, tracked Terraform configuration and example files under
 `terraform/` (including the provider lock file), and the
 [sanitized handoff schema](references/handoff-schema.md) before acting. Do not read
 Terraform state, plans, local `.tfvars` files, credentials, or other ignored artifacts.
-This is a consumer infrastructure repository; do not modify Bunny Hole
+This is a consumer infrastructure repository; do not modify Carrothole
 application/protocol code or substitute an unpublished image.
 
 ## Modes
@@ -39,7 +39,7 @@ application/protocol code or substitute an unpublished image.
 
 Stable `MAJOR.MINOR.0` releases remain the default. An explicitly authorized RC
 evaluation may use a published lowercase `MAJOR.MINOR.0-rc.N` release with matching
-verified digest and `allow_release_candidate=true`. The release asset `bunny-hole-deployment.tar.gz` contains the `bunny-hole-deployment/`
+verified digest and `allow_release_candidate=true`. The release asset `carrothole-deployment.tar.gz` contains the `carrothole-deployment/`
 template directory, `LICENSE`, and `release.json` with the exact `version`, `host_image`,
 and `host_digest`. Verify its GitHub artifact attestation before extraction, then run
 `bash scripts/setup.sh`. RC consent remains
@@ -64,7 +64,7 @@ in `/data/state`), immutable host digest, 64-hex `owner_public_key` commitment,
 management/WSS on port 8080 and exact public application routes on port 8081, caching
 disabled on both zones, legacy TLS 1.0/1.1 disabled (`tls_support = []`), WebSocket
 upgrades enabled only on management, exact non-wildcard hostnames, managed TLS, and
-successful `/healthz`. Use the management hostname `bunny-hole.example.com` with no
+successful `/healthz`. Use the management hostname `carrothole.example.com` with no
 separate connector hostname. First converge policy and optional Bunny DNS with
 `enable_hostname_tls=false`; publish and verify DNS propagation, then separately review
 the TLS-stage apply. Check that actions and the provider are pinned, PR jobs receive no

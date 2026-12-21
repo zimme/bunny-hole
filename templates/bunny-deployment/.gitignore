@@ -5,7 +5,7 @@
 *.plan
 crash.log
 crash.*.log
-bunny-hole-owner.json
+carrothole-owner.json
 *.pem
 *.key
 *credentials*

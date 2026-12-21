@@ -65,7 +65,7 @@ output "management_url" {
 
 output "connector_url" {
   description = "Configured WSS connector URL through the management endpoint."
-  value       = "wss://${var.management_hostname}/bunny-hole/v1/connect"
+  value       = "wss://${var.management_hostname}/carrothole/v1/connect"
 }
 
 output "application_hostnames" {
@@ -81,7 +81,7 @@ output "image_reference" {
 output "bootstrap_handoff" {
   description = "Secret-free bootstrap record. After both imports, commit its exact Pull Zone IDs and generated names before running a full convergence plan."
   value = {
-    schema = "bunny-hole-setup/v1"
+    schema = "carrothole-setup/v1"
     status = "awaiting-edge-or-identity"
     bunny = {
       applicationId = bunnynet_compute_container_app.host.id
@@ -120,9 +120,9 @@ output "bootstrap_handoff" {
 }
 
 output "deployment_handoff" {
-  description = "Secret-free handoff matching .agents/skills/bunny-hole-setup/references/handoff-schema.md."
+  description = "Secret-free handoff matching .agents/skills/carrothole-setup/references/handoff-schema.md."
   value = {
-    schema = "bunny-hole-setup/v1"
+    schema = "carrothole-setup/v1"
     status = var.enable_hostname_tls ? "pending-manual-items" : "awaiting-edge-or-identity"
     release = {
       version            = var.image_tag

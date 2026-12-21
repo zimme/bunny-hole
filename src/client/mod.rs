@@ -250,7 +250,7 @@ async fn pair(
     address: Option<std::net::SocketAddr>,
 ) -> Result<(EnrollmentId, String), &'static str> {
     let url = discovery.primary_url();
-    let origin = url.strip_suffix("/.well-known/bunny-hole").ok_or(PIN)?;
+    let origin = url.strip_suffix("/.well-known/carrothole").ok_or(PIN)?;
     let dir = state.join("pairing");
     crate::fs_private::ensure_private_dir(&dir, true).map_err(|_| STATE)?;
     let pin = read_pin(&dir, origin)?;

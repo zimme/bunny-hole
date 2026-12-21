@@ -33,7 +33,7 @@ export async function digest(e) {
     canonical.set(x, p);
     p += x.length;
   }
-  const tag = te.encode("bunny-hole/owner-object/v1"),
+  const tag = te.encode("carrothole/owner-object/v1"),
     kind = te.encode("enrollment"),
     all = new Uint8Array(4 + tag.length + 4 + kind.length + 8 + n),
     v = new DataView(all.buffer);
@@ -80,7 +80,7 @@ function integer(value, size) {
  * @param {Uint8Array} canonical
  */
 async function objectDigest(kind, canonical) {
-  const tag = bytes("bunny-hole/owner-object/v1"), label = bytes(kind);
+  const tag = bytes("carrothole/owner-object/v1"), label = bytes(kind);
   const prefix = new Uint8Array(4 + tag.length + 4 + label.length + 8);
   const view = new DataView(prefix.buffer);
   let offset = 0;

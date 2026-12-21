@@ -4,10 +4,10 @@ Implemented. Supplements the [management contract](control.openapi.yaml).
 
 ## Trust boundary
 
-The owner runs `bunny-hole owner-init` on a private Linux device with a private,
-absolute `BUNNY_HOLE_STATE_DIR`. The command prints only the 64-hex SHA-256 commitment
+The owner runs `carrothole owner-init` on a private Linux device with a private,
+absolute `CARROTHOLE_STATE_DIR`. The command prints only the 64-hex SHA-256 commitment
 (`OwnerKeyCommitment`) to the hybrid `Ed25519 + ML-DSA-65` offline owner key. Configure
-that public commitment as `BUNNY_HOLE_OWNER_PUBLIC_KEY` on the host. Keep the
+that public commitment as `CARROTHOLE_OWNER_PUBLIC_KEY` on the host. Keep the
 entire `offline-owner` directory on the owner device and back it up privately. Its
 signing seed must never enter a browser, agent conversation, deployment, or log. A host
 restart with a changed owner key revokes existing owner sessions and passkeys. Do not
@@ -21,8 +21,8 @@ browser runs.
 
 ## First registration
 
-Open `https://bunny-hole.<domain>/` and expand **Register the first owner passkey**.
-Create a challenge. In the private owner terminal run `bunny-hole owner-passkey`. Paste
+Open `https://carrothole.<domain>/` and expand **Register the first owner passkey**.
+Create a challenge. In the private owner terminal run `carrothole owner-passkey`. Paste
 the displayed single-line JSON into that interactive prompt. Verify the fingerprint
 against the host startup log before confirming. Enter the returned one-use signature in
 the dashboard and complete the browser passkey prompt. Keep the signature private. It
@@ -30,7 +30,7 @@ authorizes a registration ceremony. Sign in with the new passkey. An interrupted
 requires a new challenge.
 
 The [offline signer](../../src/client/bootstrap.rs) reconstructs a command for
-`passkey.register` only (tag `bunny-hole/owner-proof/v2`). It requires the digest of the
+`passkey.register` only (tag `carrothole/owner-proof/v2`). It requires the digest of the
 empty credential set at revision zero, the compact 64-hex host fingerprint digest
 (`hostKey`), a 32-byte nonce, and a lifetime of at most five minutes. This keeps the
 challenge JSON compact (~324 bytes) so it pastes cleanly in macOS and Linux interactive

@@ -1,5 +1,5 @@
 //! Offline restore behavior for the private host identity and SQLite policy state.
-use bunny_hole::{
+use carrothole::{
     identity::{Entropy, EntropyUnavailable, KEY_FILE},
     store::{BootstrapError, DATABASE_FILE, open_host_state},
 };
@@ -18,7 +18,7 @@ impl Drop for Volume {
 }
 fn tempdir() -> std::io::Result<Volume> {
     use std::os::unix::fs::DirBuilderExt;
-    let path = std::env::temp_dir().join(format!("bh-restore-{}", getrandom::u64().unwrap()));
+    let path = std::env::temp_dir().join(format!("ch-restore-{}", getrandom::u64().unwrap()));
     fs::DirBuilder::new().mode(0o700).create(&path)?;
     Ok(Volume(path))
 }
@@ -30,7 +30,7 @@ impl Entropy for Seed {
         Ok(())
     }
 }
-fn open(path: &Path, seed: u8) -> bunny_hole::store::HostState {
+fn open(path: &Path, seed: u8) -> carrothole::store::HostState {
     open_host_state(path, &mut Seed(seed), Duration::from_millis(100)).unwrap()
 }
 
@@ -91,7 +91,7 @@ fn mismatched_identity_restore_is_rejected_without_replacement() {
     assert!(matches!(
         result,
         Err(BootstrapError::Store(
-            bunny_hole::store::StoreError::IdentityMismatch
+            carrothole::store::StoreError::IdentityMismatch
         ))
     ));
     assert_eq!(fs::read(other.path().join(KEY_FILE)).unwrap(), before);

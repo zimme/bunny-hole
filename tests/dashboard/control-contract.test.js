@@ -65,7 +65,7 @@ test('synthetic enrollment verifies against its host and derives the agreed phra
   const { devicePublicKey, label, issuedAt, signature: signatureHex } = enrollment.value;
   assert.ok(hostHex && devicePublicKey && label && signatureHex && Number.isSafeInteger(issuedAt));
   const message = Buffer.concat([
-    field('bunny-hole/enrollment-request/v1'), Buffer.from(hostHex, 'hex'),
+    field('carrothole/enrollment-request/v1'), Buffer.from(hostHex, 'hex'),
     Buffer.from(devicePublicKey, 'hex'), field(label),
     Buffer.from(BigInt(issuedAt).toString(16).padStart(16, '0'), 'hex'),
   ]);
@@ -75,7 +75,7 @@ test('synthetic enrollment verifies against its host and derives the agreed phra
   message[message.length - 1] ^= 1;
   assert.equal(await crypto.subtle.verify('Ed25519', publicKey, signature, message), false);
   const phraseInput = Buffer.concat([
-    field('bunny-hole/verification-phrase/v1'), Buffer.from(hostHex, 'hex'),
+    field('carrothole/verification-phrase/v1'), Buffer.from(hostHex, 'hex'),
     Buffer.from(devicePublicKey, 'hex'),
   ]);
   const phraseDigest = Buffer.from(await crypto.subtle.digest('SHA-256', phraseInput));

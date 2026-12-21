@@ -1,6 +1,6 @@
-# ADR: Keep Bunny Hole tunnel routing on a single host
+# ADR: Keep Carrothole tunnel routing on a single host
 
-Accepted on 2026-12-12 for Bunny Hole and Bunny Edge Scripts.
+Accepted on 2026-12-12 for Carrothole and Bunny Edge Scripts.
 
 ## Decision
 

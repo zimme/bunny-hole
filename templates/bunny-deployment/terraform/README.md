@@ -1,9 +1,9 @@
-# Bunny Hole Terraform deployment template
+# Carrothole Terraform deployment template
 
-This directory provisions the documented Bunny Hole Magic Containers shape:
+This directory provisions the documented Carrothole Magic Containers shape:
 
 - one required and allowed region, one running instance, and no autoscaling;
-- one non-root Bunny Hole host container from a public GHCR image pinned by both a
+- one non-root Carrothole host container from a public GHCR image pinned by both a
   released `MAJOR.MINOR.0` tag and a lower-case `sha256:` digest (a released lowercase
   `MAJOR.MINOR.0-rc.N` evaluation candidate requires `allow_release_candidate=true`);
 - one encrypted persistent volume mounted at `/data`, with host state at `/data/state`;
@@ -55,8 +55,8 @@ cp deployment.auto.tfvars.json.example deployment.auto.tfvars.json
 
 Edit `deployment.auto.tfvars.json` with public configuration only and commit it after
 replacing the documented markers. `owner_public_key` is the 64-hex SHA-256 commitment to
-the hybrid `Ed25519 + ML-DSA-65` offline owner key printed by `bunny-hole owner-init` in
-the private owner terminal, using a private absolute `BUNNY_HOLE_STATE_DIR`. Never put
+the hybrid `Ed25519 + ML-DSA-65` offline owner key printed by `carrothole owner-init` in
+the private owner terminal, using a private absolute `CARROTHOLE_STATE_DIR`. Never put
 the owner private key, passkey response, connector state, registry token, or Bunny API
 key in a tfvars file. See [the template README](../README.md#3-configure-public-inputs)
 for Bunny Storage S3 setup, optional OpenTofu state encryption, HCP Terraform workspace
@@ -147,12 +147,12 @@ domain and review the result. Then set `enable_hostname_tls = true` in a separat
 commit and run a new protected plan/apply. Only that TLS stage attaches the management
 hostname to the management Pull Zone and application hostnames to the application Pull Zone,
 requests Bunny-managed TLS, and forces HTTPS. Complete any Bunny certificate validation,
-then test `/healthz` and `/.well-known/bunny-hole` on the exact management hostname. Do not
+then test `/healthz` and `/.well-known/carrothole` on the exact management hostname. Do not
 combine DNS publication and first hostname/TLS creation in one apply: DNS visibility and
 certificate validation are asynchronous.
 
-Do not use a wildcard hostname. Bunny Hole's host routing is exact. The management
-hostname is `bunny-hole.example.com`; no separate connector hostname exists. Public HTTP
+Do not use a wildcard hostname. Carrothole's host routing is exact. The management
+hostname is `carrothole.example.com`; no separate connector hostname exists. Public HTTP
 cache and forwarding behavior still needs external verification after any dashboard
 change: `Authorization`, cookies, and `Set-Cookie` are application data. Management
 accepts connector WSS; the public application endpoint does not accept viewer WebSockets.
@@ -181,10 +181,10 @@ by the operator. Do not share Terraform state, plan files, provider logs, owner 
 material, registry credentials, passkeys, connector configuration, session tokens, or
 private backend credentials. `bootstrap_handoff` records the exact generated names/IDs
 needed for adoption; `deployment_handoff` follows the copied
-[`handoff schema`](../.agents/skills/bunny-hole-setup/references/handoff-schema.md) and
+[`handoff schema`](../.agents/skills/carrothole-setup/references/handoff-schema.md) and
 contains public release/topology values only.
 
 This template provisions infrastructure only. Enrollment, passkey ceremonies, route
 grants, connector state, and private DNS/provider credentials remain human-controlled
 steps described in the upstream
-[Bunny Hole deployment guide](https://github.com/zimme/bunny-hole/blob/main/docs/deployment.md).
+[Carrothole deployment guide](https://github.com/zimme/carrothole/blob/main/docs/deployment.md).

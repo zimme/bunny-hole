@@ -1,38 +1,38 @@
 //! CLI entry point. Device enrollment and command dispatch.
-use bunny_hole::cli::{Intent, parse_command};
+use carrothole::cli::{Intent, parse_command};
 use serde_json::json;
 use std::{process::ExitCode, time::Duration};
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
-const HELP: &str = "Bunny Hole
+const HELP: &str = "Carrothole
 
 Usage
-  bunny-hole login <domain-or-https-url> [--json]
-  bunny-hole connector
-  bunny-hole connector --wss
-  bunny-hole connector --trust-cert <absolute-public-der-path>
-  bunny-hole owner-init [--json]
-  bunny-hole owner-passkey
-  bunny-hole http <local-port> [--name <label>] [--persistent] [--wait] [--json]
-  bunny-hole tcp <local-port> [--public-port <port>] [--persistent] [--wait] [--json]
-  bunny-hole udp <local-port> [--public-port <port>] [--persistent] [--wait] [--json]
-  bunny-hole status [request-id] [--json]
-  bunny-hole start <request-id> [--wait] [--json]
-  bunny-hole stop <request-id> [--json]
-  bunny-hole instructions [--json]
+  carrothole login <domain-or-https-url> [--json]
+  carrothole connector
+  carrothole connector --wss
+  carrothole connector --trust-cert <absolute-public-der-path>
+  carrothole owner-init [--json]
+  carrothole owner-passkey
+  carrothole http <local-port> [--name <label>] [--persistent] [--wait] [--json]
+  carrothole tcp <local-port> [--public-port <port>] [--persistent] [--wait] [--json]
+  carrothole udp <local-port> [--public-port <port>] [--persistent] [--wait] [--json]
+  carrothole status [request-id] [--json]
+  carrothole start <request-id> [--wait] [--json]
+  carrothole stop <request-id> [--json]
+  carrothole instructions [--json]
 
 After pairing, run one connector, then request tunnels in another terminal.
 A local port selects the service on this device. A public port requires a host grant.
 Approval does not mean forwarding is live.
 Use --wait to block until DNS/HTTPS publishing completes (and auto-start approved persistent routes).
 Use --json for machine-readable output (recommended for AI agents and scripts).
-Run bunny-hole instructions for setup, approval and security guidance.";
+Run carrothole instructions for setup, approval and security guidance.";
 
 const INSTRUCTIONS: &str = "Safe setup
-  Set BUNNY_HOLE_STATE_DIR to a private absolute directory owned by this user.
+  Set CARROTHOLE_STATE_DIR to a private absolute directory owned by this user.
   Keep it on persistent storage. It contains the device identity and pinned host.
-  Run bunny-hole login example.com against your configured domain.
+  Run carrothole login example.com against your configured domain.
   Verify the displayed host fingerprint independently before typing yes.
   Ask the owner to compare the enrollment phrase and assign exact
   grant scopes in one dashboard step. Enrollment alone grants no routes.
@@ -40,13 +40,13 @@ const INSTRUCTIONS: &str = "Safe setup
   Only the operator setting up a new host needs owner-init and owner-passkey.
 
 Typical session (human or AI agent)
-  bunny-hole status --json
-  bunny-hole connector --wss
+  carrothole status --json
+  carrothole connector --wss
   In a second terminal using the same state directory, choose a granted route:
-  bunny-hole http 3000 --name api --wait --json
-  bunny-hole tcp 25565 --public-port 25565 --wait --json
-  bunny-hole udp 3784 --public-port 3784 --wait --json
-  bunny-hole stop <request-id> --json
+  carrothole http 3000 --name api --wait --json
+  carrothole tcp 25565 --public-port 25565 --wait --json
+  carrothole udp 3784 --public-port 3784 --wait --json
+  carrothole stop <request-id> --json
 
 Run the connector
   Start exactly one foreground connector for this enrollment and state directory.
@@ -66,7 +66,7 @@ Requesting routes
   --persistent requests a persistent reservation; it does not bypass approval or grants.
   When integrated Bunny provisioning is enabled on the host, dynamic HTTP subdomains
   automatically provision DNS, Pull Zone hostname, and managed TLS (ForceSSL=true).
-  Use bunny-hole-controller for declarative Docker Compose or Kubernetes Gateway API routes.
+  Use carrothole-controller for declarative Docker Compose or Kubernetes Gateway API routes.
 
 Decisions and forwarding
   A request may be pending owner approval, denied, publishing, or ready. Use
@@ -86,7 +86,7 @@ fn emit_error(json_mode: bool, error: &str) {
     if json_mode {
         eprintln!("{}", json!({"ok": false, "error": error}));
     } else {
-        eprintln!("bunny-hole: {error}");
+        eprintln!("carrothole: {error}");
     }
 }
 
@@ -97,12 +97,12 @@ async fn main() -> ExitCode {
         .map(|s| s.into_string())
         .collect();
     let Ok(args) = args else {
-        eprintln!("bunny-hole: arguments must be valid UTF-8");
+        eprintln!("carrothole: arguments must be valid UTF-8");
         return ExitCode::from(2);
     };
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        ["--version"] => println!("bunny-hole {}", env!("CARGO_PKG_VERSION")),
+        ["--version"] => println!("carrothole {}", env!("CARGO_PKG_VERSION")),
         ["--version", "--json"] | ["--json", "--version"] => {
             println!(
                 "{}",
@@ -116,38 +116,38 @@ async fn main() -> ExitCode {
         }
         ["connector"] | ["connector", "--wss"] | ["connector", "--trust-cert", _] => {
             let Ok(config) =
-                bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
+                carrothole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
             else {
-                eprintln!("bunny-hole: connector requires a private absolute BUNNY_HOLE_STATE_DIR");
+                eprintln!("carrothole: connector requires a private absolute CARROTHOLE_STATE_DIR");
                 return ExitCode::from(78);
             };
             let ready = || {
                 println!(
-                    "Connector authenticated. Check individual routes with bunny-hole status <request-id>."
+                    "Connector authenticated. Check individual routes with carrothole status <request-id>."
                 )
             };
             let result = match args.as_slice() {
                 ["connector", "--trust-cert", path] => {
-                    bunny_hole::client::connector::run(&config, std::path::Path::new(path), ready)
+                    carrothole::client::connector::run(&config, std::path::Path::new(path), ready)
                         .await
                 }
                 ["connector", "--wss"] => {
-                    bunny_hole::client::connector::run_discovered_wss(&config, ready).await
+                    carrothole::client::connector::run_discovered_wss(&config, ready).await
                 }
-                _ => bunny_hole::client::connector::run_discovered(&config, ready).await,
+                _ => carrothole::client::connector::run_discovered(&config, ready).await,
             };
             if let Err(error) = result {
-                eprintln!("bunny-hole: {error}");
+                eprintln!("carrothole: {error}");
                 return ExitCode::from(69);
             }
         }
         ["owner-init"] | ["owner-init", "--json"] | ["--json", "owner-init"] => {
-            use bunny_hole::client::bootstrap;
+            use carrothole::client::bootstrap;
             let json_mode = args.contains(&"--json");
             let Ok(config) =
-                bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
+                carrothole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
             else {
-                emit_error(json_mode, "set a private absolute BUNNY_HOLE_STATE_DIR");
+                emit_error(json_mode, "set a private absolute CARROTHOLE_STATE_DIR");
                 return ExitCode::from(78);
             };
             match bootstrap::initialize(&config.state_dir) {
@@ -162,17 +162,17 @@ async fn main() -> ExitCode {
             }
         }
         ["owner-passkey"] => {
-            use bunny_hole::client::bootstrap;
+            use carrothole::client::bootstrap;
             use std::io::{BufRead, IsTerminal, Read};
             let Ok(config) =
-                bunny_hole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
+                carrothole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
             else {
-                eprintln!("bunny-hole: set a private absolute BUNNY_HOLE_STATE_DIR");
+                eprintln!("carrothole: set a private absolute CARROTHOLE_STATE_DIR");
                 return ExitCode::from(78);
             };
             let input = std::io::stdin();
             if !input.is_terminal() || !std::io::stdout().is_terminal() {
-                eprintln!("bunny-hole: passkey authorization requires a private terminal");
+                eprintln!("carrothole: passkey authorization requires a private terminal");
                 return ExitCode::from(78);
             }
             eprintln!("Paste the first passkey challenge from the dashboard.");
@@ -191,7 +191,7 @@ async fn main() -> ExitCode {
             match result {
                 Ok(value) => println!("{value}"),
                 Err(error) => {
-                    eprintln!("bunny-hole: {error}");
+                    eprintln!("carrothole: {error}");
                     return ExitCode::FAILURE;
                 }
             }
@@ -201,24 +201,24 @@ async fn main() -> ExitCode {
             match parse_command(command) {
                 Err(error) => {
                     if json_hint {
-                        emit_error(true, &format!("{error}. Run bunny-hole --help for usage."));
+                        emit_error(true, &format!("{error}. Run carrothole --help for usage."));
                     } else {
-                        eprintln!("bunny-hole: {error}. Run bunny-hole --help for usage.");
+                        eprintln!("carrothole: {error}. Run carrothole --help for usage.");
                     }
                     return ExitCode::from(2);
                 }
                 Ok(parsed) => match parsed.intent {
                     Intent::Login { discovery } => {
-                        let Ok(config) = bunny_hole::config::ConnectorConfig::from_lookup(|k| {
+                        let Ok(config) = carrothole::config::ConnectorConfig::from_lookup(|k| {
                             std::env::var(k).ok()
                         }) else {
                             emit_error(
                                 parsed.json,
-                                "login requires a private absolute BUNNY_HOLE_STATE_DIR",
+                                "login requires a private absolute CARROTHOLE_STATE_DIR",
                             );
                             return ExitCode::from(78);
                         };
-                        match bunny_hole::client::login(&discovery, &config.state_dir, confirm_host)
+                        match carrothole::client::login(&discovery, &config.state_dir, confirm_host)
                             .await
                         {
                             Ok((id, phrase)) if parsed.json => {
@@ -245,16 +245,16 @@ async fn main() -> ExitCode {
                         }
                     }
                     Intent::Status => {
-                        let Ok(config) = bunny_hole::config::ConnectorConfig::from_lookup(|k| {
+                        let Ok(config) = carrothole::config::ConnectorConfig::from_lookup(|k| {
                             std::env::var(k).ok()
                         }) else {
                             emit_error(
                                 parsed.json,
-                                "enrollment status unavailable without BUNNY_HOLE_STATE_DIR",
+                                "enrollment status unavailable without CARROTHOLE_STATE_DIR",
                             );
                             return ExitCode::from(69);
                         };
-                        match bunny_hole::client::status(&config.state_dir).await {
+                        match carrothole::client::status(&config.state_dir).await {
                             Ok((id, state)) if parsed.json => {
                                 println!(
                                     "{}",
@@ -273,17 +273,17 @@ async fn main() -> ExitCode {
                         }
                     }
                     intent => {
-                        let result = match bunny_hole::config::ConnectorConfig::from_lookup(|k| {
+                        let result = match carrothole::config::ConnectorConfig::from_lookup(|k| {
                             std::env::var(k).ok()
                         }) {
                             Ok(config) if parsed.wait => {
-                                bunny_hole::client::submit_and_wait(&config, intent, WAIT_TIMEOUT)
+                                carrothole::client::submit_and_wait(&config, intent, WAIT_TIMEOUT)
                                     .await
                             }
                             Ok(config) => {
-                                bunny_hole::client::submit_structured(&config, intent).await
+                                carrothole::client::submit_structured(&config, intent).await
                             }
-                            Err(_) => Err("connector unavailable without BUNNY_HOLE_STATE_DIR"),
+                            Err(_) => Err("connector unavailable without CARROTHOLE_STATE_DIR"),
                         };
                         match result {
                             Ok(outcome) => {

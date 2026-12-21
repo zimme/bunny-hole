@@ -12,32 +12,32 @@ use std::path::PathBuf;
 
 use crate::identity::{OwnerKeyCommitment, descriptor::is_canonical_origin};
 
-pub const API_KEY: &str = "BUNNY_HOLE_PROVISION_API_KEY";
-pub const API_KEY_FILE: &str = "BUNNY_HOLE_PROVISION_API_KEY_FILE";
-pub const DNS_ZONE_ID: &str = "BUNNY_HOLE_PROVISION_DNS_ZONE_ID";
-pub const PULL_ZONE_ID: &str = "BUNNY_HOLE_PROVISION_PULL_ZONE_ID";
-pub const DNS_TARGET: &str = "BUNNY_HOLE_PROVISION_DNS_TARGET";
-pub const TRUSTED_HTTP_ZONE: &str = "BUNNY_HOLE_TRUSTED_HTTP_ZONE";
-pub const PROVISION_PUBLIC_KEY: &str = "BUNNY_HOLE_PROVISION_PUBLIC_KEY";
-pub const DOMAIN: &str = "BUNNY_HOLE_DOMAIN";
-pub const STATE_DIR: &str = "BUNNY_HOLE_STATE_DIR";
-pub const MANAGEMENT_LISTEN: &str = "BUNNY_HOLE_MANAGEMENT_LISTEN";
-pub const APPLICATION_LISTEN: &str = "BUNNY_HOLE_APPLICATION_LISTEN";
-pub const CONTROL_SOCKET: &str = "BUNNY_HOLE_CONTROL_SOCKET";
+pub const API_KEY: &str = "CARROTHOLE_PROVISION_API_KEY";
+pub const API_KEY_FILE: &str = "CARROTHOLE_PROVISION_API_KEY_FILE";
+pub const DNS_ZONE_ID: &str = "CARROTHOLE_PROVISION_DNS_ZONE_ID";
+pub const PULL_ZONE_ID: &str = "CARROTHOLE_PROVISION_PULL_ZONE_ID";
+pub const DNS_TARGET: &str = "CARROTHOLE_PROVISION_DNS_TARGET";
+pub const TRUSTED_HTTP_ZONE: &str = "CARROTHOLE_TRUSTED_HTTP_ZONE";
+pub const PROVISION_PUBLIC_KEY: &str = "CARROTHOLE_PROVISION_PUBLIC_KEY";
+pub const DOMAIN: &str = "CARROTHOLE_DOMAIN";
+pub const STATE_DIR: &str = "CARROTHOLE_STATE_DIR";
+pub const MANAGEMENT_LISTEN: &str = "CARROTHOLE_MANAGEMENT_LISTEN";
+pub const APPLICATION_LISTEN: &str = "CARROTHOLE_APPLICATION_LISTEN";
+pub const CONTROL_SOCKET: &str = "CARROTHOLE_CONTROL_SOCKET";
 /// SHA-256 commitment to the hybrid offline owner key as 64 lowercase hex digits.
 /// The private key stays offline in a human-operated client (A03).
-pub const OWNER_PUBLIC_KEY: &str = "BUNNY_HOLE_OWNER_PUBLIC_KEY";
-pub const PUBLIC_TCP_PORTS: &str = "BUNNY_HOLE_PUBLIC_TCP_PORTS";
-pub const PUBLIC_UDP_PORTS: &str = "BUNNY_HOLE_PUBLIC_UDP_PORTS";
-pub const UDP_LOOPBACK: &str = "BUNNY_HOLE_UDP_LOOPBACK";
-pub const TCP_LOOPBACK: &str = "BUNNY_HOLE_TCP_LOOPBACK";
-pub const WEBSOCKET_HOSTS: &str = "BUNNY_HOLE_WEBSOCKET_HOSTS";
-pub const PUBLIC_HTTP: &str = "BUNNY_HOLE_PUBLIC_HTTP";
-pub const QUIC_LISTEN: &str = "BUNNY_HOLE_QUIC_LISTEN";
-pub const QUIC_CERT_DER: &str = "BUNNY_HOLE_QUIC_CERT_DER";
-pub const QUIC_KEY_DER: &str = "BUNNY_HOLE_QUIC_KEY_DER";
-pub const QUIC_AUTHORITY: &str = "BUNNY_HOLE_QUIC_AUTHORITY";
-pub const QUIC_EPHEMERAL: &str = "BUNNY_HOLE_QUIC_EPHEMERAL";
+pub const OWNER_PUBLIC_KEY: &str = "CARROTHOLE_OWNER_PUBLIC_KEY";
+pub const PUBLIC_TCP_PORTS: &str = "CARROTHOLE_PUBLIC_TCP_PORTS";
+pub const PUBLIC_UDP_PORTS: &str = "CARROTHOLE_PUBLIC_UDP_PORTS";
+pub const UDP_LOOPBACK: &str = "CARROTHOLE_UDP_LOOPBACK";
+pub const TCP_LOOPBACK: &str = "CARROTHOLE_TCP_LOOPBACK";
+pub const WEBSOCKET_HOSTS: &str = "CARROTHOLE_WEBSOCKET_HOSTS";
+pub const PUBLIC_HTTP: &str = "CARROTHOLE_PUBLIC_HTTP";
+pub const QUIC_LISTEN: &str = "CARROTHOLE_QUIC_LISTEN";
+pub const QUIC_CERT_DER: &str = "CARROTHOLE_QUIC_CERT_DER";
+pub const QUIC_KEY_DER: &str = "CARROTHOLE_QUIC_KEY_DER";
+pub const QUIC_AUTHORITY: &str = "CARROTHOLE_QUIC_AUTHORITY";
+pub const QUIC_EPHEMERAL: &str = "CARROTHOLE_QUIC_EPHEMERAL";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Invalid {
@@ -137,7 +137,7 @@ impl IntegratedConfig {
         let config = crate::provision::WorkerConfig {
             integrated: true,
             zone_domain: domain.into(),
-            management_hostname: format!("bunny-hole.{domain}"),
+            management_hostname: format!("carrothole.{domain}"),
             application_pull_zone_id,
             dns_target,
         };
@@ -284,7 +284,7 @@ impl HostConfig {
     }
 
     pub fn management_host(&self) -> String {
-        format!("bunny-hole.{}", self.domain)
+        format!("carrothole.{}", self.domain)
     }
 
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
@@ -311,7 +311,7 @@ impl HostConfig {
                         .strip_suffix(&format!(".{domain}"))
                         .is_none_or(|label| {
                             label.contains('.')
-                                || matches!(label, "bunny-hole" | "quic" | "www" | "mail")
+                                || matches!(label, "carrothole" | "quic" | "www" | "mail")
                         })))
         {
             return Err(ConfigError::Invalid(TRUSTED_HTTP_ZONE, Invalid::NotDomain));
@@ -334,7 +334,7 @@ impl HostConfig {
         if let Some(value) = optional(&get, WEBSOCKET_HOSTS)? {
             for name in value.split(',') {
                 if !valid_domain(name)
-                    || name == format!("bunny-hole.{domain}")
+                    || name == format!("carrothole.{domain}")
                     || websocket_hosts.len() >= 128
                     || !websocket_hosts.insert(name.to_owned())
                 {
@@ -507,7 +507,7 @@ impl ConnectorConfig {
     }
 }
 
-/// Reject any `BUNNY_HOLE_*` name that neither config type defines, so a
+/// Reject any `CARROTHOLE_*` name that neither config type defines, so a
 /// misspelled required setting cannot silently fall back to nothing.
 pub fn reject_unknown<'a>(
     names: impl IntoIterator<Item = &'a str>,
@@ -515,7 +515,7 @@ pub fn reject_unknown<'a>(
 ) -> Result<(), ConfigError> {
     let known: BTreeSet<&str> = known.iter().copied().collect();
     for name in names {
-        if name.starts_with("BUNNY_HOLE_") && !known.contains(name) {
+        if name.starts_with("CARROTHOLE_") && !known.contains(name) {
             return Err(ConfigError::Unknown(name.to_owned()));
         }
     }

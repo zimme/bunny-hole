@@ -1,21 +1,21 @@
 [package]
-name = "bunny-hole"
+name = "carrothole"
 version = "1.0.0-rc.29"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT"
 publish = false
-default-run = "bunny-hole"
+default-run = "carrothole"
 
 # Single crate: one library plus four executables. Split into a workspace only
 # when a dependency boundary needs it (see docs/development.md).
 [[bin]]
-name = "bunny-hole"
-path = "src/bin/bunny-hole.rs"
+name = "carrothole"
+path = "src/bin/carrothole.rs"
 
 [[bin]]
-name = "bunny-hole-host"
-path = "src/bin/bunny-hole-host.rs"
+name = "carrothole-host"
+path = "src/bin/carrothole-host.rs"
 
 # Every addition needs a reviewed entry in the dependency
 # inventory in docs/development.md. Git, path and wildcard requirements are

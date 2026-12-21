@@ -528,7 +528,7 @@ fn route_command(
         return Err(Error::InvalidRoute);
     }
     let consent = metadata
-        .pointer("/annotations/dev.bunny-hole~1allow-private-network")
+        .pointer("/annotations/dev.carrothole~1allow-private-network")
         .and_then(Value::as_str)
         == Some("true");
     if !consent && !ip.is_loopback() {
