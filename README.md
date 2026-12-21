@@ -1,8 +1,8 @@
 # Carrothole
 
 Self-hosted, post-quantum encrypted tunnels over Bunny CDN. Expose local HTTP, TCP, and
-UDP services for developer webhooks (such as 46elks or Stripe), homelab access, or
-enterprise backends with zero public IP addresses.
+UDP services for developer webhooks, homelab access, or enterprise backends with zero
+public IP addresses.
 
 Most users start by deploying their own Carrothole host from a **separate private
 deployment repository** (built from the released `carrothole-deployment.tar.gz`
