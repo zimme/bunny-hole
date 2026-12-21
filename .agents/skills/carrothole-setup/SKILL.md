@@ -16,11 +16,11 @@ Read `AGENTS.md`, `docs/architecture.md`, `docs/protocol.md`, `docs/threat-model
 `docs/deployment.md`, and (when present) `docs/agent-assisted-deployment.md` and the
 template `README.md`. Load only the reference needed for the task:
 
-- [workflow.md](references/workflow.md) — staged Terraform/dashboard procedure,
+- [workflow.md](references/workflow.md): staged Terraform/dashboard procedure,
   enrollment, Kubernetes secret handling, rollback, and stop conditions;
-- [handoff-schema.md](references/handoff-schema.md) — sanitized handoff format for
+- [handoff-schema.md](references/handoff-schema.md): sanitized handoff format for
   pausing or resuming;
-- [review-checklist.md](references/review-checklist.md) — attacker, operator, and
+- [review-checklist.md](references/review-checklist.md): attacker, operator, and
   supply-chain audit checklist.
 
 ## Modes

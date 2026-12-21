@@ -11,8 +11,8 @@ Read `AGENTS.md`, the diff, and the contracts for the changed area (plus `docs/A
 
 Classify every finding as:
 
-- **Blocking** — correctness, security, contract, lifecycle, or readability defects that make behavior unreliable to infer, hide effects or cost, break established boundaries, or violate an invariant.
-- **Advisory** — subjective polish or optional improvements that do not affect correctness, security, or maintainability risk.
+- **Blocking:** correctness, security, contract, lifecycle, or readability defects that make behavior unreliable to infer, hide effects or cost, break established boundaries, or violate an invariant.
+- **Advisory:** subjective polish or optional improvements that do not affect correctness, security, or maintainability risk.
 
 Avoid speculative style comments and do not restate checks already guaranteed by green CI.
 

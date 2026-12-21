@@ -1,4 +1,4 @@
-# RFC 0001 — Dynamic tunnels and device approval
+# RFC 0001: Dynamic tunnels and device approval
 
 Implemented · [Runtime ADR](../decisions/rust-runtime.md)
 

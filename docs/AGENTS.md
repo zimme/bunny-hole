@@ -25,6 +25,7 @@ Put each fact in one owning document and link there from everywhere else.
 - Separate task tutorials from lookup references when both are substantial.
 - Preserve exact domain terminology established in [`architecture.md`](architecture.md) and [`protocol.md`](protocol.md); do not invent synonyms.
 - Never include real credentials, live customer hostnames, private state paths, or generated artifacts.
+- Avoid em dashes; use colons, commas, or separate sentences.
 
 ## Decision records (`docs/decisions/`)
 
@@ -32,10 +33,10 @@ Create a decision record only when a change chooses among meaningful alternative
 
 Lifecycle:
 
-- `Proposed` — under consideration; not yet shipped.
-- `Accepted` — shipped reality; keep factual references accurate without changing the decision itself.
-- `Deprecated` — no longer recommended, without a single successor.
-- `Superseded by [title](file.md)` — replaced by a newer decision record; cross-link both.
+- `Proposed`: under consideration; not yet shipped.
+- `Accepted`: shipped reality; keep factual references accurate without changing the decision itself.
+- `Deprecated`: no longer recommended, without a single successor.
+- `Superseded by [title](file.md)`: replaced by a newer decision record; cross-link both.
 
 Never rewrite an `Accepted` decision record into its opposite. To change a decision, add a new record and mark the previous one `Superseded by`.
 

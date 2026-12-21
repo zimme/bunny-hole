@@ -1,4 +1,4 @@
-# RFC 0002 — First owner passkey and dashboard access
+# RFC 0002: First owner passkey and dashboard access
 
 Implemented. Supplements the [management contract](control.openapi.yaml).
 

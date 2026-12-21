@@ -111,13 +111,13 @@ screenshots containing secrets or copied private values.
 
 Use two explicit checkpoints:
 
-**Checkpoint A — resource authorization.** The consumer privately creates or authorizes
+**Checkpoint A: resource authorization.** The consumer privately creates or authorizes
 the Bunny application, backend, and deployment credentials. The agent waits. Resume with
 app/container/endpoint or pull-zone IDs, selected region, image digest, and health
 state. If a user pastes a credential, tell them to rotate it and provide a redacted
 summary instead.
 
-**Checkpoint B — edge and identity.** The consumer privately completes DNS/TLS,
+**Checkpoint B: edge and identity.** The consumer privately completes DNS/TLS,
 registry-credential entry, owner identity generation, passkey ceremony, and any
 connector or Kubernetes credential creation. The agent waits. Resume with public
 hostnames, enrollment ID, verification phrase, route IDs, and health state only.

@@ -11,9 +11,8 @@ template), then install the CLI on developer machines or sidecars to expose serv
 ## Quick start with AI
 
 Open any coding agent that supports `AGENTS.md` and `.agents/skills/` (Claude Code, Codex,
-Cursor, GitHub Copilot, Gemini CLI, etc.) and paste a prompt — no manual downloads
-required. Keep secrets out of the agent context; complete private login, credential, and
-approval steps yourself.
+Cursor, GitHub Copilot, Gemini CLI, etc.) and paste a prompt. Keep secrets out of the
+agent context; complete private login, credential, and approval steps yourself.
 
 1. **Set up your host (start in an empty folder):**
    > "Set up a Carrothole host for `<domain>` in region `<REGION>` following `https://github.com/zimme/carrothole` (`.agents/skills/carrothole-setup/SKILL.md`). Download and attest-verify `carrothole-deployment.tar.gz`, scaffold a separate private deployment repository, check if Bunny CLI is installed (ask before installing it if missing, and let me handle login privately), use Bunny Storage S3 state (or HCP Terraform), and pause before every live step."

@@ -1,4 +1,4 @@
-# ADR 0002 — Own the tunnel runtime in Rust
+# ADR 0002: Own the tunnel runtime in Rust
 
 Accepted on 2026-12-12 for a new project with no deployed users.
 
