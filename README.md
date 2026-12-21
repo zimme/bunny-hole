@@ -75,44 +75,33 @@ All installers verify the release archive against `SHA256SUMS` before installing
 curl -fsSL https://raw.githubusercontent.com/zimme/carrothole/main/scripts/install.sh | sh
 ```
 
+**Homebrew (macOS arm64, Linux amd64/arm64):**
+
+```sh
+brew tap zimme/carrothole https://github.com/zimme/carrothole
+brew install zimme/carrothole/carrothole
+```
+
 **Windows (amd64, PowerShell):**
 
 ```powershell
 irm https://raw.githubusercontent.com/zimme/carrothole/main/scripts/install.ps1 | iex
 ```
 
-**Package managers:**
+**Scoop (Windows):**
 
-- **Homebrew (macOS arm64, Linux amd64/arm64):**
+```powershell
+scoop install https://github.com/zimme/carrothole/releases/download/<version>/carrothole.scoop.json
+```
 
-  ```sh
-  brew tap zimme/carrothole https://github.com/zimme/carrothole
-  brew install zimme/carrothole/carrothole
-  ```
+<details>
+<summary>Docker and Kubernetes images</summary>
 
-- **Scoop:**
-
-  ```powershell
-  scoop install https://github.com/zimme/carrothole/releases/download/<version>/carrothole.scoop.json
-  ```
-
-- **Winget** (extract `winget-manifests.tar.gz` into `./winget`, with local manifests enabled via `winget settings --enable LocalManifestFiles`):
-
-  ```powershell
-  winget install --manifest ./winget
-  ```
-
-- **Chocolatey** (extract `chocolatey-package.tar.gz` and run in that directory):
-
-  ```powershell
-  choco pack carrothole.nuspec && choco install carrothole --source . -y
-  ```
-
-**Docker & Kubernetes (multi-arch `linux/amd64` + `linux/arm64`):**
-
-- Connector image: `ghcr.io/zimme/carrothole-connector:<version>` (includes `carrothole` and `carrothole-controller`)
-- Host image: `ghcr.io/zimme/carrothole-host:<version>` (`linux/amd64`)
+- **Connector image (multi-arch `linux/amd64` + `linux/arm64`):** `ghcr.io/zimme/carrothole-connector:<version>` (includes `carrothole` and `carrothole-controller`)
+- **Host image (`linux/amd64`):** `ghcr.io/zimme/carrothole-host:<version>`
 - See [controllers](docs/controllers.md) for declarative Docker Compose and Kubernetes Gateway API setup.
+
+</details>
 
 ### 3. Expose a local service
 
@@ -130,15 +119,13 @@ carrothole login example.com
 Verify the host fingerprint independently. In the dashboard, compare the pairing phrase
 and choose an access preset before confirming with a passkey:
 
-- **Trusted** selects the displayed endpoints for one year of automatic access,
-  including configured WebSocket hostnames and public TCP/UDP ports. If the host offers
-  a [trusted HTTP zone](docs/provisioning.md), enabling it lets the device request new
-  names in that zone without another passkey prompt.
-- **Restricted** lets you pick exact names and ports, require per-route confirmation,
+- **Trusted:** grants one year of automatic access for the displayed endpoints (and any
+  [trusted HTTP zone](docs/provisioning.md) the host offers).
+- **Restricted:** lets you pick exact names and ports, require per-route confirmation,
   adjust limits, or approve the identity alone.
 
-Teams can manage multiple owner passkeys from the dashboard's **Owner passkeys** section
-(removing the last remaining passkey is refused to prevent lockout).
+Teams can manage multiple owner passkeys in the dashboard under **Owner passkeys** (see
+[team passkey management](docs/operations.md#team-passkey-management)).
 
 Start the connector and open a route:
 
@@ -150,10 +137,19 @@ carrothole connector --wss
 In another terminal with the same state directory:
 
 ```sh
-carrothole http 3000 --name api --wait --json
+carrothole http 3000 --name api --wait
+# Output: req_0123abcd... serving api.example.com
 ```
 
-Run `carrothole stop <request-id>` to release the route.
+The command prints a request ID (like `req_0123abcd...`) that uniquely identifies this
+tunnel. Use it to check or close the tunnel later:
+
+```sh
+carrothole status req_0123abcd...
+carrothole stop req_0123abcd...
+```
+
+Add `--json` to any command for machine-readable output (used by scripts and AI agents).
 
 ## Security model
 

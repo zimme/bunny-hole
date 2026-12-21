@@ -1,41 +1,14 @@
 # Declarative route controllers
 
-The Rust controller adapters read Docker Compose's rendered JSON model and a bounded
-Gateway API subset from separate `kubectl` JSON lists. They issue persistent route
-intents through the local connector daemon. All commands are scoped by the configured
-Compose project or Kubernetes cluster identity, carry a resource UID and revision, and
-use a stable host operation ID. The controller checks a local allowlist for private
-destinations, and the host separately checks its grants. Labels, annotations and
-Service ports express a desired route.
+`carrothole-controller` watches Docker Compose labels or a subset of Kubernetes Gateway
+API resources and opens persistent routes through your running connector daemon. All
+commands are scoped to your Compose project or cluster identity and require matching
+host grants.
 
-The adapters fail closed on unsupported input. Compose routes require one service
-replica. Kubernetes routes require one Gateway parent, a named listener, one rule and
-one Service backend. Filters, unsupported match shapes, multi-backend rules, unknown
-listeners and cross-namespace references without a matching `ReferenceGrant` are
-rejected. Only the kinds explicitly listed in `allowedRoutes.kinds` can attach. Set
-namespace scope and RBAC to the smallest required set.
+## Docker Compose
 
-Discovery is tri-state. A successful empty list is authoritative; a malformed list or
-failed `docker`/`kubectl` call is partial or unavailable. Neither state removes a route.
-Only a complete snapshot may request cleanup. Ambiguous or out-of-scope Kubernetes
-objects invalidate discovery. A failed apply also defers cleanup for that cycle.
-The local revision journal must be private, durable and used by one controller process
-per scope. Compose has no generation field, so the runner persists the highest
-allocated revision across deletions. A service that reappears receives a fresh
-operation ID. Kubernetes uses each object's generation. A newer generation with the
-same exact route retains its original operation ID and advances the stale-generation
-fence. The daemon rechecks idempotent operations on every reconcile so pending approvals
-can advance without restarting the controller.
-
-## Compose labels
-
-Put labels on a Compose service. A route key can contain lowercase letters, digits and
-hyphens. HTTP `name` is one sub-label under the configured host zone. TCP public ports
-may be omitted to request allocation within an existing grant. UDP requires an explicit
-public port. `target-port` always selects the local service. A private target additionally
-needs an RFC 1918 IPv4 address such as `10.2.0.10` in `target-address` (an optional port must match `target-port`), the
-`allow-private-network: "true"` label, an exact local allowlist entry and a host
-grant that permits private persistent routes.
+Add labels to any single-replica service. `dev.carrothole.routes.<key>.<field>` uses
+lowercase letters, digits, and hyphens for `<key>`:
 
 ```yaml
 services:
@@ -53,26 +26,50 @@ services:
       dev.carrothole.routes.ssh.target-port: "22"
 ```
 
-The adapter invokes `docker compose --project-name <id> config --format json` without a
-shell, checks the returned project name locally and parses only the documented labels.
-Use the Compose project ID assigned by your deployment. Do not copy deployment secrets
-into labels.
+- HTTP `name` is one sub-label under the configured host zone.
+- TCP public ports may be omitted to allocate from an existing grant; UDP requires an
+  explicit public port.
+- `target-port` selects the local service (loopback by default). Do not put secrets in
+  labels.
 
-## Gateway API subset
+Run the controller alongside the connector using the multi-arch image
+`ghcr.io/zimme/carrothole-connector:<version>` (`linux/amd64` + `linux/arm64`). Because
+the image omits `docker` and `kubectl`, pass a rendered JSON snapshot via `--snapshot`:
 
-The controller reads Gateways, HTTPRoutes, TCPRoutes, UDPRoutes, Services, Namespaces
-and ReferenceGrants with separate namespaced `kubectl get ... -o json` calls. HTTPRoute
-supports one exact hostname, an optional single `/` `PathPrefix` match, no filters, and
-one Service backend. TCPRoute and UDPRoute require the listener port as the explicitly
-granted public port, with one Service backend. A private Service needs an RFC 1918 IPv4 ClusterIP, the opt-in annotation, an exact
-local allowlist entry and a host grant that permits private persistent routes. Cross-namespace Gateway and Service references require
-matching `ReferenceGrant` entries as well as an allowed listener namespace.
-The runner accepts up to 16 explicit namespaces, reads each Namespace by name,
-and requires list access only inside those namespaces. The combined JSON budget
-is 8 MiB. A failed list or foreign result invalidates the discovery cycle. Use
-only matchLabels selectors and exact listener hostnames. Unsupported selector
-expressions, backend filters, non-unit weights, and incompatible Service
-protocols prevent publication.
+```yaml
+services:
+  connector:
+    image: ghcr.io/zimme/carrothole-connector:<version>
+    command: ["connector", "--wss"]
+    environment:
+      CARROTHOLE_STATE_DIR: /state
+    volumes:
+      - carrothole-state:/state
+  controller:
+    image: ghcr.io/zimme/carrothole-connector:<version>
+    entrypoint: ["/usr/local/bin/carrothole-controller"]
+    command: ["compose", "--project", "demo", "--zone", "example.test", "--snapshot", "/input/compose.json"]
+    network_mode: "service:connector"
+    environment:
+      CARROTHOLE_STATE_DIR: /state
+    volumes:
+      - carrothole-state:/state
+      - ./snapshots:/input:ro
+volumes:
+  carrothole-state:
+```
+
+Run it directly on a native install (polls `docker compose --project-name <id> config --format json` every 3 seconds when `--snapshot` is omitted):
+
+```sh
+carrothole-controller compose --project demo --zone example.test --snapshot /input/compose.json
+```
+
+## Kubernetes Gateway API
+
+The controller reads Gateways, HTTPRoutes, TCPRoutes, UDPRoutes, Services, Namespaces,
+and ReferenceGrants via separate namespaced `kubectl get ... -o json` calls (up to 16
+explicit namespaces).
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -122,78 +119,30 @@ spec:
           port: 3000
 ```
 
-## Conditions and limits
+Supported subset:
 
-The reconciler reports accepted, pending-approval, denied, degraded and programmed
-outcomes. A pending owner approval is retained and polled by subsequent reconciles;
-approval does not mean the service is forwarding yet. Discovery errors never authorize
-deletion. Revocation and grant checks remain host policy decisions.
+- One Gateway parent, one named listener, one rule, and one Service backend (no filters,
+  no non-unit weights, no unsupported match shapes).
+- HTTPRoute supports one exact hostname and an optional single `/` `PathPrefix` match.
+- TCPRoute and UDPRoute require the listener port as the explicitly granted public port.
+- Cross-namespace Gateway and Service references require matching `ReferenceGrant` entries
+  and an allowed listener namespace. Only kinds listed in `allowedRoutes.kinds` can attach.
+- Use only `matchLabels` selectors and exact listener hostnames. Set namespace scope and
+  RBAC to the smallest required set.
 
-## Running the controller
+## Advanced
 
-The multi-arch connector image `ghcr.io/zimme/carrothole-connector:<version>`
-(`linux/amd64` + `linux/arm64`) includes `/usr/local/bin/carrothole-controller`. Run it as
-the connector user with access to the private control socket and a writable private
-journal directory. In a separate container, share the connector state and network
-namespace only with trusted processes. A loopback target is relative to the
-connector. The packaged controller needs `--snapshot` because the image omits
-Docker and kubectl. For example:
+### Private route allowlist
 
-```yaml
-services:
-  connector:
-    image: ghcr.io/zimme/carrothole-connector:<version>
-    command: ["connector", "--wss"]
-    environment:
-      CARROTHOLE_STATE_DIR: /state
-    volumes:
-      - carrothole-state:/state
-  controller:
-    image: ghcr.io/zimme/carrothole-connector:<version>
-    entrypoint: ["/usr/local/bin/carrothole-controller"]
-    command: ["compose", "--project", "demo", "--zone", "example.test", "--snapshot", "/input/compose.json"]
-    network_mode: "service:connector"
-    environment:
-      CARROTHOLE_STATE_DIR: /state
-    volumes:
-      - carrothole-state:/state
-      - ./snapshots:/input:ro
-volumes:
-  carrothole-state:
-```
+By default, destinations must be loopback (`127.0.0.1` / `::1`). To target a private
+RFC 1918 IPv4 address (for example `10.2.0.10`), you need all four:
 
-Or run the controller command directly:
-
-```sh
-carrothole-controller compose --project demo --zone example.test --snapshot /input/compose.json
-```
-
-Publish a complete rendered Compose JSON model using an atomic rename into a
-read-only mounted directory. Keep secrets out of the model. Kubernetes mode takes
-a JSON object keyed by gateways, httproutes, tcproutes, udproutes, services,
-namespaces and referencegrants, each holding a list object with an items array.
-The producer must only publish a complete snapshot after successful discovery.
-Use an absolute regular file up to 8 MiB without group or world write access.
-A missing or invalid file never falls back to another discovery source.
-
-With no snapshot option a native installation calls Docker Compose or kubectl
-every three seconds. The runner requires explicit TCP and UDP public ports.
-Persistent HTTP routes support zero-downtime atomic origin-target replacement via
-the host swap API; changing a route's public hostname, protocol, or public TCP/UDP
-port requires releasing the old binding and granting the new one.
-Discovery and reconciliation tests use synthetic documents. Live cluster behavior
-remains unverified.
-
-## Private route allowlist
-
-Pass `--private-routes /path/to/private-routes.json` in either mode. The controller
-reads the file at startup. After a connector restart, private routes need a fresh
-controller reconciliation. Only loopback requests resume from the connector journal. Use a regular file owned by the controller user with mode
-`0600`, at most 256 KiB. Each resource identity may appear once. Match the exact
-public hostname or protocol and port and the exact private IPv4 address and target
-port. The declaration must independently opt in to private networking. Keep the
-host grant scoped to the intended endpoint and allow private persistent routes
-only for the intended enrollment.
+1. On the route: `allow-private-network: "true"` (Compose label + `target-address`) or
+   the `dev.carrothole/allow-private-network: "true"` annotation (Kubernetes Service
+   ClusterIP).
+2. A host grant permitting private persistent routes for that enrollment.
+3. A local allowlist file passed via `--private-routes /path/to/private-routes.json`
+   (regular file owned by the controller user, mode `0600`, max 256 KiB):
 
 ```json
 [
@@ -214,30 +163,32 @@ only for the intended enrollment.
 ]
 ```
 
-For Compose, `resource_uid` is the project and service name joined by a slash,
-and `route_name` is the route label key. For Kubernetes use adapter `kubernetes`,
-the configured cluster scope ID, the Route object's UID as `resource_uid`, and
-`<route-namespace>/<gateway-namespace>/<gateway-uid>/<listener-name>` as `route_name`.
-A changed UID, Service address, port or hostname needs an updated allowlist entry
-and is subject to host approval policy.
+Each resource identity may appear once and must match the exact public binding, private
+IPv4 address, and target port.
 
-To retire a private route, remove its declaration and let the running controller
-reconcile a complete snapshot before removing its allowlist entry. Restart the
-controller to apply changes to the file. Startup requires coverage for all private
-journal entries so an existing route can still be cleaned up. Use host grant
-revocation to stop exposure immediately.
+- **Compose keys:** `resource_uid` is `<project>/<service>`, `route_name` is the route
+  label key.
+- **Kubernetes keys:** `adapter` is `"kubernetes"`, `scope_id` is the cluster scope ID,
+  `resource_uid` is the Route UID, and `route_name` is
+  `<route-namespace>/<gateway-namespace>/<gateway-uid>/<listener-name>`.
 
-## Optional Kubernetes Route status
+The controller reads this file at startup; restart it after changes. After a connector
+restart, private routes need a fresh controller reconciliation (only loopback requests
+resume from the connector journal). To retire a private route, remove its declaration
+and let the controller reconcile a complete snapshot before removing its allowlist entry
+(startup requires coverage for all private journal entries so cleanup can still run). Use
+host grant revocation to stop exposure immediately.
 
-Pass `--write-status` to a native Kubernetes controller with live kubectl
-discovery. By default the controller performs no cluster writes. Snapshot
-and Compose modes reject this flag. Configure the selected GatewayClass
-with `spec.controllerName: dev.carrothole/gateway-controller`. When the
-class cannot be verified, reconciliation pauses and existing routes remain
-subject to host policy and lease expiry.
+### Optional Kubernetes Route status
 
-In addition to discovery access, allow `get` on that GatewayClass by name.
-Use a Role in each watched namespace for these Gateway API permissions.
+Pass `--write-status` to a native Kubernetes controller with live `kubectl` discovery
+(rejected in snapshot and Compose modes; default performs no cluster writes). Configure
+the GatewayClass with `spec.controllerName: dev.carrothole/gateway-controller`. If the
+class cannot be verified, reconciliation pauses while existing routes remain subject to
+host policy and lease expiry.
+
+In addition to discovery access, grant `get` on that GatewayClass by name and a Role in
+each watched namespace:
 
 ```yaml
 - apiGroups: ["gateway.networking.k8s.io"]
@@ -248,20 +199,33 @@ Use a Role in each watched namespace for these Gateway API permissions.
   verbs: ["get", "patch"]
 ```
 
-Only complete inventories can produce writes. Each JSON Patch checks the
-observed UID, generation and resource version. A conflict requires another
-discovery cycle. The controller adds or updates its own parent entry, leaves
-other controllers' entries untouched and preserves transition times for
-unchanged conditions. Look for Accepted, ResolvedRefs and Programmed. A
-pending owner decision reports PendingApproval. Authoritative Gateway listener,
-ReferenceGrant, or private-network consent withdrawals stop only the withdrawn
-route and report `Accepted=False` and `Programmed=False` (`PolicyDenied`) once
-removal completes. Invalid or unsupported objects that prevent complete discovery
-receive no write. Programmed reflects host activation and does not guarantee
-public network reachability.
+### Discovery, limits, and reconciliation rules
 
-When a persistent HTTP route changes destination on a newer revision while keeping
-the exact same public hostname, the controller requests an atomic host swap so
-live forwarding continues uninterrupted if the replacement is denied or unavailable.
-Changing the public hostname or replacing a TCP/UDP route remains rejected until
-explicit removal.
+- **Snapshot format:** publish a complete file via atomic rename into a read-only mount
+  (absolute regular file, max 8 MiB, no group or world write; keep secrets out).
+  Kubernetes snapshots use a JSON object keyed by `gateways`, `httproutes`, `tcproutes`,
+  `udproutes`, `services`, `namespaces`, and `referencegrants`, each holding a list
+  object with an `items` array. A missing or invalid file never falls back to another
+  discovery source.
+- **Tri-state discovery:** only a complete authoritative snapshot may request cleanup. A
+  failed `docker`/`kubectl` call, malformed JSON, foreign result, or failed apply defers
+  deletion for that cycle.
+- **Journal and revisions:** keep the private durable revision journal scoped to one
+  controller process per scope. Compose has no generation field, so the runner persists
+  the highest allocated revision across deletions and assigns a fresh operation ID if a
+  service reappears. Kubernetes uses each object's generation; a newer generation for
+  the same exact route keeps its original operation ID and advances the stale-generation
+  fence. The daemon rechecks idempotent operations on every reconcile.
+- **Route swaps:** persistent HTTP routes support zero-downtime atomic origin-target
+  replacement via the host swap API. Changing a route's public hostname, protocol, or
+  public TCP/UDP port requires releasing the old binding and granting the new one.
+- **Outcomes:** the reconciler reports `accepted`, `pending-approval`, `denied`,
+  `degraded`, and `programmed`. Approval does not mean forwarding is live.
+- **Current verification scope:** discovery and reconciliation tests use synthetic
+  documents; live cluster behavior remains unverified.
+- **Safety boundaries:** run the controller as the connector user with access to the
+  private control socket and a writable private journal directory. Share the connector
+  state and network namespace only with trusted processes; loopback targets are relative
+  to the connector. Adapters fail closed on unsupported input (Compose requires one
+  replica; combined Kubernetes JSON budget is 8 MiB; incompatible Service protocols
+  prevent publication).

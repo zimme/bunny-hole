@@ -18,7 +18,7 @@ If missing, install the native binary for the platform (all installers verify `S
 - **macOS (arm64) / Linux (amd64, arm64):** `curl -fsSL https://raw.githubusercontent.com/zimme/carrothole/main/scripts/install.sh | sh`
 - **Windows (amd64, PowerShell):** `irm https://raw.githubusercontent.com/zimme/carrothole/main/scripts/install.ps1 | iex`
 - **Homebrew (in-repo tap):** `brew tap zimme/carrothole https://github.com/zimme/carrothole && brew install zimme/carrothole/carrothole`
-- **Other package manager manifests (attached to each GitHub Release):** `carrothole.rb` (Homebrew), `carrothole.scoop.json` (Scoop), `winget-manifests.tar.gz` (Winget), `chocolatey-package.tar.gz` (Chocolatey).
+- **Scoop (Windows):** `scoop install https://github.com/zimme/carrothole/releases/download/<version>/carrothole.scoop.json`
 - **Docker / Compose / Kubernetes:** `ghcr.io/zimme/carrothole-connector:<version>` (multi-arch `linux/amd64` + `linux/arm64`, also includes `carrothole-controller`)
 
 ## 2. Check pairing & connector state

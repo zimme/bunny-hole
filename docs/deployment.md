@@ -1,31 +1,46 @@
 # Deploying Carrothole
 
-Use one Magic Container in one region. Pin a published `ghcr.io/zimme/carrothole-host`
-image by digest and record the matching version. Evaluation releases (`-rc.N`) require
-explicit opt-in (`allow_release_candidate=true`). Use the
-[deployment template](../templates/bunny-deployment/README.md) (Terraform or OpenTofu
-via `TF_BIN=tofu`; private Bunny Storage S3 backend with `use_lockfile = true` by default,
-or HCP Terraform via `backend.hcp.tf.example`), [host configuration](configuration.md),
-and [agent-assisted deployment guide](agent-assisted-deployment.md) when working with an
-AI agent. Never mount an older product's database.
+Deploy one Magic Container instance in one region, pinning a published
+`ghcr.io/zimme/carrothole-host` image by `sha256:` digest. Evaluation releases (`-rc.N`)
+require explicit opt-in (`allow_release_candidate=true`). Never mount an older product's
+database.
 
-1. Complete [owner bootstrap](rfcs/0002-owner-bootstrap.md) in a private terminal.
-   Place only the 64-hex `owner_public_key` commitment in the host configuration.
-   Preserve the private state volume.
-2. Route `carrothole.example.com` to management port 8080. Enable WebSocket upgrades,
-   preserve Host, disable caching, disable legacy TLS 1.0/1.1 (`tls_support = []`), and
-   verify `/healthz` and `/.well-known/carrothole`.
-3. Route each exact application hostname to a separate CDN endpoint on 8081.
-   Preserve Host, disable caching and retries, disable legacy TLS 1.0/1.1, and provision
-   DNS and HTTPS for each name. Confirm that management paths are unavailable here.
-4. Register owner passkeys (including additional team passkeys; see
+Use the [deployment template](../templates/bunny-deployment/README.md) (Terraform or
+OpenTofu via `TF_BIN=tofu`; private Bunny Storage S3 state by default, or HCP Terraform
+via `backend.hcp.tf.example`). With an AI agent, follow
+[agent-assisted deployment](agent-assisted-deployment.md).
+
+## Deployment steps
+
+1. **Create the offline owner identity.** Complete
+   [owner bootstrap](rfcs/0002-owner-bootstrap.md) in a private terminal. Put only the
+   64-hex `owner_public_key` commitment into host configuration and back up the private
+   owner directory offline.
+2. **Configure management (port `8080`).** Route `carrothole.example.com` to port `8080`
+   with WebSocket upgrades enabled, `Host` preserved, caching disabled, and legacy TLS
+   1.0/1.1 disabled (`tls_support = []`). Verify `/healthz` and
+   `/.well-known/carrothole`.
+3. **Configure applications (port `8081`).** Route each exact application hostname to a
+   separate CDN endpoint on port `8081` with `Host` preserved, caching and retries
+   disabled, legacy TLS 1.0/1.1 disabled, and managed HTTPS enabled. Confirm management
+   paths are unreachable here.
+4. **Enroll and verify.** Register your first owner passkey (and any team passkeys; see
    [team passkey management](operations.md#team-passkey-management)), pair a device,
-   authorize its route, and [test forwarding](../README.md). Check a second hostname,
-   streaming event timing, and the response after release.
-5. Before upgrading, stop traffic and take a consistent offline snapshot of the private
-   volume (see [operations](operations.md)). Record the previous image digest. If rollback
-   is needed, stop the host and restore the matching snapshot and image together. Recheck
-   identity and grants before reconnecting. Never run two instances during cutover.
+   approve its grant, and [expose a test route](../README.md#3-expose-a-local-service).
+   Verify a second hostname, streaming event timing, and that the route returns `404`
+   after stopping it.
+5. **Back up before upgrades.** Stop traffic and snapshot the private `/data/state`
+   volume alongside the previous image digest (see
+   [backup and restore](operations.md#private-state-backup-and-restore)). Never run two
+   instances during cutover.
 
-Keep account credentials off the host. For [automatic HTTP names](provisioning.md) use a
-scoped runtime key. Static and isolated deployments need no host token.
+## Advanced options
+
+- **External DNS vs Bunny DNS:** set `dns_zone_domain = null` and `dns_zone_id = null`
+  to manage CNAME/ALIAS records outside Bunny (no Bunny nameservers required). Set both
+  for Bunny-managed DNS records or automatic hostname provisioning.
+- **Automatic HTTP subdomains:** keep account credentials off the host. For
+  [automatic HTTP names](provisioning.md), use a scoped runtime key (or the
+  [isolated worker](provision-worker.md)). Static deployments need no host token.
+- **Host environment variables:** see [configuration](configuration.md) for optional
+  WebSocket upgrades, TCP/UDP ports, and direct QUIC transport.
