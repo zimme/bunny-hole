@@ -10,18 +10,15 @@ template), then install the CLI on developer machines or sidecars to expose serv
 
 ## Quick start with AI
 
-Use any coding agent that supports `AGENTS.md` and `.agents/skills/` (Claude Code, Codex,
-Cursor, GitHub Copilot, Gemini CLI, etc.). Keep secrets out of the agent context; complete
-private credential and approval steps yourself.
+Open any coding agent that supports `AGENTS.md` and `.agents/skills/` (Claude Code, Codex,
+Cursor, GitHub Copilot, Gemini CLI, etc.) and paste a prompt — no manual downloads
+required. Keep secrets out of the agent context; complete private login, credential, and
+approval steps yourself.
 
-1. **Set up your host (in a new private deployment repo):**
-   Download and verify `carrothole-deployment.tar.gz` (see [Step 1 below](#1-set-up-your-host-separate-private-repo)),
-   push the extracted `carrothole-deployment/` folder to a new private repo, open that
-   repo in your agent, and ask:
-   > "Set up my Carrothole host using `AGENTS.md` and `.agents/skills/carrothole-setup/SKILL.md` for `<domain>` in region `<REGION>`. Use Bunny Storage S3 state (or HCP Terraform), keep credentials out of the agent context, and pause before every live step."
+1. **Set up your host (start in an empty folder):**
+   > "Set up a Carrothole host for `<domain>` in region `<REGION>` following `https://github.com/zimme/carrothole` (`.agents/skills/carrothole-setup/SKILL.md`). Download and attest-verify `carrothole-deployment.tar.gz`, scaffold a separate private deployment repository, check if Bunny CLI is installed (ask before installing it if missing, and let me handle login privately), use Bunny Storage S3 state (or HCP Terraform), and pause before every live step."
 2. **Expose a local service (once your host is live):**
-   Open your app repo in your agent and ask:
-   > "Use Carrothole (`.agents/skills/carrothole/SKILL.md`) to expose local port `3000` as `api.<domain>`. Use `--json` (and `--wait` on route commands), and pause if pairing or passkey approval is needed."
+   > "Use Carrothole (`https://github.com/zimme/carrothole`, `.agents/skills/carrothole/SKILL.md`) to expose local port `3000` as `api.<domain>`. Install the CLI if missing (with attestation verification), use `--json` and `--wait`, and pause if pairing or passkey approval is needed."
 
 For agents without the repo checked out, the CLI provides offline structured guidance via
 `carrothole instructions --json`.

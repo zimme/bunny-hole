@@ -25,8 +25,8 @@ template `README.md`. Load only the reference needed for the task:
 
 ## Modes
 
-1. **Scaffold:** fill non-secret variables only, run offline checks, produce a reviewable plan; do not apply.
-2. **Provision/review:** use Terraform for modeled resources and the dashboard only for validation or provider gaps. Human performs all private steps.
+1. **Scaffold:** when starting from an empty folder, fetch the selected release's `carrothole-deployment.tar.gz` from `zimme/carrothole`, verify it with `gh attestation verify` before extracting, initialize a separate private deployment repo (ask before creating any remote GitHub repo), fill non-secret variables only, run offline checks, and produce a reviewable plan; do not apply.
+2. **Provision/review:** use Terraform/OpenTofu for modeled resources. Check whether `bunny` (Bunny CLI) is installed; if missing, ask whether to install it or use the Bunny dashboard instead. When Bunny CLI is used, pause for the human to log in privately and use only the explicitly authorized profile without reading or printing API keys. Human performs all private steps.
 3. **Resume:** accept only a sanitized handoff matching [handoff-schema.md](references/handoff-schema.md); reject anything containing secrets or state.
 4. **Audit:** run [review-checklist.md](references/review-checklist.md) without touching live resources.
 
