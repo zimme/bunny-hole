@@ -22,6 +22,24 @@ pub struct Target {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RouteTarget {
+    Number(std::num::NonZeroU64),
+    Request(String),
+}
+
+/// Parse a positive decimal tunnel number (without leading zeros) or a canonical `req_...` ID.
+pub fn parse_route_target(value: &str) -> Option<RouteTarget> {
+    if !value.is_empty() && !value.starts_with('0') && value.bytes().all(|b| b.is_ascii_digit()) {
+        return value
+            .parse::<u64>()
+            .ok()
+            .and_then(std::num::NonZeroU64::new)
+            .map(RouteTarget::Number);
+    }
+    crate::policy::RequestId::parse(value).map(|_| RouteTarget::Request(value.to_owned()))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Intent {
     Login {
         discovery: Discovery,
@@ -36,14 +54,15 @@ pub enum Intent {
         persistent: bool,
     },
     Status,
+    List,
     Start {
-        request: String,
+        target: RouteTarget,
     },
     RouteStatus {
-        request: String,
+        target: RouteTarget,
     },
     Stop {
-        lease_id: String,
+        target: RouteTarget,
     },
 }
 
@@ -65,7 +84,7 @@ pub enum ParseError {
     UnsupportedOption,
     InvalidPort,
     InvalidName,
-    InvalidLeaseId,
+    InvalidTarget,
     InvalidDiscovery,
 }
 
@@ -81,7 +100,7 @@ impl fmt::Display for ParseError {
             Self::UnsupportedOption => "option is not supported by this command",
             Self::InvalidPort => "port must be an integer from 1 to 65535",
             Self::InvalidName => "name must be a lowercase DNS label",
-            Self::InvalidLeaseId => "invalid lease identifier",
+            Self::InvalidTarget => "expected a tunnel number (e.g. 1) or request ID (req_...)",
             Self::InvalidDiscovery => "invalid login origin",
         };
         f.write_str(message)
@@ -129,21 +148,28 @@ pub fn parse(args: &[&str]) -> Result<Intent, ParseError> {
         "http" => parse_publish(Protocol::Http, &args[1..]),
         "tcp" => parse_publish(Protocol::Tcp, &args[1..]),
         "udp" => parse_publish(Protocol::Udp, &args[1..]),
-        "status" if args.len() == 2 && crate::policy::RequestId::parse(args[1]).is_some() => {
-            Ok(Intent::RouteStatus {
-                request: args[1].to_owned(),
-            })
-        }
-        "status" => {
+        "list" | "ls" => {
             ensure_no_args(&args[1..])?;
-            Ok(Intent::Status)
+            Ok(Intent::List)
         }
-        "start" if args.len() == 2 && crate::policy::RequestId::parse(args[1]).is_some() => {
-            Ok(Intent::Start {
-                request: args[1].to_owned(),
-            })
-        }
-        "stop" => parse_stop(&args[1..]),
+        "status" => match args.get(1..) {
+            Some([]) => Ok(Intent::Status),
+            Some([arg]) if arg.starts_with('-') => Err(ParseError::UnknownOption),
+            Some([arg]) => {
+                if let Some(target) = parse_route_target(arg) {
+                    Ok(Intent::RouteStatus { target })
+                } else {
+                    Err(ParseError::UnexpectedArgument)
+                }
+            }
+            _ => Err(ParseError::UnexpectedArgument),
+        },
+        "start" => Ok(Intent::Start {
+            target: parse_target(&args[1..])?,
+        }),
+        "stop" => Ok(Intent::Stop {
+            target: parse_target(&args[1..])?,
+        }),
         _ => Err(ParseError::UnknownCommand),
     }
 }
@@ -225,7 +251,7 @@ fn parse_publish(protocol: Protocol, args: &[&str]) -> Result<Intent, ParseError
     })
 }
 
-fn parse_stop(args: &[&str]) -> Result<Intent, ParseError> {
+fn parse_target(args: &[&str]) -> Result<RouteTarget, ParseError> {
     if args.is_empty() {
         return Err(ParseError::MissingArgument);
     }
@@ -236,17 +262,7 @@ fn parse_stop(args: &[&str]) -> Result<Intent, ParseError> {
     if id.starts_with('-') {
         return Err(ParseError::UnknownOption);
     }
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return Err(ParseError::InvalidLeaseId);
-    }
-    Ok(Intent::Stop {
-        lease_id: id.to_owned(),
-    })
+    parse_route_target(id).ok_or(ParseError::InvalidTarget)
 }
 
 fn ensure_no_args(args: &[&str]) -> Result<(), ParseError> {
@@ -337,21 +353,47 @@ mod tests {
             Ok(publish(Protocol::Udp, 27015, None, None, true))
         );
         assert_eq!(parse(&["status"]), Ok(Intent::Status));
+        assert_eq!(parse(&["list"]), Ok(Intent::List));
+        assert_eq!(parse(&["ls"]), Ok(Intent::List));
         let id = "req_00000000000000000000000000000001";
+        let one = std::num::NonZeroU64::new(1).unwrap();
+        let two = std::num::NonZeroU64::new(2).unwrap();
         assert_eq!(
             parse(&["start", id]),
-            Ok(Intent::Start { request: id.into() })
+            Ok(Intent::Start {
+                target: RouteTarget::Request(id.into())
+            })
+        );
+        assert_eq!(
+            parse(&["start", "2"]),
+            Ok(Intent::Start {
+                target: RouteTarget::Number(two)
+            })
         );
         assert!(parse(&["start", "bogus"]).is_err());
         assert!(parse(&["start", id, "8080"]).is_err());
         assert_eq!(
             parse(&["status", id]),
-            Ok(Intent::RouteStatus { request: id.into() })
+            Ok(Intent::RouteStatus {
+                target: RouteTarget::Request(id.into())
+            })
         );
         assert_eq!(
-            parse(&["stop", "lease_01-abc"]),
+            parse(&["status", "1"]),
+            Ok(Intent::RouteStatus {
+                target: RouteTarget::Number(one)
+            })
+        );
+        assert_eq!(
+            parse(&["stop", id]),
             Ok(Intent::Stop {
-                lease_id: "lease_01-abc".into()
+                target: RouteTarget::Request(id.into())
+            })
+        );
+        assert_eq!(
+            parse(&["stop", "1"]),
+            Ok(Intent::Stop {
+                target: RouteTarget::Number(one)
             })
         );
     }
@@ -395,7 +437,10 @@ mod tests {
                 &["tcp", "80", "--public-port", "1", "--public-port", "2"],
                 ParseError::DuplicateOption,
             ),
+            (&["list", "extra"], ParseError::UnexpectedArgument),
             (&["status", "extra"], ParseError::UnexpectedArgument),
+            (&["status", "0"], ParseError::UnexpectedArgument),
+            (&["status", "01"], ParseError::UnexpectedArgument),
             (&["stop"], ParseError::MissingArgument),
             (&["stop", "id", "extra"], ParseError::UnexpectedArgument),
             (&["stop", "--help"], ParseError::UnknownOption),
@@ -406,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_ports_names_and_lease_ids() {
+    fn rejects_invalid_ports_names_and_targets() {
         for value in ["0", "65536", "-1", "+1", "1.0", "port", ""] {
             assert_eq!(parse(&["http", value]), Err(ParseError::InvalidPort));
         }
@@ -416,8 +461,18 @@ mod tests {
                 Err(ParseError::InvalidName)
             );
         }
-        for id in ["", "two words", "has/slash", "has.dot", "é"] {
-            assert_eq!(parse(&["stop", id]), Err(ParseError::InvalidLeaseId));
+        for id in [
+            "",
+            "0",
+            "01",
+            "bogus",
+            "two words",
+            "has/slash",
+            "has.dot",
+            "é",
+        ] {
+            assert_eq!(parse(&["stop", id]), Err(ParseError::InvalidTarget));
+            assert_eq!(parse(&["start", id]), Err(ParseError::InvalidTarget));
         }
     }
 
@@ -474,6 +529,10 @@ mod tests {
         );
         assert_eq!(
             parse_command(&["status", "--wait"]),
+            Err(ParseError::UnsupportedOption)
+        );
+        assert_eq!(
+            parse_command(&["list", "--wait"]),
             Err(ParseError::UnsupportedOption)
         );
         assert_eq!(

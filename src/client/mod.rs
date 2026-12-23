@@ -332,7 +332,9 @@ pub mod connector;
 
 pub mod commands;
 mod ipc;
-pub use commands::{CommandOutcome, submit, submit_and_wait, submit_structured};
+pub use commands::{
+    CommandOutcome, TunnelSummary, list_tunnels, submit, submit_and_wait, submit_structured,
+};
 
 mod relay;
 mod udp_relay;

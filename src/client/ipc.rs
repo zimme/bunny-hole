@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use super::commands::{Command, Reply};
+use super::commands::{IpcCommand, IpcReply};
 #[cfg(unix)]
 use crate::config::ConnectorConfig;
 #[cfg(unix)]
@@ -20,13 +20,15 @@ use tokio::{
 #[cfg(unix)]
 const MAX_FRAME: usize = 4096;
 #[cfg(unix)]
+const MAX_REPLY_FRAME: usize = 32 * 1024;
+#[cfg(unix)]
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(unix)]
 const MAX_CONNECTIONS: usize = 32;
 
 pub(crate) struct Call {
-    pub command: super::commands::Command,
-    pub reply: tokio::sync::oneshot::Sender<super::commands::Reply>,
+    pub command: super::commands::IpcCommand,
+    pub reply: tokio::sync::oneshot::Sender<super::commands::IpcReply>,
 }
 
 #[cfg(unix)]
@@ -36,12 +38,12 @@ mod unix_ipc {
     #[derive(Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Request {
-        command: Command,
+        command: IpcCommand,
     }
     #[derive(Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Response {
-        reply: Reply,
+        reply: IpcReply,
     }
 
     fn socket_path(config: &ConnectorConfig) -> io::Result<PathBuf> {
@@ -116,9 +118,9 @@ mod unix_ipc {
         Ok(())
     }
 
-    async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> io::Result<Vec<u8>> {
+    async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R, max_len: usize) -> io::Result<Vec<u8>> {
         let len = r.read_u32().await? as usize;
-        if len == 0 || len > MAX_FRAME {
+        if len == 0 || len > max_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid IPC frame length",
@@ -129,8 +131,12 @@ mod unix_ipc {
         Ok(bytes)
     }
 
-    async fn write_frame<W: AsyncWriteExt + Unpin>(w: &mut W, bytes: &[u8]) -> io::Result<()> {
-        if bytes.is_empty() || bytes.len() > MAX_FRAME {
+    async fn write_frame<W: AsyncWriteExt + Unpin>(
+        w: &mut W,
+        bytes: &[u8],
+        max_len: usize,
+    ) -> io::Result<()> {
+        if bytes.is_empty() || bytes.len() > max_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "IPC frame too large",
@@ -146,7 +152,7 @@ mod unix_ipc {
         tx: &tokio::sync::mpsc::Sender<Call>,
     ) -> io::Result<()> {
         check_peer(&stream)?;
-        let payload = tokio::time::timeout(IO_TIMEOUT, read_frame(&mut stream))
+        let payload = tokio::time::timeout(IO_TIMEOUT, read_frame(&mut stream, MAX_FRAME))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "IPC request timed out"))??;
         let req: Request = serde_json::from_slice(&payload)
@@ -168,9 +174,12 @@ mod unix_ipc {
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "IPC command cancelled"))?;
         let bytes = serde_json::to_vec(&Response { reply })
             .map_err(|_| io::Error::other("IPC reply encoding failed"))?;
-        tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, &bytes))
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "IPC write timed out"))??;
+        tokio::time::timeout(
+            IO_TIMEOUT,
+            write_frame(&mut stream, &bytes, MAX_REPLY_FRAME),
+        )
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "IPC write timed out"))??;
         Ok(())
     }
 
@@ -233,8 +242,8 @@ mod unix_ipc {
 
     pub(crate) async fn call(
         config: &ConnectorConfig,
-        command: Command,
-    ) -> Result<Reply, &'static str> {
+        command: IpcCommand,
+    ) -> Result<IpcReply, &'static str> {
         prepare_state_dir(&config.state_dir).map_err(|_| "connector unavailable")?;
         let path = socket_path(config).map_err(|_| "invalid control socket")?;
         let result = tokio::time::timeout(IO_TIMEOUT, async {
@@ -243,10 +252,10 @@ mod unix_ipc {
                 .map_err(|_| "connector unavailable")?;
             check_peer(&stream).map_err(|_| "connector identity mismatch")?;
             let bytes = serde_json::to_vec(&Request { command }).map_err(|_| "invalid command")?;
-            write_frame(&mut stream, &bytes)
+            write_frame(&mut stream, &bytes, MAX_FRAME)
                 .await
                 .map_err(|_| "IPC write failed")?;
-            let payload = read_frame(&mut stream)
+            let payload = read_frame(&mut stream, MAX_REPLY_FRAME)
                 .await
                 .map_err(|_| "IPC response failed")?;
             let response: Response =
@@ -304,15 +313,36 @@ mod unix_ipc {
         #[tokio::test]
         async fn frame_rejects_oversize_before_allocating_payload() {
             let bytes = (MAX_FRAME as u32 + 1).to_be_bytes().to_vec();
-            let err = read_frame(&mut bytes.as_slice()).await.unwrap_err();
+            let err = read_frame(&mut bytes.as_slice(), MAX_FRAME)
+                .await
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            let reply_bytes = (MAX_REPLY_FRAME as u32 + 1).to_be_bytes().to_vec();
+            let err = read_frame(&mut reply_bytes.as_slice(), MAX_REPLY_FRAME)
+                .await
+                .unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         }
         #[tokio::test]
         async fn frame_round_trip_preserves_payload() {
             let payload = b"bounded frame";
             let mut bytes = Vec::new();
-            write_frame(&mut bytes, payload).await.unwrap();
-            assert_eq!(read_frame(&mut bytes.as_slice()).await.unwrap(), payload);
+            write_frame(&mut bytes, payload, MAX_FRAME).await.unwrap();
+            assert_eq!(
+                read_frame(&mut bytes.as_slice(), MAX_FRAME).await.unwrap(),
+                payload
+            );
+            let large_reply = vec![b'x'; MAX_FRAME + 128];
+            let mut reply_bytes = Vec::new();
+            write_frame(&mut reply_bytes, &large_reply, MAX_REPLY_FRAME)
+                .await
+                .unwrap();
+            assert_eq!(
+                read_frame(&mut reply_bytes.as_slice(), MAX_REPLY_FRAME)
+                    .await
+                    .unwrap(),
+                large_reply
+            );
         }
     }
 }
@@ -322,7 +352,7 @@ pub(crate) use unix_ipc::{Server, bind, call};
 
 #[cfg(windows)]
 mod windows_ipc {
-    use super::super::commands::{Command, Reply};
+    use super::super::commands::{IpcCommand, IpcReply};
     use super::Call;
     use crate::config::ConnectorConfig;
     use serde::{Deserialize, Serialize};
@@ -339,6 +369,7 @@ mod windows_ipc {
     };
 
     const MAX_FRAME: usize = 4096;
+    const MAX_REPLY_FRAME: usize = 32 * 1024;
     const IO_TIMEOUT: Duration = Duration::from_secs(5);
     const MAX_CONNECTIONS: usize = 32;
     const TOKEN_HEX_LEN: usize = 64;
@@ -354,13 +385,13 @@ mod windows_ipc {
     #[serde(deny_unknown_fields)]
     struct Request {
         token: String,
-        command: Command,
+        command: IpcCommand,
     }
 
     #[derive(Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Response {
-        reply: Reply,
+        reply: IpcReply,
     }
 
     fn endpoint_name(config: &ConnectorConfig) -> io::Result<(PathBuf, String)> {
@@ -416,9 +447,9 @@ mod windows_ipc {
         Ok(ep)
     }
 
-    async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> io::Result<Vec<u8>> {
+    async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R, max_len: usize) -> io::Result<Vec<u8>> {
         let len = r.read_u32().await? as usize;
-        if len == 0 || len > MAX_FRAME {
+        if len == 0 || len > max_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid IPC frame length",
@@ -429,8 +460,12 @@ mod windows_ipc {
         Ok(bytes)
     }
 
-    async fn write_frame<W: AsyncWriteExt + Unpin>(w: &mut W, bytes: &[u8]) -> io::Result<()> {
-        if bytes.is_empty() || bytes.len() > MAX_FRAME {
+    async fn write_frame<W: AsyncWriteExt + Unpin>(
+        w: &mut W,
+        bytes: &[u8],
+        max_len: usize,
+    ) -> io::Result<()> {
+        if bytes.is_empty() || bytes.len() > max_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "IPC frame too large",
@@ -446,7 +481,7 @@ mod windows_ipc {
         expected_token: &str,
         tx: &tokio::sync::mpsc::Sender<Call>,
     ) -> io::Result<()> {
-        let payload = tokio::time::timeout(IO_TIMEOUT, read_frame(&mut stream))
+        let payload = tokio::time::timeout(IO_TIMEOUT, read_frame(&mut stream, MAX_FRAME))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "IPC request timed out"))??;
         let req: Request = serde_json::from_slice(&payload)
@@ -474,9 +509,12 @@ mod windows_ipc {
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "IPC command cancelled"))?;
         let bytes = serde_json::to_vec(&Response { reply })
             .map_err(|_| io::Error::other("IPC reply encoding failed"))?;
-        tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, &bytes))
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "IPC write timed out"))??;
+        tokio::time::timeout(
+            IO_TIMEOUT,
+            write_frame(&mut stream, &bytes, MAX_REPLY_FRAME),
+        )
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "IPC write timed out"))??;
         Ok(())
     }
 
@@ -544,8 +582,8 @@ mod windows_ipc {
 
     pub(crate) async fn call(
         config: &ConnectorConfig,
-        command: Command,
-    ) -> Result<Reply, &'static str> {
+        command: IpcCommand,
+    ) -> Result<IpcReply, &'static str> {
         crate::fs_private::ensure_private_dir(&config.state_dir, false)
             .map_err(|_| "connector unavailable")?;
         let (path, _) = endpoint_name(config).map_err(|_| "invalid control socket")?;
@@ -559,10 +597,10 @@ mod windows_ipc {
                 command,
             })
             .map_err(|_| "invalid command")?;
-            write_frame(&mut stream, &bytes)
+            write_frame(&mut stream, &bytes, MAX_FRAME)
                 .await
                 .map_err(|_| "IPC write failed")?;
-            let payload = read_frame(&mut stream)
+            let payload = read_frame(&mut stream, MAX_REPLY_FRAME)
                 .await
                 .map_err(|_| "IPC response failed")?;
             let response: Response =
@@ -592,7 +630,14 @@ mod windows_ipc {
         #[tokio::test]
         async fn frame_rejects_oversize_before_allocating_payload() {
             let bytes = (MAX_FRAME as u32 + 1).to_be_bytes().to_vec();
-            let err = read_frame(&mut bytes.as_slice()).await.unwrap_err();
+            let err = read_frame(&mut bytes.as_slice(), MAX_FRAME)
+                .await
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            let reply_bytes = (MAX_REPLY_FRAME as u32 + 1).to_be_bytes().to_vec();
+            let err = read_frame(&mut reply_bytes.as_slice(), MAX_REPLY_FRAME)
+                .await
+                .unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         }
 
@@ -600,8 +645,22 @@ mod windows_ipc {
         async fn frame_round_trip_preserves_payload() {
             let payload = b"bounded frame";
             let mut bytes = Vec::new();
-            write_frame(&mut bytes, payload).await.unwrap();
-            assert_eq!(read_frame(&mut bytes.as_slice()).await.unwrap(), payload);
+            write_frame(&mut bytes, payload, MAX_FRAME).await.unwrap();
+            assert_eq!(
+                read_frame(&mut bytes.as_slice(), MAX_FRAME).await.unwrap(),
+                payload
+            );
+            let large_reply = vec![b'x'; MAX_FRAME + 128];
+            let mut reply_bytes = Vec::new();
+            write_frame(&mut reply_bytes, &large_reply, MAX_REPLY_FRAME)
+                .await
+                .unwrap();
+            assert_eq!(
+                read_frame(&mut reply_bytes.as_slice(), MAX_REPLY_FRAME)
+                    .await
+                    .unwrap(),
+                large_reply
+            );
         }
     }
 }

@@ -48,14 +48,20 @@ carrothole tcp 25565 --public-port 25565 --wait --json
 carrothole udp 3784 --public-port 3784 --wait --json
 ```
 
-Read `requestId`, `state`, and `binding` (e.g. `https://webhook-test.example.com`) from the JSON response. Only hand out the public URL after `state` is `"serving"` or `"listening"` and `ok` is `true`.
+Read `number`, `requestId`, `state`, and `binding` (e.g. `https://webhook-test.example.com`) from the JSON response. Only hand out the public URL after `state` is `"serving"` or `"listening"` and `ok` is `true`.
+
+To list active tunnels on the running connector:
+
+```sh
+carrothole list --json
+```
 
 ## 4. Tear down temporary tunnels
 
-Always release temporary tunnels once testing finishes:
+Always release temporary tunnels once testing finishes (prefer `requestId` in automation; monotonic tunnel numbers are also accepted):
 
 ```sh
-carrothole stop <request-id> --json
+carrothole stop <request-id-or-number> --json
 ```
 
 ## 5. Declarative production & homelab routes

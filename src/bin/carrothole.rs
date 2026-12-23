@@ -17,14 +17,17 @@ Usage
   carrothole http <local-port> [--name <label>] [--persistent] [--wait] [--json]
   carrothole tcp <local-port> [--public-port <port>] [--persistent] [--wait] [--json]
   carrothole udp <local-port> [--public-port <port>] [--persistent] [--wait] [--json]
-  carrothole status [request-id] [--json]
-  carrothole start <request-id> [--wait] [--json]
-  carrothole stop <request-id> [--json]
+  carrothole list [--json]
+  carrothole status [number|request-id] [--json]
+  carrothole start <number|request-id> [--wait] [--json]
+  carrothole stop <number|request-id> [--json]
   carrothole instructions [--json]
 
 After pairing, run one connector, then request tunnels in another terminal.
 A local port selects the service on this device. A public port requires a host grant.
 Approval does not mean forwarding is live.
+Use carrothole list (or ls) to view active tunnels and their numbers.
+Pass either a tunnel number (e.g. 1) or full request ID (req_...) to status, start, or stop.
 Use --wait to block until DNS/HTTPS publishing completes (and auto-start approved persistent routes).
 Use --json for machine-readable output (recommended for AI agents and scripts).
 Run carrothole instructions for setup, approval and security guidance.";
@@ -46,7 +49,8 @@ Typical session (human or AI agent)
   carrothole http 3000 --name api --wait --json
   carrothole tcp 25565 --public-port 25565 --wait --json
   carrothole udp 3784 --public-port 3784 --wait --json
-  carrothole stop <request-id> --json
+  carrothole list --json
+  carrothole stop <number-or-request-id> --json
 
 Run the connector
   Start exactly one foreground connector for this enrollment and state directory.
@@ -70,17 +74,61 @@ Requesting routes
 
 Decisions and forwarding
   A request may be pending owner approval, denied, publishing, or ready. Use
-  status <request-id> --json to inspect that request; plain status reports enrollment only.
-  Approval is not proof of forwarding. Use start <request-id> (or pass --wait) after
-  approval, then wait for serving/listening before connecting. stop <request-id> releases
-  the route. Temporary route state belongs to the foreground connector session; a
-  connector restart loses pending temporary start context, so check status before retrying.
+  carrothole list (or ls) to list active tunnels with their monotonic numbers, and
+  status <number|request-id> --json to inspect one tunnel. Plain status reports enrollment
+  and any tunnels on the running connector. Approval is not proof of forwarding. Use
+  start <number|request-id> (or pass --wait) after approval, then wait for
+  serving/listening before connecting. stop <number|request-id> releases the route.
+  Temporary route state belongs to the foreground connector session; a connector restart
+  loses pending temporary start context, so check status before retrying.
 
 No command prints a private key. owner-init prints the 64-hex SHA-256 commitment to the
 hybrid Ed25519 + ML-DSA-65 owner key; owner-passkey prints a one-time authorization signature.
 Treat that proof as secret and use it only in the matching dashboard ceremony. Treat
 enrollment phrases and host fingerprints as pairing information; do not put them in logs
 or public tickets. See docs/development.md for runtime, transport and host provisioning.";
+
+fn format_tunnels(tunnels: &[carrothole::client::TunnelSummary]) -> String {
+    if tunnels.is_empty() {
+        return "No active tunnels.".to_owned();
+    }
+    let num_w = tunnels
+        .iter()
+        .map(|t| t.number.to_string().len())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let state_w = tunnels
+        .iter()
+        .map(|t| t.state.len())
+        .max()
+        .unwrap_or(5)
+        .max(5);
+    let pub_w = tunnels
+        .iter()
+        .map(|t| t.binding.len())
+        .max()
+        .unwrap_or(6)
+        .max(6);
+    let local_w = tunnels
+        .iter()
+        .map(|t| t.local.len())
+        .max()
+        .unwrap_or(5)
+        .max(5);
+    let mut out = format!(
+        "{:<num_w$}  {:<state_w$}  {:<pub_w$}  {:<local_w$}  ID",
+        "#", "STATE", "PUBLIC", "LOCAL"
+    );
+    for t in tunnels {
+        out.push('\n');
+        out.push_str(&format!(
+            "{:<num_w$}  {:<state_w$}  {:<pub_w$}  {:<local_w$}  {}",
+            t.number, t.state, t.binding, t.local, t.request_id
+        ));
+    }
+    out
+}
 
 fn emit_error(json_mode: bool, error: &str) {
     if json_mode {
@@ -121,11 +169,8 @@ async fn main() -> ExitCode {
                 eprintln!("carrothole: connector requires a private absolute CARROTHOLE_STATE_DIR");
                 return ExitCode::from(78);
             };
-            let ready = || {
-                println!(
-                    "Connector authenticated. Check individual routes with carrothole status <request-id>."
-                )
-            };
+            let ready =
+                || println!("Connector authenticated. List active tunnels with carrothole list.");
             let result = match args.as_slice() {
                 ["connector", "--trust-cert", path] => {
                     carrothole::client::connector::run(&config, std::path::Path::new(path), ready)
@@ -244,6 +289,27 @@ async fn main() -> ExitCode {
                             }
                         }
                     }
+                    Intent::List => {
+                        let Ok(config) = carrothole::config::ConnectorConfig::from_lookup(|k| {
+                            std::env::var(k).ok()
+                        }) else {
+                            emit_error(
+                                parsed.json,
+                                "connector unavailable without CARROTHOLE_STATE_DIR",
+                            );
+                            return ExitCode::from(69);
+                        };
+                        match carrothole::client::list_tunnels(&config).await {
+                            Ok(tunnels) if parsed.json => {
+                                println!("{}", json!({"ok": true, "tunnels": tunnels}));
+                            }
+                            Ok(tunnels) => println!("{}", format_tunnels(&tunnels)),
+                            Err(error) => {
+                                emit_error(parsed.json, error);
+                                return ExitCode::from(69);
+                            }
+                        }
+                    }
                     Intent::Status => {
                         let Ok(config) = carrothole::config::ConnectorConfig::from_lookup(|k| {
                             std::env::var(k).ok()
@@ -255,17 +321,30 @@ async fn main() -> ExitCode {
                             return ExitCode::from(69);
                         };
                         match carrothole::client::status(&config.state_dir).await {
-                            Ok((id, state)) if parsed.json => {
-                                println!(
-                                    "{}",
-                                    json!({
-                                        "ok": true,
-                                        "enrollmentId": id.to_string(),
-                                        "status": state,
-                                    })
-                                );
+                            Ok((id, state)) => {
+                                let (connector_running, tunnels) =
+                                    match carrothole::client::list_tunnels(&config).await {
+                                        Ok(list) => (true, list),
+                                        Err(_) => (false, Vec::new()),
+                                    };
+                                if parsed.json {
+                                    println!(
+                                        "{}",
+                                        json!({
+                                            "ok": true,
+                                            "enrollmentId": id.to_string(),
+                                            "status": state,
+                                            "connectorRunning": connector_running,
+                                            "tunnels": tunnels,
+                                        })
+                                    );
+                                } else {
+                                    println!("Enrollment {id} is {state}");
+                                    if connector_running {
+                                        println!("\n{}", format_tunnels(&tunnels));
+                                    }
+                                }
                             }
-                            Ok((id, state)) => println!("Enrollment {id} is {state}"),
                             Err(error) => {
                                 emit_error(parsed.json, error);
                                 return ExitCode::from(69);

@@ -39,10 +39,21 @@ struct Registration {
     public: NonZeroU16,
     hostname: Option<String>,
     udp: bool,
+    publication: Option<super::commands::Publication>,
     expires: watch::Sender<Instant>,
     renew_at: Option<Instant>,
     cancel_trigger: crate::quic::CancelTrigger,
     cancel: CancelToken,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ActiveRegistration {
+    pub id: RequestId,
+    pub local: SocketAddrV4,
+    pub public: NonZeroU16,
+    pub hostname: Option<String>,
+    pub udp: bool,
+    pub publication: Option<super::commands::Publication>,
 }
 #[derive(Clone, Default)]
 pub(crate) struct Registry(Arc<Mutex<HashMap<RequestId, Registration>>>);
@@ -110,6 +121,7 @@ impl Registry {
                 public,
                 hostname,
                 udp,
+                publication: None,
                 expires,
                 renew_at: None,
                 cancel_trigger,
@@ -153,6 +165,39 @@ impl Registry {
             .is_some_and(|entry| {
                 entry.renew_at.is_some() && *entry.expires.borrow() > Instant::now()
             })
+    }
+
+    pub fn set_publication(
+        &self,
+        id: &RequestId,
+        publication: Option<super::commands::Publication>,
+    ) {
+        if let Some(entry) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(id)
+        {
+            entry.publication = publication;
+        }
+    }
+
+    pub fn active_snapshot(&self) -> Vec<ActiveRegistration> {
+        let now = Instant::now();
+        let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.retain(|_, r| *r.expires.borrow() > now);
+        entries
+            .iter()
+            .filter(|(_, r)| r.renew_at.is_some())
+            .map(|(id, r)| ActiveRegistration {
+                id: *id,
+                local: r.local,
+                public: r.public,
+                hostname: r.hostname.clone(),
+                udp: r.udp,
+                publication: r.publication,
+            })
+            .collect()
     }
 
     pub fn forget(&self, id: &RequestId) {

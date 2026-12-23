@@ -403,39 +403,71 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     }
     assert!(ipc::bind(&local).is_err());
     let ask = |port: &str| crate::cli::parse(&["tcp", "22", "--public-port", port]).unwrap();
-    let (a, b) = tokio::join!(submit(&local, ask("3100")), submit(&local, ask("3101")));
+    let (a, b) = tokio::join!(
+        submit_structured(&local, ask("3100")),
+        submit_structured(&local, ask("3101"))
+    );
     let a = a.unwrap();
     let b = b.unwrap();
-    assert!(a.ends_with("tcp/3100 Awaiting"), "{a}");
-    assert!(b.ends_with("tcp/3101 Awaiting"), "{b}");
+    assert_eq!(a.binding.as_deref(), Some("tcp/3100"));
+    assert_eq!(a.state, "awaiting");
+    assert_eq!(b.binding.as_deref(), Some("tcp/3101"));
+    assert_eq!(b.state, "awaiting");
+    let a_num = a.number.expect("tunnel number for a");
+    let b_num = b.number.expect("tunnel number for b");
+    assert_ne!(a_num, b_num);
+    let listed = list_tunnels(&local).await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(
+        listed
+            .iter()
+            .any(|t| t.number == a_num && t.binding == "tcp/3100")
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|t| t.number == b_num && t.binding == "tcp/3101")
+    );
     assert!(submit(&local, ask("3102")).await.is_err());
-    let request = a.split_whitespace().next().unwrap();
+    let request = a.request_id.as_deref().unwrap();
     assert!(
         submit(&local, crate::cli::parse(&["start", request]).unwrap())
             .await
             .is_err()
     );
-    let released = submit(&local, crate::cli::parse(&["stop", request]).unwrap())
+    let a_num_str = a_num.to_string();
+    let released = submit_structured(&local, crate::cli::parse(&["stop", &a_num_str]).unwrap())
         .await
         .unwrap();
-    assert!(released.ends_with("tcp/3100 Released"));
-    assert_eq!(
-        submit(&local, crate::cli::parse(&["status", request]).unwrap())
+    assert_eq!(released.state, "released");
+    assert_eq!(released.binding.as_deref(), Some("tcp/3100"));
+    assert_eq!(released.request_id.as_deref(), Some(request));
+    assert_eq!(released.number, Some(a_num));
+    assert!(
+        submit_structured(&local, crate::cli::parse(&["stop", &a_num_str]).unwrap())
             .await
-            .unwrap(),
-        released
+            .is_err(),
+        "stopped tunnel number must not resolve again"
     );
+    let status_after = submit_structured(&local, crate::cli::parse(&["status", request]).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(status_after.state, "released");
+    assert_eq!(status_after.binding.as_deref(), Some("tcp/3100"));
     assert!(matches!(
         ipc::call(
             &local,
-            commands::Command::QueryV1 {
+            commands::IpcCommand::Wire(commands::Command::QueryV1 {
                 request: request.into()
-            }
+            })
         )
         .await
         .unwrap(),
-        commands::Reply::RequestV1 {
-            status: commands::Decision::Released,
+        commands::IpcReply::Wire {
+            reply: commands::Reply::RequestV1 {
+                status: commands::Decision::Released,
+                ..
+            },
             ..
         }
     ));
@@ -447,10 +479,15 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         &udp_addr.port().to_string(),
     ])
     .unwrap();
-    let opened = submit(&local, intent).await;
+    let opened = submit_structured(&local, intent).await;
     if transport == crate::identity::descriptor::Transport::Quic {
         let active = opened.unwrap();
-        assert!(active.contains("listening on host UDP port"), "{active}");
+        assert_eq!(active.state, "listening");
+        assert!(
+            active.message.contains("listening on host UDP port"),
+            "{}",
+            active.message
+        );
         timeout(Duration::from_secs(5), async {
             let a = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
             let b = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -486,11 +523,12 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
                 assert_eq!(source, udp_addr);
                 assert_eq!(&buf[..len], expected.as_bytes());
             }
-            let request = active.split_whitespace().next().unwrap();
-            let released = submit(&local, crate::cli::parse(&["stop", request]).unwrap())
-                .await
-                .unwrap();
-            assert!(released.ends_with(" Released"));
+            let request = active.request_id.as_deref().unwrap();
+            let released =
+                submit_structured(&local, crate::cli::parse(&["stop", request]).unwrap())
+                    .await
+                    .unwrap();
+            assert_eq!(released.state, "released");
             udp_service.send_to(b"late", first).await.unwrap();
             assert!(
                 timeout(Duration::from_millis(100), a.recv_from(&mut buf))
@@ -512,8 +550,13 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         &ingress.port().to_string(),
     ])
     .unwrap();
-    let active = submit(&local, intent).await.unwrap();
-    assert!(active.contains("listening on host TCP port"), "{active}");
+    let active = submit_structured(&local, intent).await.unwrap();
+    assert_eq!(active.state, "listening");
+    assert!(
+        active.message.contains("listening on host TCP port"),
+        "{}",
+        active.message
+    );
     timeout(Duration::from_secs(5), async {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut viewer = TcpStream::connect(if exposed {
@@ -531,11 +574,11 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         service.write_all(b"pong").await.unwrap();
         viewer.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"pong");
-        let request = active.split_whitespace().next().unwrap();
-        let stopped = submit(&local, crate::cli::parse(&["stop", request]).unwrap())
+        let request = active.request_id.as_deref().unwrap();
+        let stopped = submit_structured(&local, crate::cli::parse(&["stop", request]).unwrap())
             .await
             .unwrap();
-        assert!(stopped.ends_with(" Released"));
+        assert_eq!(stopped.state, "released");
         assert!(matches!(service.read(&mut buf).await, Ok(0) | Err(_)));
         while TcpStream::connect(ingress).await.is_ok() {
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -543,7 +586,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     })
     .await
     .unwrap();
-    let web = submit(
+    let web = submit_structured(
         &local,
         crate::cli::parse(&[
             "http",
@@ -555,7 +598,24 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     )
     .await
     .unwrap();
-    assert!(web.contains("serving api.example.test"), "{web}");
+    assert_eq!(web.state, "serving");
+    assert!(
+        web.message.contains("serving api.example.test"),
+        "{}",
+        web.message
+    );
+    let web_num = web.number.expect("tunnel number for http route");
+    assert!(
+        web_num > b_num,
+        "expected monotonic number > {b_num}, got {web_num}"
+    );
+    let listed_http = list_tunnels(&local).await.unwrap();
+    assert!(listed_http.iter().any(|t| {
+        t.number == web_num
+            && t.state == "serving"
+            && t.binding == "https://api.example.test"
+            && Some(t.request_id.as_str()) == web.request_id.as_deref()
+    }));
     timeout(Duration::from_secs(8), async {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let rejected = || async {
@@ -614,12 +674,13 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         assert_eq!(origin_ws.next().await.unwrap().unwrap(), message);
         origin_ws.send(message.clone()).await.unwrap();
         assert_eq!(viewer_ws.next().await.unwrap().unwrap(), message);
-        let request = web.split_whitespace().next().unwrap();
-        assert!(
-            submit(&local, crate::cli::parse(&["stop", request]).unwrap())
+        let web_num_str = web_num.to_string();
+        assert_eq!(
+            submit_structured(&local, crate::cli::parse(&["stop", &web_num_str]).unwrap())
                 .await
                 .unwrap()
-                .ends_with(" Released")
+                .state,
+            "released"
         );
         let mut fresh = TcpStream::connect(app).await.unwrap();
         fresh.write_all(b"GET / HTTP/1.1\r\nHost: api.example.test\r\nConnection: close\r\n\r\n")
@@ -641,24 +702,25 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
             }
         }
         let local_port = origin.local_addr().unwrap().port().to_string();
-        let prepared = submit(
+        let prepared = submit_structured(
             &local,
             crate::cli::parse(&["http", &local_port, "--name", "persist", "--persistent"]).unwrap(),
         )
         .await
         .unwrap();
-        assert!(
-            prepared.ends_with("https://persist.example.test Approved"),
-            "{prepared}"
+        assert_eq!(
+            prepared.binding.as_deref(),
+            Some("https://persist.example.test")
         );
-        let request = prepared.split_whitespace().next().unwrap();
+        assert_eq!(prepared.state, "approved");
+        let persist_num = prepared.number.expect("tunnel number for persistent route");
+        let persist_num_str = persist_num.to_string();
+        let request = prepared.request_id.as_deref().unwrap();
         let start = || crate::cli::parse(&["start", request]).unwrap();
         let status = || crate::cli::parse(&["status", request]).unwrap();
-        assert!(
-            submit(&local, status())
-                .await
-                .unwrap()
-                .ends_with(" Approved")
+        assert_eq!(
+            submit_structured(&local, status()).await.unwrap().state,
+            "approved"
         );
         assert!(
             submit(&local, start())
@@ -727,9 +789,12 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
                 if connector.is_finished() {
                     panic!("connector restart failed: {:?}", (&mut connector).await);
                 }
-                if submit(&local, status())
-                    .await
-                    .is_ok_and(|v| v.contains("serving persist.example.test"))
+                if submit(
+                    &local,
+                    crate::cli::parse(&["status", &persist_num_str]).unwrap(),
+                )
+                .await
+                .is_ok_and(|v| v.contains("serving persist.example.test"))
                 {
                     break;
                 }
@@ -738,6 +803,14 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         })
         .await
         .unwrap();
+        assert!(
+            list_tunnels(&local)
+                .await
+                .unwrap()
+                .iter()
+                .any(|t| t.number == persist_num && t.request_id == request && t.persistent),
+            "persistent route number must survive connector restart"
+        );
         let old_id = crate::policy::RequestId::parse(request).unwrap();
         let origin_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port_b = std::num::NonZeroU16::new(origin_b.local_addr().unwrap().port()).unwrap();
@@ -792,14 +865,14 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         assert!(
             super::ipc::call(
                 &local,
-                super::commands::Command::StageReplaceHttpV1 {
+                super::commands::IpcCommand::Wire(super::commands::Command::StageReplaceHttpV1 {
                     predecessor: request.into(),
                     operation: crate::policy::OperationId::from_bytes([0xaa; 16]).to_string(),
                     local: port_b,
                     private_ip: None,
                     name: "persist".into(),
                     expected_zone: "example.test".into(),
-                }
+                })
             )
             .await
             .is_err()
@@ -807,14 +880,14 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         assert!(
             super::ipc::call(
                 &local,
-                super::commands::Command::CommitReplaceHttpV1 {
+                super::commands::IpcCommand::Wire(super::commands::Command::CommitReplaceHttpV1 {
                     predecessor: request.into(),
                     request: crate::policy::RequestId::from_bytes([0xbb; 16]).to_string(),
                     operation: crate::policy::OperationId::from_bytes([0xaa; 16]).to_string(),
                     hostname: "persist.example.test".into(),
                     local: port_b,
                     private_ip: None,
-                }
+                })
             )
             .await
             .is_err()
@@ -975,21 +1048,20 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         .await
         .unwrap();
         assert_eq!(third_status, super::commands::PersistentStatus::Active);
-        assert!(
-            submit(&local, status())
-                .await
-                .unwrap()
-                .ends_with(" Released")
+        assert_eq!(
+            submit_structured(&local, status()).await.unwrap().state,
+            "released"
         );
         let third_request = third_id.to_string();
-        assert!(
-            submit(
+        assert_eq!(
+            submit_structured(
                 &local,
                 crate::cli::parse(&["stop", &third_request]).unwrap()
             )
             .await
             .unwrap()
-            .ends_with(" Released")
+            .state,
+            "released"
         );
         let cancelled_reply = timeout(Duration::from_secs(2), inflight_b)
             .await
@@ -1036,8 +1108,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
             .iter()
             .find(|r| {
                 r.request
-                    == crate::policy::RequestId::parse(web.split_whitespace().next().unwrap())
-                        .unwrap()
+                    == crate::policy::RequestId::parse(web.request_id.as_deref().unwrap()).unwrap()
             })
             .unwrap();
         assert_eq!(row.state, crate::routes::ReservationState::Retiring);

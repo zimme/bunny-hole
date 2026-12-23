@@ -138,15 +138,17 @@ In another terminal with the same state directory:
 
 ```sh
 carrothole http 3000 --name api --wait
-# Output: req_0123abcd... serving api.example.com
+# Output: #1 serving api.example.com (req_0123abcd...)
 ```
 
-The command prints a request ID (like `req_0123abcd...`) that uniquely identifies this
-tunnel. Use it to check or close the tunnel later:
+List active tunnels and their numbers with `carrothole list` (or `ls`). Numbers are
+never reused after a tunnel stops, so closing `#1` never shifts `#2`. Check or close a
+tunnel using either its number or its full `req_...` ID:
 
 ```sh
-carrothole status req_0123abcd...
-carrothole stop req_0123abcd...
+carrothole list
+carrothole status 1
+carrothole stop 1
 ```
 
 Add `--json` to any command for machine-readable output (used by scripts and AI agents).

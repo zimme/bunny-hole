@@ -1,13 +1,18 @@
 //! One bounded request and one reply per connector-initiated stream.
 //! Enrollment and device are deliberately absent. Only the admitted session supplies them.
 use crate::{
-    cli::{Intent, Protocol},
+    cli::{Intent, Protocol, RouteTarget},
     identity::OsEntropy,
     policy::*,
     stream::ReliableSession,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, io, num::NonZeroU16 as Port, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    num::{NonZeroU16 as Port, NonZeroU64},
+    time::Duration,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, timeout};
 
@@ -108,6 +113,43 @@ pub(crate) enum Publication {
     Blocked,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TunnelSummary {
+    pub number: u64,
+    pub request_id: String,
+    pub state: String,
+    pub binding: String,
+    pub local: String,
+    pub persistent: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(tag = "ipc", deny_unknown_fields)]
+pub(crate) enum IpcCommand {
+    Wire(Command),
+    List,
+    StartByNumber { number: NonZeroU64 },
+    QueryByNumber { number: NonZeroU64 },
+    ReleaseByNumber { number: NonZeroU64 },
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(tag = "ipcReply", deny_unknown_fields)]
+pub(crate) enum IpcReply {
+    Wire {
+        reply: Reply,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<u64>,
+    },
+    List {
+        tunnels: Vec<TunnelSummary>,
+    },
+    UnknownTunnel {
+        number: u64,
+    },
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(tag = "reply", deny_unknown_fields)]
 pub(crate) enum Reply {
@@ -151,6 +193,24 @@ pub(crate) enum Decision {
     Revoked,
 }
 
+impl IpcCommand {
+    fn from_intent(intent: Intent) -> Result<Self, &'static str> {
+        match intent {
+            Intent::List => Ok(Self::List),
+            Intent::Start {
+                target: RouteTarget::Number(number),
+            } => Ok(Self::StartByNumber { number }),
+            Intent::RouteStatus {
+                target: RouteTarget::Number(number),
+            } => Ok(Self::QueryByNumber { number }),
+            Intent::Stop {
+                target: RouteTarget::Number(number),
+            } => Ok(Self::ReleaseByNumber { number }),
+            other => Command::from_intent(other).map(Self::Wire),
+        }
+    }
+}
+
 impl Command {
     fn from_intent(intent: Intent) -> Result<Self, &'static str> {
         match intent {
@@ -190,15 +250,15 @@ impl Command {
                     },
                 })
             }
-            Intent::Start { request } if RequestId::parse(&request).is_some() => {
-                Ok(Self::StartV1 { request })
-            }
-            Intent::RouteStatus { request } if RequestId::parse(&request).is_some() => {
-                Ok(Self::QueryV1 { request })
-            }
-            Intent::Stop { lease_id } if RequestId::parse(&lease_id).is_some() => {
-                Ok(Self::ReleaseV1 { request: lease_id })
-            }
+            Intent::Start {
+                target: RouteTarget::Request(request),
+            } if RequestId::parse(&request).is_some() => Ok(Self::StartV1 { request }),
+            Intent::RouteStatus {
+                target: RouteTarget::Request(request),
+            } if RequestId::parse(&request).is_some() => Ok(Self::QueryV1 { request }),
+            Intent::Stop {
+                target: RouteTarget::Request(request),
+            } if RequestId::parse(&request).is_some() => Ok(Self::ReleaseV1 { request }),
             _ => Err("expected a route command or request ID"),
         }
     }
@@ -403,10 +463,151 @@ struct LocalRoute {
     until: Instant,
 }
 
-#[derive(Default)]
-pub(crate) struct LocalRoutes(HashMap<RequestId, LocalRoute>, Option<journal::Journal>);
+pub(crate) struct LocalRoutes {
+    routes: HashMap<RequestId, LocalRoute>,
+    numbers: HashMap<RequestId, u64>,
+    next_number: u64,
+    journal: Option<journal::Journal>,
+}
+
+impl Default for LocalRoutes {
+    fn default() -> Self {
+        Self {
+            routes: HashMap::new(),
+            numbers: HashMap::new(),
+            next_number: 1,
+            journal: None,
+        }
+    }
+}
+
+fn format_local_endpoint(ip: Option<std::net::Ipv4Addr>, port: Port) -> String {
+    match ip {
+        Some(addr) if addr != std::net::Ipv4Addr::LOCALHOST => format!("{addr}:{port}"),
+        _ => format!(":{port}"),
+    }
+}
 
 impl LocalRoutes {
+    fn assign_number(&mut self, id: RequestId) -> u64 {
+        if let Some(&number) = self.numbers.get(&id) {
+            return number;
+        }
+        let number = self.next_number.max(1);
+        self.next_number = number.saturating_add(1);
+        self.numbers.insert(id, number);
+        number
+    }
+
+    fn number_of(&self, id: &RequestId) -> Option<u64> {
+        self.numbers.get(id).copied()
+    }
+
+    fn forget_number(&mut self, id: &RequestId) -> Option<u64> {
+        self.numbers.remove(id)
+    }
+
+    fn prune(&mut self, registry: &super::relay::Registry) {
+        let now = Instant::now();
+        self.routes.retain(|_, route| route.until > now);
+        self.numbers
+            .retain(|id, _| self.routes.contains_key(id) || registry.is_active(id));
+    }
+
+    fn resolve_number(
+        &mut self,
+        number: u64,
+        registry: &super::relay::Registry,
+    ) -> Option<RequestId> {
+        self.prune(registry);
+        self.numbers
+            .iter()
+            .find_map(|(id, &n)| (n == number).then_some(*id))
+    }
+
+    fn list(&mut self, registry: &super::relay::Registry) -> Vec<TunnelSummary> {
+        let now = Instant::now();
+        self.routes.retain(|_, route| route.until > now);
+        let active = registry.active_snapshot();
+        let active_map: HashMap<RequestId, super::relay::ActiveRegistration> =
+            active.into_iter().map(|entry| (entry.id, entry)).collect();
+        self.numbers
+            .retain(|id, _| self.routes.contains_key(id) || active_map.contains_key(id));
+        let mut all_ids: Vec<RequestId> = self
+            .routes
+            .keys()
+            .chain(active_map.keys())
+            .copied()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        all_ids.sort_by_key(ToString::to_string);
+        for &id in &all_ids {
+            self.assign_number(id);
+        }
+        let mut summaries = Vec::with_capacity(all_ids.len());
+        for id in all_ids {
+            let number = self.numbers[&id];
+            if let Some(entry) = active_map.get(&id) {
+                let (state, binding) = if let Some(ref hostname) = entry.hostname {
+                    let state = match entry.publication {
+                        None => "serving",
+                        Some(Publication::Pending) => "publishing",
+                        Some(Publication::Blocked) => "blocked",
+                    };
+                    (state, format!("https://{hostname}"))
+                } else if entry.udp {
+                    ("listening", format!("udp/{}", entry.public))
+                } else {
+                    ("listening", format!("tcp/{}", entry.public))
+                };
+                let persistent = self.routes.get(&id).is_some_and(|r| r.persistent);
+                summaries.push(TunnelSummary {
+                    number,
+                    request_id: id.to_string(),
+                    state: state.to_owned(),
+                    binding,
+                    local: match Port::new(entry.local.port()) {
+                        Some(port) => format_local_endpoint(Some(*entry.local.ip()), port),
+                        None => entry.local.to_string(),
+                    },
+                    persistent,
+                });
+            } else if let Some(route) = self.routes.get(&id) {
+                let (local, private_ip) = match &route.attach {
+                    Command::AttachHttpV1 {
+                        local, private_ip, ..
+                    }
+                    | Command::AttachTcpV1 {
+                        local, private_ip, ..
+                    }
+                    | Command::AttachUdpV1 {
+                        local, private_ip, ..
+                    } => (Some(*local), *private_ip),
+                    _ => (None, None),
+                };
+                let local = local
+                    .map(|port| format_local_endpoint(private_ip, port))
+                    .unwrap_or_default();
+                summaries.push(TunnelSummary {
+                    number,
+                    request_id: id.to_string(),
+                    state: if route.resume {
+                        "reconnecting"
+                    } else {
+                        "pending"
+                    }
+                    .to_owned(),
+                    binding: route.binding.clone(),
+                    local,
+                    persistent: route.persistent,
+                });
+            }
+        }
+        summaries.sort_by_key(|summary| summary.number);
+        summaries
+    }
+
     fn start(
         &mut self,
         expected: &str,
@@ -417,7 +618,7 @@ impl LocalRoutes {
         if RequestId::parse(expected) != Some(id) {
             return None;
         }
-        let route = self.0.get_mut(&id)?;
+        let route = self.routes.get_mut(&id)?;
         (route.until > now && route.matches_binding(binding)).then_some(route)
     }
 }
@@ -584,6 +785,9 @@ async fn attach(
         _ => None,
     };
     if valid_seconds.is_some_and(|seconds| registry.renew(&id, started, seconds)) {
+        if let Ok(Ok(Reply::ServingV1 { publication, .. })) = &reply {
+            registry.set_publication(&id, *publication);
+        }
         return reply.ok()?.ok();
     }
     registry.forget(&id);
@@ -595,9 +799,9 @@ fn next_restore<'a>(
     registry: &super::relay::Registry,
     now: Instant,
 ) -> Option<(RequestId, &'a mut LocalRoute)> {
-    routes.0.retain(|_, r| r.until > now);
+    routes.routes.retain(|_, r| r.until > now);
     let (id, route) = routes
-        .0
+        .routes
         .iter_mut()
         .filter(|(id, r)| r.resume && r.retry_at <= now && !registry.is_active(id))
         .min_by_key(|(_, r)| r.retry_at)?;
@@ -674,17 +878,59 @@ async fn relay_call(
     routes: &mut LocalRoutes,
     call: super::ipc::Call,
 ) {
-    if call.reply.is_closed()
-        || matches!(
-            call.command,
-            Command::AttachHttpV1 { .. }
-                | Command::AttachTcpV1 { .. }
-                | Command::AttachUdpV1 { .. }
-                | Command::StageReplaceHttpV1 { .. }
-                | Command::CommitReplaceHttpV1 { .. }
-                | Command::RenewV1 { .. }
-        )
-    {
+    if call.reply.is_closed() {
+        return;
+    }
+    let command = match call.command {
+        IpcCommand::List => {
+            let tunnels = routes.list(registry);
+            let _ = call.reply.send(IpcReply::List { tunnels });
+            return;
+        }
+        IpcCommand::StartByNumber { number } => {
+            let Some(id) = routes.resolve_number(number.get(), registry) else {
+                let _ = call.reply.send(IpcReply::UnknownTunnel {
+                    number: number.get(),
+                });
+                return;
+            };
+            Command::StartV1 {
+                request: id.to_string(),
+            }
+        }
+        IpcCommand::QueryByNumber { number } => {
+            let Some(id) = routes.resolve_number(number.get(), registry) else {
+                let _ = call.reply.send(IpcReply::UnknownTunnel {
+                    number: number.get(),
+                });
+                return;
+            };
+            Command::QueryV1 {
+                request: id.to_string(),
+            }
+        }
+        IpcCommand::ReleaseByNumber { number } => {
+            let Some(id) = routes.resolve_number(number.get(), registry) else {
+                let _ = call.reply.send(IpcReply::UnknownTunnel {
+                    number: number.get(),
+                });
+                return;
+            };
+            Command::ReleaseV1 {
+                request: id.to_string(),
+            }
+        }
+        IpcCommand::Wire(cmd) => cmd,
+    };
+    if matches!(
+        command,
+        Command::AttachHttpV1 { .. }
+            | Command::AttachTcpV1 { .. }
+            | Command::AttachUdpV1 { .. }
+            | Command::StageReplaceHttpV1 { .. }
+            | Command::CommitReplaceHttpV1 { .. }
+            | Command::RenewV1 { .. }
+    ) {
         return;
     }
     if let Command::ReplaceHttpV1 {
@@ -694,9 +940,9 @@ async fn relay_call(
         private_ip,
         name,
         expected_zone,
-    } = call.command
+    } = command
     {
-        let reply = replace_http_call(
+        let (reply, number) = replace_http_call(
             session,
             registry,
             management,
@@ -709,30 +955,39 @@ async fn relay_call(
             expected_zone,
         )
         .await;
-        let _ = call.reply.send(reply);
+        let _ = call.reply.send(IpcReply::Wire { reply, number });
         return;
     }
-    if matches!(call.command, Command::UdpV1 { .. }) && session.datagrams().is_none() {
-        let _ = call.reply.send(Reply::RefusedV1);
+    if matches!(command, Command::UdpV1 { .. }) && session.datagrams().is_none() {
+        let _ = call.reply.send(IpcReply::Wire {
+            reply: Reply::RefusedV1,
+            number: None,
+        });
         return;
     }
-    routes.0.retain(|_, route| route.until > Instant::now());
-    let outbound = match &call.command {
+    routes.prune(registry);
+    let mut released_number = None;
+    let outbound = match &command {
         Command::StartV1 { request } => Command::QueryV1 {
             request: request.clone(),
         },
         Command::ReleaseV1 { request } => {
             if let Some(id) = RequestId::parse(request) {
+                released_number = routes.forget_number(&id);
                 // A failed or uncertain stop must not resume after reconnect.
-                if routes.0.remove(&id).is_some_and(|r| r.persistent) && routes.save().is_err() {
+                if routes.routes.remove(&id).is_some_and(|r| r.persistent) && routes.save().is_err()
+                {
                     registry.forget(&id);
                     // Still fence the remote lease, but never acknowledge an uncertain stop.
-                    let _ = timeout(Duration::from_secs(2), exchange(session, &call.command)).await;
-                    let _ = call.reply.send(Reply::RefusedV1);
+                    let _ = timeout(Duration::from_secs(2), exchange(session, &command)).await;
+                    let _ = call.reply.send(IpcReply::Wire {
+                        reply: Reply::RefusedV1,
+                        number: released_number,
+                    });
                     return;
                 }
             }
-            call.command.clone()
+            command.clone()
         }
         other => other.clone(),
     };
@@ -753,17 +1008,33 @@ async fn relay_call(
             binding,
             status,
         } => (request, binding, *status),
-        Reply::ServingV1 { request, .. }
-        | Reply::ListeningV1 { request, .. }
-        | Reply::DatagramV1 { request, .. }
+        Reply::ServingV1 {
+            request,
+            publication,
+            ..
+        } if matches!(outbound, Command::QueryV1 { request: ref expected } if request == expected)
+            && RequestId::parse(request).is_some_and(|id| registry.is_active(&id)) =>
+        {
+            let number = RequestId::parse(request).and_then(|id| {
+                registry.set_publication(&id, *publication);
+                routes.number_of(&id)
+            });
+            let _ = call.reply.send(IpcReply::Wire { reply, number });
+            return;
+        }
+        Reply::ListeningV1 { request, .. } | Reply::DatagramV1 { request, .. }
             if matches!(outbound, Command::QueryV1 { request: ref expected } if request == expected)
                 && RequestId::parse(request).is_some_and(|id| registry.is_active(&id)) =>
         {
-            let _ = call.reply.send(reply);
+            let number = RequestId::parse(request).and_then(|id| routes.number_of(&id));
+            let _ = call.reply.send(IpcReply::Wire { reply, number });
             return;
         }
         Reply::BusyV1 | Reply::RefusedV1 => {
-            let _ = call.reply.send(reply);
+            let _ = call.reply.send(IpcReply::Wire {
+                reply,
+                number: None,
+            });
             return;
         }
         _ => return,
@@ -771,19 +1042,32 @@ async fn relay_call(
     let Some(id) = RequestId::parse(request) else {
         return;
     };
-    if let Command::StartV1 { request: expected } = &call.command {
+    if let Command::StartV1 { request: expected } = &command {
         if let Some(route) = routes.start(expected, id, binding, Instant::now()) {
             if status == Decision::Approved && !call.reply.is_closed() {
                 if let Some(attached) = attach(session, registry, id, route).await {
                     let persistent = route.persistent;
                     route.resume = persistent;
+                    let number = routes.assign_number(id);
                     if persistent && routes.save().is_err() {
                         registry.forget(&id);
-                        routes.0.remove(&id);
-                        let _ = call.reply.send(Reply::RefusedV1);
-                    } else if call.reply.send(attached).is_err() {
+                        routes.routes.remove(&id);
+                        routes.forget_number(&id);
+                        let _ = call.reply.send(IpcReply::Wire {
+                            reply: Reply::RefusedV1,
+                            number: None,
+                        });
+                    } else if call
+                        .reply
+                        .send(IpcReply::Wire {
+                            reply: attached,
+                            number: Some(number),
+                        })
+                        .is_err()
+                    {
                         registry.forget(&id);
-                        routes.0.remove(&id);
+                        routes.routes.remove(&id);
+                        routes.forget_number(&id);
                         if persistent {
                             let _ = routes.save();
                         }
@@ -791,38 +1075,64 @@ async fn relay_call(
                     return;
                 }
             } else if route.persistent || status != Decision::Awaiting {
-                let _ = call.reply.send(reply);
+                let number = routes.number_of(&id);
+                let _ = call.reply.send(IpcReply::Wire { reply, number });
                 return;
             }
         }
-        let _ = call.reply.send(Reply::RefusedV1);
+        let _ = call.reply.send(IpcReply::Wire {
+            reply: Reply::RefusedV1,
+            number: None,
+        });
         return;
     }
+    let mut assigned_number = released_number.or_else(|| routes.number_of(&id));
     if matches!(status, Decision::Approved | Decision::Awaiting)
-        && let Some(route) = LocalRoute::new(&call.command, request, binding, management)
+        && let Some(route) = LocalRoute::new(&command, request, binding, management)
     {
         if route.persistent || status == Decision::Awaiting {
-            if routes.0.len() >= 64 && !routes.0.contains_key(&id) {
-                let _ = call.reply.send(Reply::BusyV1);
+            if routes.routes.len() >= 64 && !routes.routes.contains_key(&id) {
+                let _ = call.reply.send(IpcReply::Wire {
+                    reply: Reply::BusyV1,
+                    number: None,
+                });
                 return;
             }
             let persistent = route.persistent;
-            routes.0.entry(id).or_insert(route);
+            routes.routes.entry(id).or_insert(route);
+            let number = routes.assign_number(id);
+            assigned_number = Some(number);
             if persistent && routes.save().is_err() {
-                routes.0.remove(&id);
-                let _ = call.reply.send(Reply::RefusedV1);
+                routes.routes.remove(&id);
+                routes.forget_number(&id);
+                let _ = call.reply.send(IpcReply::Wire {
+                    reply: Reply::RefusedV1,
+                    number: None,
+                });
                 return;
             }
         } else if !call.reply.is_closed()
             && let Some(attached) = attach(session, registry, id, &route).await
         {
-            if call.reply.send(attached).is_err() {
+            let number = routes.assign_number(id);
+            if call
+                .reply
+                .send(IpcReply::Wire {
+                    reply: attached,
+                    number: Some(number),
+                })
+                .is_err()
+            {
                 registry.forget(&id);
+                routes.forget_number(&id);
             }
             return;
         }
     }
-    let _ = call.reply.send(reply);
+    let _ = call.reply.send(IpcReply::Wire {
+        reply,
+        number: assigned_number,
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -837,38 +1147,38 @@ async fn replace_http_call(
     private_ip: Option<std::net::Ipv4Addr>,
     name: String,
     expected_zone: String,
-) -> Reply {
-    routes.0.retain(|_, route| route.until > Instant::now());
+) -> (Reply, Option<u64>) {
+    routes.prune(registry);
     let Some(pred_id) = RequestId::parse(&predecessor) else {
-        return Reply::RefusedV1;
+        return (Reply::RefusedV1, None);
     };
     if OperationId::parse(&operation).is_none()
         || private_ip.is_some_and(|ip| !ip.is_private())
         || name.contains('.')
     {
-        return Reply::RefusedV1;
+        return (Reply::RefusedV1, None);
     }
     let Some(origin) = management.parse::<http::Uri>().ok() else {
-        return Reply::RefusedV1;
+        return (Reply::RefusedV1, None);
     };
     let Some(zone) = origin.host().and_then(|h| h.strip_prefix("carrothole.")) else {
-        return Reply::RefusedV1;
+        return (Reply::RefusedV1, None);
     };
     if expected_zone != zone {
-        return Reply::RefusedV1;
+        return (Reply::RefusedV1, None);
     }
     let Ok(host) = Hostname::parse(&format!("{name}.{expected_zone}")) else {
-        return Reply::RefusedV1;
+        return (Reply::RefusedV1, None);
     };
     let hostname = host.as_str().to_owned();
     let expected_binding = format!("https://{hostname}");
     if !registry.is_active(&pred_id)
         || !routes
-            .0
+            .routes
             .get(&pred_id)
             .is_some_and(|route| route.persistent && route.matches_binding(&expected_binding))
     {
-        return Reply::RefusedV1;
+        return (Reply::RefusedV1, None);
     }
     let stage = Command::StageReplaceHttpV1 {
         predecessor: predecessor.clone(),
@@ -886,13 +1196,13 @@ async fn replace_http_call(
             status: Decision::Approved,
         })) if binding == expected_binding => match RequestId::parse(&request) {
             Some(id) if id != pred_id => (request, id),
-            _ => return Reply::RefusedV1,
+            _ => return (Reply::RefusedV1, None),
         },
-        Ok(Ok(Reply::BusyV1)) => return Reply::BusyV1,
-        _ => return Reply::RefusedV1,
+        Ok(Ok(Reply::BusyV1)) => return (Reply::BusyV1, None),
+        _ => return (Reply::RefusedV1, None),
     };
     let Some(http_port) = Port::new(80) else {
-        return Reply::RefusedV1;
+        return (Reply::RefusedV1, None);
     };
     // Stage the candidate origin before committing on the host so streams using
     // the new request ID are accepted immediately on swap with zero gap.
@@ -902,7 +1212,7 @@ async fn replace_http_call(
         registry.remember(new_id, local, http_port, Some(hostname.clone()))
     };
     if !remembered {
-        return Reply::RefusedV1;
+        return (Reply::RefusedV1, None);
     }
     let commit = Command::CommitReplaceHttpV1 {
         predecessor,
@@ -924,6 +1234,7 @@ async fn replace_http_call(
             && bound == hostname
             && registry.renew(&new_id, started, seconds) =>
         {
+            registry.set_publication(&new_id, publication);
             let source = Command::HttpV1 {
                 operation,
                 local,
@@ -937,34 +1248,41 @@ async fn replace_http_call(
             else {
                 registry.forget(&new_id);
                 registry.forget(&pred_id);
-                routes.0.remove(&pred_id);
+                routes.routes.remove(&pred_id);
+                routes.forget_number(&pred_id);
                 let _ = routes.save();
-                return Reply::RefusedV1;
+                return (Reply::RefusedV1, None);
             };
             replacement.resume = true;
-            routes.0.remove(&pred_id);
-            routes.0.insert(new_id, replacement);
+            routes.routes.remove(&pred_id);
+            routes.forget_number(&pred_id);
+            routes.routes.insert(new_id, replacement);
+            let number = routes.assign_number(new_id);
             if routes.save().is_err() {
                 registry.forget(&new_id);
                 registry.forget(&pred_id);
-                routes.0.remove(&new_id);
-                return Reply::RefusedV1;
+                routes.routes.remove(&new_id);
+                routes.forget_number(&new_id);
+                return (Reply::RefusedV1, None);
             }
             registry.retire_replaced(&pred_id, &new_id, Duration::from_secs(5));
-            Reply::ServingV1 {
-                publication,
-                request,
-                hostname: bound,
-                seconds,
-            }
+            (
+                Reply::ServingV1 {
+                    publication,
+                    request,
+                    hostname: bound,
+                    seconds,
+                },
+                Some(number),
+            )
         }
         Ok(Ok(Reply::BusyV1)) => {
             registry.forget(&new_id);
-            Reply::BusyV1
+            (Reply::BusyV1, None)
         }
         _ => {
             registry.forget(&new_id);
-            Reply::RefusedV1
+            (Reply::RefusedV1, None)
         }
     }
 }
@@ -976,7 +1294,7 @@ pub(crate) async fn relay(
     management: &str,
     routes: &mut LocalRoutes,
 ) {
-    for route in routes.0.values_mut() {
+    for route in routes.routes.values_mut() {
         route.retry_at = Instant::now();
     }
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -1055,6 +1373,29 @@ fn persistent_status(reply: Reply) -> Result<(RequestId, PersistentStatus), &'st
     ))
 }
 
+async fn ipc_wire(
+    config: &crate::config::ConnectorConfig,
+    command: Command,
+) -> Result<Reply, &'static str> {
+    match super::ipc::call(config, IpcCommand::Wire(command)).await? {
+        IpcReply::Wire { reply, .. } => Ok(reply),
+        IpcReply::UnknownTunnel { .. } => {
+            Err("unknown tunnel number; run carrothole list to see active tunnels")
+        }
+        IpcReply::List { .. } => Err("invalid route response"),
+    }
+}
+
+/// List all active and tracked local routes on the running connector.
+pub async fn list_tunnels(
+    config: &crate::config::ConnectorConfig,
+) -> Result<Vec<TunnelSummary>, &'static str> {
+    match super::ipc::call(config, IpcCommand::List).await? {
+        IpcReply::List { tunnels } => Ok(tunnels),
+        _ => Err("invalid route response"),
+    }
+}
+
 /// Prepare a persistent reservation using the caller's stable operation ID.
 /// A replay of the same operation returns the original request.
 pub async fn prepare_persistent(
@@ -1103,7 +1444,7 @@ pub async fn prepare_persistent(
     command
         .checked_private_ip()
         .ok_or("invalid private route")?;
-    persistent_status(super::ipc::call(config, command).await?)
+    persistent_status(ipc_wire(config, command).await?)
 }
 
 pub async fn start_persistent(
@@ -1113,7 +1454,7 @@ pub async fn start_persistent(
     let command = Command::StartV1 {
         request: request.to_string(),
     };
-    let (returned, status) = persistent_status(super::ipc::call(config, command).await?)?;
+    let (returned, status) = persistent_status(ipc_wire(config, command).await?)?;
     (returned == request)
         .then_some(status)
         .ok_or("invalid route response")
@@ -1126,7 +1467,7 @@ pub async fn stop_persistent(
     let command = Command::ReleaseV1 {
         request: request.to_string(),
     };
-    let (returned, status) = persistent_status(super::ipc::call(config, command).await?)?;
+    let (returned, status) = persistent_status(ipc_wire(config, command).await?)?;
     (returned == request)
         .then_some(status)
         .ok_or("invalid route response")
@@ -1160,7 +1501,7 @@ pub async fn replace_persistent_http(
     command
         .checked_private_ip()
         .ok_or("invalid private route")?;
-    let (returned, status) = persistent_status(super::ipc::call(config, command).await?)?;
+    let (returned, status) = persistent_status(ipc_wire(config, command).await?)?;
     if returned == predecessor {
         return Err("invalid route response");
     }
@@ -1171,6 +1512,8 @@ pub async fn replace_persistent_http(
 #[serde(rename_all = "camelCase")]
 pub struct CommandOutcome {
     pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     pub state: String,
@@ -1187,7 +1530,7 @@ pub struct CommandOutcome {
     pub message: String,
 }
 
-fn outcome_from_reply(reply: Reply) -> Result<CommandOutcome, &'static str> {
+fn outcome_from_reply(reply: Reply, number: Option<u64>) -> Result<CommandOutcome, &'static str> {
     match reply {
         Reply::ServingV1 {
             request,
@@ -1200,23 +1543,41 @@ fn outcome_from_reply(reply: Reply) -> Result<CommandOutcome, &'static str> {
                     true,
                     "serving",
                     Some("ready"),
-                    format!("{request} serving {hostname}"),
+                    match number {
+                        Some(n) => format!("#{n} serving {hostname} ({request})"),
+                        None => format!("{request} serving {hostname}"),
+                    },
                 ),
                 Some(Publication::Pending) => (
                     true,
                     "publishing",
                     Some("pending"),
-                    format!("{request} publishing {hostname} (DNS and HTTPS pending)"),
+                    match number {
+                        Some(n) => {
+                            format!(
+                                "#{n} publishing {hostname} (DNS and HTTPS pending) ({request})"
+                            )
+                        }
+                        None => format!("{request} publishing {hostname} (DNS and HTTPS pending)"),
+                    },
                 ),
                 Some(Publication::Blocked) => (
                     false,
                     "blocked",
                     Some("blocked"),
-                    format!("{request} blocked {hostname} (check DNS and Pull Zone ownership)"),
+                    match number {
+                        Some(n) => format!(
+                            "#{n} blocked {hostname} (check DNS and Pull Zone ownership) ({request})"
+                        ),
+                        None => format!(
+                            "{request} blocked {hostname} (check DNS and Pull Zone ownership)"
+                        ),
+                    },
                 ),
             };
             Ok(CommandOutcome {
                 ok,
+                number,
                 request_id: Some(request),
                 state: state.to_owned(),
                 binding: Some(format!("https://{hostname}")),
@@ -1231,6 +1592,7 @@ fn outcome_from_reply(reply: Reply) -> Result<CommandOutcome, &'static str> {
             request, public, ..
         } if RequestId::parse(&request).is_some() => Ok(CommandOutcome {
             ok: true,
+            number,
             request_id: Some(request.clone()),
             state: "listening".to_owned(),
             binding: Some(format!("tcp/{public}")),
@@ -1238,12 +1600,16 @@ fn outcome_from_reply(reply: Reply) -> Result<CommandOutcome, &'static str> {
             public_port: Some(public.get()),
             protocol: Some("tcp".to_owned()),
             publication: None,
-            message: format!("{request} listening on host TCP port {public}"),
+            message: match number {
+                Some(n) => format!("#{n} listening on host TCP port {public} ({request})"),
+                None => format!("{request} listening on host TCP port {public}"),
+            },
         }),
         Reply::DatagramV1 {
             request, public, ..
         } if RequestId::parse(&request).is_some() => Ok(CommandOutcome {
             ok: true,
+            number,
             request_id: Some(request.clone()),
             state: "listening".to_owned(),
             binding: Some(format!("udp/{public}")),
@@ -1251,7 +1617,10 @@ fn outcome_from_reply(reply: Reply) -> Result<CommandOutcome, &'static str> {
             public_port: Some(public.get()),
             protocol: Some("udp".to_owned()),
             publication: None,
-            message: format!("{request} listening on host UDP port {public}"),
+            message: match number {
+                Some(n) => format!("#{n} listening on host UDP port {public} ({request})"),
+                None => format!("{request} listening on host UDP port {public}"),
+            },
         }),
         Reply::RequestV1 {
             request,
@@ -1269,9 +1638,13 @@ fn outcome_from_reply(reply: Reply) -> Result<CommandOutcome, &'static str> {
                 status,
                 Decision::Denied | Decision::Expired | Decision::Revoked
             );
-            let message = format!("{request} {binding} {status:?}");
+            let message = match number {
+                Some(n) => format!("#{n} {binding} {status:?} ({request})"),
+                None => format!("{request} {binding} {status:?}"),
+            };
             Ok(CommandOutcome {
                 ok,
+                number,
                 request_id: Some(request),
                 state,
                 binding: Some(binding),
@@ -1291,8 +1664,14 @@ pub async fn submit_structured(
     config: &crate::config::ConnectorConfig,
     intent: Intent,
 ) -> Result<CommandOutcome, &'static str> {
-    let cmd = Command::from_intent(intent)?;
-    outcome_from_reply(super::ipc::call(config, cmd).await?)
+    let cmd = IpcCommand::from_intent(intent)?;
+    match super::ipc::call(config, cmd).await? {
+        IpcReply::Wire { reply, number } => outcome_from_reply(reply, number),
+        IpcReply::UnknownTunnel { .. } => {
+            Err("unknown tunnel number; run carrothole list to see active tunnels")
+        }
+        IpcReply::List { .. } => Err("invalid route response"),
+    }
 }
 
 pub async fn submit_and_wait(
@@ -1319,7 +1698,7 @@ pub async fn submit_and_wait(
             outcome = submit_structured(
                 config,
                 Intent::Start {
-                    request: req_id.clone(),
+                    target: RouteTarget::Request(req_id.clone()),
                 },
             )
             .await?;
@@ -1332,7 +1711,7 @@ pub async fn submit_and_wait(
         outcome = submit_structured(
             config,
             Intent::RouteStatus {
-                request: req_id.clone(),
+                target: RouteTarget::Request(req_id.clone()),
             },
         )
         .await?;
@@ -1390,10 +1769,10 @@ mod tests {
         )
         .unwrap();
         let until = route.until;
-        routes.0.insert(id, route);
+        routes.routes.insert(id, route);
         let now = Instant::now();
         assert!(next_restore(&mut routes, &registry, now).is_none());
-        routes.0.get_mut(&id).unwrap().resume = true;
+        routes.routes.get_mut(&id).unwrap().resume = true;
         assert!(next_restore(&mut routes, &registry, now).is_some());
         assert!(next_restore(&mut routes, &registry, now).is_none());
         tokio::time::advance(Duration::from_secs(5)).await;
@@ -1408,6 +1787,62 @@ mod tests {
         registry.forget(&id);
         assert!(next_restore(&mut routes, &registry, Instant::now()).is_some());
         assert!(next_restore(&mut routes, &registry, until).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn monotonic_numbers_never_reuse_after_release_and_prune() {
+        let mut routes = LocalRoutes::default();
+        let registry = super::super::relay::Registry::default();
+        let id1 = RequestId::from_bytes([11; 16]);
+        let id2 = RequestId::from_bytes([12; 16]);
+        let id3 = RequestId::from_bytes([13; 16]);
+        let cmd = Command::from_intent(
+            crate::cli::parse(&["tcp", "3000", "--public-port", "31001"]).unwrap(),
+        )
+        .unwrap();
+        routes.routes.insert(
+            id1,
+            LocalRoute::new(
+                &cmd,
+                &id1.to_string(),
+                "tcp/31001",
+                "https://carrothole.example.test",
+            )
+            .unwrap(),
+        );
+        let n1 = routes.assign_number(id1);
+        let n2 = routes.assign_number(id2);
+        assert_eq!(n1, 1);
+        assert_eq!(n2, 2);
+        assert_eq!(routes.assign_number(id1), 1);
+        assert_eq!(routes.resolve_number(1, &registry), Some(id1));
+        assert_eq!(routes.resolve_number(2, &registry), None);
+        routes.routes.remove(&id1);
+        routes.forget_number(&id1);
+        assert_eq!(routes.resolve_number(1, &registry), None);
+        let n3 = routes.assign_number(id3);
+        assert_eq!(n3, 3);
+        assert!(routes.list(&registry).is_empty());
+        assert!(registry.remember(
+            id3,
+            Port::new(8080).unwrap(),
+            Port::new(80).unwrap(),
+            Some("api.example.test".into())
+        ));
+        assert!(registry.renew(&id3, Instant::now(), 60));
+        let listed = routes.list(&registry);
+        assert_eq!(listed.len(), 1);
+        // The previous empty list pruned id3 while inactive, so re-adding it gets 4 (never reuses 3).
+        assert_eq!(listed[0].number, 4);
+        assert_eq!(listed[0].request_id, id3.to_string());
+        assert_eq!(listed[0].state, "serving");
+        assert_eq!(listed[0].binding, "https://api.example.test");
+        assert_eq!(listed[0].local, ":8080");
+        assert!(!listed[0].persistent);
+        registry.forget(&id3);
+        routes.prune(&registry);
+        assert_eq!(routes.resolve_number(4, &registry), None);
+        assert_eq!(routes.assign_number(id1), 5);
     }
 
     #[test]
@@ -1432,7 +1867,7 @@ mod tests {
         let until = route.until;
         let mut routes = LocalRoutes::default();
         assert!(routes.start(&request, id, binding, now).is_none());
-        routes.0.insert(id, route);
+        routes.routes.insert(id, route);
         assert!(routes.start(&other, id, binding, now).is_none());
         assert!(
             routes

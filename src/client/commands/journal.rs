@@ -19,11 +19,15 @@ pub(super) struct Journal {
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_number: Option<u64>,
     entries: Vec<Entry>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    number: Option<u64>,
     request: String,
     binding: String,
     command: Command,
@@ -44,6 +48,10 @@ impl LocalRoutes {
             owner,
         };
         let mut routes = HashMap::new();
+        let mut numbers = HashMap::new();
+        let mut used_numbers = HashSet::new();
+        let mut missing_numbers = Vec::new();
+        let mut next_number = 1u64;
         #[cfg(unix)]
         let opened = std::fs::OpenOptions::new()
             .read(true)
@@ -79,8 +87,20 @@ impl LocalRoutes {
                 if saved.owner != journal.owner || saved.entries.len() > 64 {
                     return Err(STATE);
                 }
+                if let Some(saved_next) = saved.next_number {
+                    if saved_next == 0 {
+                        return Err(STATE);
+                    }
+                    next_number = next_number.max(saved_next);
+                }
                 let current = now()?;
                 for row in saved.entries {
+                    if let Some(num) = row.number {
+                        if num == 0 || !used_numbers.insert(num) {
+                            return Err(STATE);
+                        }
+                        next_number = next_number.max(num.saturating_add(1));
+                    }
                     if row.expires <= current {
                         continue;
                     }
@@ -99,17 +119,32 @@ impl LocalRoutes {
                     route.resume = row.resume;
                     route.until = Instant::now() + Duration::from_secs(remaining);
                     routes.insert(id, route);
+                    if let Some(num) = row.number {
+                        numbers.insert(id, num);
+                    } else {
+                        missing_numbers.push(id);
+                    }
+                }
+                missing_numbers.sort_by_key(ToString::to_string);
+                for id in missing_numbers {
+                    numbers.insert(id, next_number);
+                    next_number = next_number.saturating_add(1);
                 }
             }
         }
-        Ok(Self(routes, Some(journal)))
+        Ok(Self {
+            routes,
+            numbers,
+            next_number,
+            journal: Some(journal),
+        })
     }
     pub(super) fn save(&self) -> Result<(), &'static str> {
-        let journal = self.1.as_ref().ok_or(STATE)?;
+        let journal = self.journal.as_ref().ok_or(STATE)?;
         let current = now()?;
         let instant = Instant::now();
         let entries = self
-            .0
+            .routes
             .iter()
             // A controller must re-check its own allowlist and discovery after
             // process restart. The connector journal only restores loopback.
@@ -117,6 +152,7 @@ impl LocalRoutes {
                 r.persistent && r.until > instant && r.source.checked_private_ip() == Some(None)
             })
             .map(|(id, r)| Entry {
+                number: self.numbers.get(id).copied(),
                 request: id.to_string(),
                 command: r.source.clone(),
                 binding: r.binding.clone(),
@@ -126,6 +162,7 @@ impl LocalRoutes {
             .collect();
         let bytes = serde_json::to_vec(&Snapshot {
             owner: journal.owner.clone(),
+            next_number: Some(self.next_number.max(1)),
             entries,
         })
         .map_err(|_| STATE)?;
@@ -165,19 +202,28 @@ fn journal_requires_matching_pairing_private_file_and_explicit_start() {
             operation: "fixture".into(),
         };
         let route = LocalRoute::new(&command, &id.to_string(), "tcp/31001", management).unwrap();
-        saved.0.insert(id, route);
+        saved.routes.insert(id, route);
     }
+    let assigned = saved.assign_number(id);
+    assert_eq!(assigned, 1);
     saved.save().unwrap();
     assert!(open("replacement").is_err());
     let mut loaded = open("first").unwrap();
-    assert_eq!(loaded.0.len(), 1);
-    assert!(!loaded.0[&id].resume);
-    loaded.0.get_mut(&id).unwrap().resume = true;
+    assert_eq!(loaded.routes.len(), 1);
+    assert_eq!(loaded.number_of(&id), Some(1));
+    assert!(!loaded.routes[&id].resume);
+    loaded.routes.get_mut(&id).unwrap().resume = true;
     loaded.save().unwrap();
-    assert!(open("first").unwrap().0[&id].resume);
-    loaded.0.remove(&id);
-    loaded.save().unwrap();
-    assert!(open("first").unwrap().0.is_empty());
+    let reopened = open("first").unwrap();
+    assert!(reopened.routes[&id].resume);
+    assert_eq!(reopened.number_of(&id), Some(1));
+    let mut cleared = reopened;
+    cleared.routes.remove(&id);
+    cleared.forget_number(&id);
+    cleared.save().unwrap();
+    let after_delete = open("first").unwrap();
+    assert!(after_delete.routes.is_empty());
+    assert_eq!(after_delete.next_number, 2);
     let path = dir.join(NAME);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(open("first").is_err());

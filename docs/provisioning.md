@@ -39,10 +39,11 @@ wildcard, child zone, shell, Bunny CLI, or second deployment is needed.
    carrothole http 3000 --name demo --wait
    ```
 
-   The command prints a request ID (such as `req_0123abcd...`) and waits until DNS, TLS,
-   and forwarding are ready. Check status or close it later with
-   `carrothole status <request-id>` and `carrothole stop <request-id>`. Test
-   `https://demo.example.com` against your local app.
+   The command prints a tunnel number and request ID (such as `#1` and `req_0123abcd...`)
+   and waits until DNS, TLS, and forwarding are ready. List active tunnels with
+   `carrothole list`, or check and close one with `carrothole status <number|request-id>`
+   and `carrothole stop <number|request-id>`. Test `https://demo.example.com` against
+   your local app.
 
 ## What happens
 
