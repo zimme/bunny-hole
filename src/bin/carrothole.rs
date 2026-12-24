@@ -19,7 +19,7 @@ Usage
   carrothole list [--json]
   carrothole status [number|request-id] [--json]
   carrothole start <number|request-id> [--wait] [--json]
-  carrothole stop <number|request-id> [--json]
+  carrothole stop <number|request-id|--all> [--json]
   carrothole instructions [--json]
 
 State defaults to ~/.carrothole (or $XDG_STATE_HOME/carrothole on Unix,
@@ -53,7 +53,7 @@ Typical session (human or AI agent)
   carrothole tcp 25565 --public-port 25565 --wait --json
   carrothole udp 3784 --public-port 3784 --wait --json
   carrothole list --json
-  carrothole stop <number-or-request-id> --json
+  carrothole stop <number-or-request-id|--all> --json
 
 Run the connector
   Start exactly one foreground connector for this enrollment and state directory.
@@ -137,6 +137,8 @@ fn format_tunnels(tunnels: &[carrothole::client::TunnelSummary]) -> String {
 fn emit_error(json_mode: bool, error: &str) {
     if json_mode {
         eprintln!("{}", json!({"ok": false, "error": error}));
+    } else if error == "connector unavailable" {
+        eprintln!("carrothole: {error} (start it in another terminal with: carrothole connector)");
     } else {
         eprintln!("carrothole: {error}");
     }
@@ -384,6 +386,80 @@ async fn main() -> ExitCode {
                             }
                             Err(error) => {
                                 emit_error(parsed.json, error);
+                                return ExitCode::from(69);
+                            }
+                        }
+                    }
+                    Intent::StopAll => {
+                        let Ok(config) =
+                            carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
+                                std::env::var(k).ok()
+                            })
+                        else {
+                            emit_error(
+                                parsed.json,
+                                "connector unavailable without CARROTHOLE_STATE_DIR",
+                            );
+                            return ExitCode::from(69);
+                        };
+                        let tunnels = match carrothole::client::list_tunnels(&config).await {
+                            Ok(list) => list,
+                            Err(error) => {
+                                emit_error(parsed.json, error);
+                                return ExitCode::from(69);
+                            }
+                        };
+                        if tunnels.is_empty() {
+                            if parsed.json {
+                                println!("{}", json!({"ok": true, "stopped": []}));
+                            } else {
+                                println!("No active tunnels.");
+                            }
+                        } else {
+                            let mut stopped = Vec::with_capacity(tunnels.len());
+                            let mut errors = Vec::new();
+                            for tunnel in tunnels {
+                                let stop_intent = Intent::Stop {
+                                    target: carrothole::cli::RouteTarget::Request(
+                                        tunnel.request_id.clone(),
+                                    ),
+                                };
+                                match carrothole::client::submit_structured(&config, stop_intent)
+                                    .await
+                                {
+                                    Ok(outcome) => {
+                                        if !outcome.ok {
+                                            errors.push(outcome.message.clone());
+                                        }
+                                        if !parsed.json {
+                                            println!("{}", outcome.message);
+                                        }
+                                        stopped.push(outcome);
+                                    }
+                                    Err(err) => {
+                                        let msg = format!(
+                                            "#{} ({}): {err}",
+                                            tunnel.number, tunnel.request_id
+                                        );
+                                        if !parsed.json {
+                                            eprintln!("carrothole: {msg}");
+                                        }
+                                        errors.push(msg);
+                                    }
+                                }
+                            }
+                            let all_ok = errors.is_empty();
+                            if parsed.json {
+                                println!(
+                                    "{}",
+                                    json!({
+                                        "ok": all_ok,
+                                        "stopped": stopped,
+                                        "errors": errors,
+                                    })
+                                );
+                            }
+                            if !all_ok {
                                 return ExitCode::from(69);
                             }
                         }

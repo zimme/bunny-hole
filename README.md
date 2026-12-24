@@ -151,6 +151,8 @@ tunnel using either its number or its full `req_...` ID:
 carrothole list
 carrothole status 1
 carrothole stop 1
+# Or close all active tunnels at once:
+carrothole stop --all
 ```
 
 Add `--json` to any command for machine-readable output (used by scripts and AI agents).

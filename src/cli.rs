@@ -65,6 +65,7 @@ pub enum Intent {
     Stop {
         target: RouteTarget,
     },
+    StopAll,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -172,6 +173,7 @@ pub fn parse(args: &[&str]) -> Result<Intent, ParseError> {
         "start" => Ok(Intent::Start {
             target: parse_target(&args[1..])?,
         }),
+        "stop" if args.get(1..) == Some(&["--all"]) => Ok(Intent::StopAll),
         "stop" => Ok(Intent::Stop {
             target: parse_target(&args[1..])?,
         }),
@@ -429,6 +431,7 @@ mod tests {
                 target: RouteTarget::Number(one)
             })
         );
+        assert_eq!(parse(&["stop", "--all"]), Ok(Intent::StopAll));
     }
 
     #[test]
@@ -497,6 +500,7 @@ mod tests {
             (&["stop"], ParseError::MissingArgument),
             (&["stop", "id", "extra"], ParseError::UnexpectedArgument),
             (&["stop", "--help"], ParseError::UnknownOption),
+            (&["stop", "--all", "extra"], ParseError::UnexpectedArgument),
         ];
         for (args, expected) in cases {
             assert_eq!(parse(args), Err(*expected), "args: {args:?}");
@@ -594,6 +598,12 @@ mod tests {
         );
         assert_eq!(
             parse_command(&["stop", "req_0123456789abcdef0123456789abcdef", "--wait"]),
+            Err(ParseError::UnsupportedOption)
+        );
+        let stop_all = parse_command(&["stop", "--all", "--json"]).unwrap();
+        assert!(stop_all.json && !stop_all.wait && stop_all.intent == Intent::StopAll);
+        assert_eq!(
+            parse_command(&["stop", "--all", "--wait"]),
             Err(ParseError::UnsupportedOption)
         );
     }

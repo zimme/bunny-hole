@@ -251,6 +251,7 @@ enum Mode {
         zone: String,
         namespaces: BTreeSet<String>,
         snapshot_file: Option<std::path::PathBuf>,
+        in_cluster: bool,
     },
 }
 
@@ -272,12 +273,17 @@ fn parse_args(args: &[String]) -> Result<Options, &'static str> {
     let mut snapshot_file = None;
     let mut private_routes_file = None;
     let mut write_status = false;
+    let mut in_cluster = false;
     let mut i = 1;
     while i < args.len() {
         let flag = args[i].as_str();
         i += 1;
         if flag == "--write-status" && !write_status {
             write_status = true;
+            continue;
+        }
+        if flag == "--in-cluster" && !in_cluster {
+            in_cluster = true;
             continue;
         }
         let value = args.get(i).ok_or("missing option value")?.clone();
@@ -315,9 +321,21 @@ fn parse_args(args: &[String]) -> Result<Options, &'static str> {
             zone: zone.ok_or("--zone is required")?,
             namespaces,
             snapshot_file,
+            in_cluster,
         }),
         _ => Err("invalid controller options"),
     }?;
+    if in_cluster
+        && !matches!(
+            &mode,
+            Mode::Kubernetes {
+                snapshot_file: None,
+                ..
+            }
+        )
+    {
+        return Err("--in-cluster requires live Kubernetes mode without --snapshot");
+    }
     if write_status
         && !matches!(
             &mode,
@@ -499,6 +517,17 @@ fn run(
         return Err("private route configuration no longer covers the controller journal");
     }
     let mut executor = DaemonExecutor::new(config, zone)?;
+    let in_cluster_client = if matches!(
+        &mode,
+        Mode::Kubernetes {
+            in_cluster: true,
+            ..
+        }
+    ) {
+        Some(controllers::kubernetes_api::InClusterClient::from_env()?)
+    } else {
+        None
+    };
     loop {
         let (snapshot, inventory) = if let Mode::Kubernetes {
             gateway_class,
@@ -506,20 +535,41 @@ fn run(
             snapshot_file: None,
             ..
         } = &mode
-            && write_status
         {
-            if !owns_class(gateway_class, |args| {
-                controllers::run_json_command("kubectl", args)
-            }) {
-                eprintln!("carrothole-controller: cannot verify GatewayClass ownership");
-                std::thread::sleep(Duration::from_secs(3));
-                continue;
+            if let Some(client) = &in_cluster_client {
+                if write_status
+                    && !owns_class(gateway_class, |_| {
+                        executor
+                            .runtime
+                            .block_on(client.get_gateway_class(gateway_class))
+                    })
+                {
+                    eprintln!("carrothole-controller: cannot verify GatewayClass ownership");
+                    std::thread::sleep(Duration::from_secs(3));
+                    continue;
+                }
+                controllers::kubernetes::discover_with_reader(
+                    scope,
+                    gateway_class,
+                    namespaces,
+                    |kind, ns| executor.runtime.block_on(client.get_resource(kind, ns)),
+                )
+            } else if write_status {
+                if !owns_class(gateway_class, |args| {
+                    controllers::run_json_command("kubectl", args)
+                }) {
+                    eprintln!("carrothole-controller: cannot verify GatewayClass ownership");
+                    std::thread::sleep(Duration::from_secs(3));
+                    continue;
+                }
+                controllers::kubernetes::discover_for_status(scope, gateway_class, namespaces)
+            } else {
+                (poll(&mode, &state), Default::default())
             }
-            controllers::kubernetes::discover_for_status(scope, gateway_class, namespaces)
         } else {
             (poll(&mode, &state), Default::default())
         };
-        let observed = (!inventory.is_empty()).then(|| snapshot.clone());
+        let observed = (write_status && !inventory.is_empty()).then(|| snapshot.clone());
         let outcomes =
             state.reconcile_durable(scope, snapshot, &private_routes, &mut executor, &path);
         if let Some(snapshot) = observed {
@@ -536,9 +586,17 @@ fn run(
             let patches =
                 controllers::status::plan_patches(&inventory, &snapshot, &outcomes, &stamp);
             for patch in patches {
-                if !send_status(&patch, |args| {
-                    controllers::run_json_command("kubectl", args)
-                }) {
+                let ok = if let Some(client) = &in_cluster_client {
+                    executor
+                        .runtime
+                        .block_on(client.patch_route_status(&patch))
+                        .is_ok()
+                } else {
+                    send_status(&patch, |args| {
+                        controllers::run_json_command("kubectl", args)
+                    })
+                };
+                if !ok {
                     eprintln!(
                         "carrothole-controller: status update failed, waiting for fresh inventory"
                     );
@@ -578,7 +636,7 @@ fn main() -> ExitCode {
     };
     if args.as_slice() == ["--help"] {
         println!(
-            "Carrothole persistent route controller\n\nUsage\n  carrothole-controller compose --project <id> --zone <domain> [--snapshot <absolute-path>] [--private-routes <absolute-path>]\n  carrothole-controller kubernetes --scope <cluster-id> --gateway-class <name> --zone <domain> --namespace <name> [...] [--snapshot <absolute-path> | --write-status] [--private-routes <absolute-path>]"
+            "Carrothole persistent route controller\n\nUsage\n  carrothole-controller compose --project <id> --zone <domain> [--snapshot <absolute-path>] [--private-routes <absolute-path>]\n  carrothole-controller kubernetes --scope <cluster-id> --gateway-class <name> --zone <domain> --namespace <name> [...] [--in-cluster] [--snapshot <absolute-path> | --write-status] [--private-routes <absolute-path>]"
         );
         return ExitCode::SUCCESS;
     }
@@ -627,6 +685,30 @@ mod tests {
             assert!(options(&format!("{live} {invalid}")).is_err());
         }
         assert!(options("compose --project demo --zone example.test --write-status").is_err());
+        assert!(matches!(
+            options(&format!("{live} --in-cluster")).unwrap().mode,
+            Mode::Kubernetes {
+                in_cluster: true,
+                ..
+            }
+        ));
+        let in_cluster_status = options(&format!("{live} --in-cluster --write-status")).unwrap();
+        assert!(in_cluster_status.write_status);
+        assert!(matches!(
+            in_cluster_status.mode,
+            Mode::Kubernetes {
+                in_cluster: true,
+                ..
+            }
+        ));
+        for invalid in [
+            "--in-cluster --in-cluster",
+            "--in-cluster --snapshot /fixture",
+            "--snapshot /fixture --in-cluster",
+        ] {
+            assert!(options(&format!("{live} {invalid}")).is_err());
+        }
+        assert!(options("compose --project demo --zone example.test --in-cluster").is_err());
     }
     #[test]
     fn status_requires_our_class_and_only_patches_status() {

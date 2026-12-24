@@ -49,9 +49,9 @@ resolve_version() {
     fail "CARROTHOLE_VERSION is required when CARROTHOLE_BASE_URL is set"
   fi
   api_url="https://api.github.com/repos/$REPO/releases/latest"
-  body=$(curl -fsSL "$api_url") || fail "failed to resolve latest release from $api_url"
+  body=$(curl -fsSL "$api_url") || fail "failed to resolve latest stable release from $api_url (for prereleases, set CARROTHOLE_VERSION=<tag>)"
   tag=$(printf '%s\n' "$body" | awk -F'"' '/"tag_name"[[:space:]]*:/ {print $4; exit}')
-  [ -n "$tag" ] || fail "could not determine latest release tag from $api_url"
+  [ -n "$tag" ] || fail "could not determine latest stable release tag from $api_url (for prereleases, set CARROTHOLE_VERSION=<tag>)"
   printf '%s\n' "${tag#v}"
 }
 

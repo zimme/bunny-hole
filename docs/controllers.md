@@ -67,9 +67,26 @@ carrothole-controller compose --project demo --zone example.test --snapshot /inp
 
 ## Kubernetes Gateway API
 
-The controller reads Gateways, HTTPRoutes, TCPRoutes, UDPRoutes, Services, Namespaces,
-and ReferenceGrants via separate namespaced `kubectl get ... -o json` calls (up to 16
-explicit namespaces).
+Inside a cluster, pass `--in-cluster` to `carrothole-controller kubernetes` to talk
+directly to the Kubernetes HTTPS API using the Pod's mounted ServiceAccount token and CA
+bundle (no `kubectl` binary or snapshot sidecar required; token rotation is picked up on
+every request). Standard clusters without experimental `TCPRoute`, `UDPRoute`, or
+`ReferenceGrant` CRDs are handled cleanly; `403` and all other errors fail closed.
+
+```sh
+carrothole-controller kubernetes \
+  --in-cluster \
+  --write-status \
+  --scope prod-cluster \
+  --gateway-class carrothole \
+  --zone example.test \
+  --namespace edge \
+  --namespace app
+```
+
+Outside a cluster (or with `--snapshot`), omit `--in-cluster` and the controller reads
+Gateways, HTTPRoutes, TCPRoutes, UDPRoutes, Services, Namespaces, and ReferenceGrants via
+separate namespaced `kubectl get ... -o json` calls (up to 16 explicit namespaces).
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1

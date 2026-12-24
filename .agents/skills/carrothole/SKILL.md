@@ -62,6 +62,8 @@ Always release temporary tunnels once testing finishes (prefer `requestId` in au
 
 ```sh
 carrothole stop <request-id-or-number> --json
+# Or stop every active tunnel:
+carrothole stop --all --json
 ```
 
 ## 5. Declarative production & homelab routes

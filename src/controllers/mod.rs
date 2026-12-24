@@ -13,6 +13,7 @@ use std::{
 
 pub mod compose;
 pub mod kubernetes;
+pub mod kubernetes_api;
 pub mod status;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

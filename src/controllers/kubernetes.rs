@@ -63,11 +63,55 @@ pub fn discover_for_status(
     (snapshot, docs)
 }
 
+pub fn discover_with_reader(
+    scope: &str,
+    gateway_class: &str,
+    allowed_namespaces: &BTreeSet<String>,
+    mut read: impl FnMut(&str, &str) -> Result<Value, String>,
+) -> (Snapshot<ControllerCommand>, Inventory) {
+    let mut docs = Inventory::new();
+    let snapshot = discover_inventory_by_kind(
+        scope,
+        gateway_class,
+        allowed_namespaces,
+        &mut read,
+        &mut docs,
+    );
+    (snapshot, docs)
+}
+
 fn discover_inventory(
     scope: &str,
     gateway_class: &str,
     allowed_namespaces: &BTreeSet<String>,
     mut read: impl FnMut(&[&str]) -> Result<Value, String>,
+    inventory: &mut Inventory,
+) -> Snapshot<ControllerCommand> {
+    discover_inventory_by_kind(
+        scope,
+        gateway_class,
+        allowed_namespaces,
+        |kind, ns| {
+            let resource = if kind == "services" {
+                kind.to_owned()
+            } else {
+                format!("{kind}.gateway.networking.k8s.io")
+            };
+            if kind == "namespaces" {
+                read(&["get", "namespace", ns, "-o", "json"])
+            } else {
+                read(&["get", &resource, "--namespace", ns, "-o", "json"])
+            }
+        },
+        inventory,
+    )
+}
+
+fn discover_inventory_by_kind(
+    scope: &str,
+    gateway_class: &str,
+    allowed_namespaces: &BTreeSet<String>,
+    mut read: impl FnMut(&str, &str) -> Result<Value, String>,
     inventory: &mut Inventory,
 ) -> Snapshot<ControllerCommand> {
     if !valid_namespace_scope(allowed_namespaces) {
@@ -86,17 +130,7 @@ fn discover_inventory(
     ] {
         let mut items = Vec::new();
         for ns in allowed_namespaces {
-            let resource = if kind == "services" {
-                kind.to_owned()
-            } else {
-                format!("{kind}.gateway.networking.k8s.io")
-            };
-            let response = if kind == "namespaces" {
-                read(&["get", "namespace", ns, "-o", "json"])
-            } else {
-                read(&["get", &resource, "--namespace", ns, "-o", "json"])
-            };
-            let Ok(value) = response else {
+            let Ok(value) = read(kind, ns) else {
                 return Snapshot::Unavailable("Kubernetes discovery failed".into());
             };
             let Some(left) = budget.checked_sub(value.to_string().len()) else {

@@ -20,9 +20,13 @@ if (-not $Version) {
     if ($BaseUrl) {
         throw 'CARROTHOLE_VERSION is required when CARROTHOLE_BASE_URL is set.'
     }
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing
+    try {
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing
+    } catch {
+        throw "Failed to resolve latest stable release (for prereleases, set CARROTHOLE_VERSION=<tag>): $_"
+    }
     if (-not $release.tag_name) {
-        throw 'Could not determine latest release tag.'
+        throw 'Could not determine latest stable release tag (for prereleases, set CARROTHOLE_VERSION=<tag>).'
     }
     $Version = $release.tag_name.TrimStart('v')
 } else {
