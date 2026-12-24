@@ -8,9 +8,8 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 const HELP: &str = "Carrothole
 
 Usage
-  carrothole login <domain-or-https-url> [--json]
-  carrothole connector
-  carrothole connector --wss
+  carrothole login <domain-or-https-url> [--label <name>] [--json]
+  carrothole connector [--wss|--quic]
   carrothole connector --trust-cert <absolute-public-der-path>
   carrothole owner-init [--json]
   carrothole owner-passkey
@@ -23,7 +22,10 @@ Usage
   carrothole stop <number|request-id> [--json]
   carrothole instructions [--json]
 
-After pairing, run one connector, then request tunnels in another terminal.
+State defaults to ~/.carrothole (or $XDG_STATE_HOME/carrothole on Unix,
+%LOCALAPPDATA%\\carrothole on Windows). Set CARROTHOLE_STATE_DIR to override.
+After pairing, run one connector (auto-selects QUIC or falls back to WSS), then
+request tunnels in another terminal.
 A local port selects the service on this device. A public port requires a host grant.
 Approval does not mean forwarding is live.
 Use carrothole list (or ls) to view active tunnels and their numbers.
@@ -33,9 +35,10 @@ Use --json for machine-readable output (recommended for AI agents and scripts).
 Run carrothole instructions for setup, approval and security guidance.";
 
 const INSTRUCTIONS: &str = "Safe setup
-  Set CARROTHOLE_STATE_DIR to a private absolute directory owned by this user.
+  State defaults to a private absolute directory (~/.carrothole or $XDG_STATE_HOME/carrothole
+  on Unix; %LOCALAPPDATA%\\carrothole on Windows). Set CARROTHOLE_STATE_DIR to override.
   Keep it on persistent storage. It contains the device identity and pinned host.
-  Run carrothole login example.com against your configured domain.
+  Run carrothole login example.com (optionally with --label <name> for dashboard clarity).
   Verify the displayed host fingerprint independently before typing yes.
   Ask the owner to compare the enrollment phrase and assign exact
   grant scopes in one dashboard step. Enrollment alone grants no routes.
@@ -44,7 +47,7 @@ const INSTRUCTIONS: &str = "Safe setup
 
 Typical session (human or AI agent)
   carrothole status --json
-  carrothole connector --wss
+  carrothole connector
   In a second terminal using the same state directory, choose a granted route:
   carrothole http 3000 --name api --wait --json
   carrothole tcp 25565 --public-port 25565 --wait --json
@@ -58,8 +61,9 @@ Run the connector
   this OS user (Unix domain socket with peer-UID check on Linux/macOS; authenticated
   loopback TCP with owner-only ACL token file on Windows). A second connector cannot
   take over the same state directory.
-  Choose --wss for the HTTPS WebSocket transport, or --trust-cert with the host's
-  independently verified public DER certificate for direct QUIC.
+  Plain carrothole connector tries QUIC if advertised and automatically falls back to WSS.
+  Use --wss to force HTTPS WebSocket transport, --quic for direct QUIC only, or
+  --trust-cert with the host's independently verified public DER certificate for direct QUIC.
 
 Requesting routes
   The port after http/tcp/udp is the destination port on this device (loopback by
@@ -157,29 +161,50 @@ async fn main() -> ExitCode {
                 json!({"ok": true, "version": env!("CARGO_PKG_VERSION")})
             );
         }
-        ["--help" | "-h"] => println!("{HELP}"),
+        [] | ["--help" | "-h"] => println!("{HELP}"),
         ["instructions"] => println!("{INSTRUCTIONS}"),
         ["instructions", "--json"] | ["--json", "instructions"] => {
             println!("{}", json!({"ok": true, "instructions": INSTRUCTIONS}));
         }
-        ["connector"] | ["connector", "--wss"] | ["connector", "--trust-cert", _] => {
-            let Ok(config) =
-                carrothole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
-            else {
+        ["connector"]
+        | ["connector", "--wss"]
+        | ["connector", "--quic"]
+        | ["connector", "--trust-cert", _] => {
+            let Ok(config) = carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
+                std::env::var(k).ok()
+            }) else {
                 eprintln!("carrothole: connector requires a private absolute CARROTHOLE_STATE_DIR");
                 return ExitCode::from(78);
             };
-            let ready =
-                || println!("Connector authenticated. List active tunnels with carrothole list.");
+            let ready = |transport: carrothole::identity::descriptor::Transport| {
+                let mode = match transport {
+                    carrothole::identity::descriptor::Transport::Wss => "WSS",
+                    carrothole::identity::descriptor::Transport::Quic => "QUIC",
+                };
+                println!(
+                    "Connector authenticated ({mode}). List active tunnels with carrothole list."
+                );
+            };
             let result = match args.as_slice() {
                 ["connector", "--trust-cert", path] => {
-                    carrothole::client::connector::run(&config, std::path::Path::new(path), ready)
-                        .await
+                    carrothole::client::connector::run(&config, std::path::Path::new(path), || {
+                        ready(carrothole::identity::descriptor::Transport::Quic);
+                    })
+                    .await
                 }
                 ["connector", "--wss"] => {
-                    carrothole::client::connector::run_discovered_wss(&config, ready).await
+                    carrothole::client::connector::run_discovered_wss(&config, || {
+                        ready(carrothole::identity::descriptor::Transport::Wss);
+                    })
+                    .await
                 }
-                _ => carrothole::client::connector::run_discovered(&config, ready).await,
+                ["connector", "--quic"] => {
+                    carrothole::client::connector::run_discovered(&config, || {
+                        ready(carrothole::identity::descriptor::Transport::Quic);
+                    })
+                    .await
+                }
+                _ => carrothole::client::connector::run_discovered_auto(&config, ready).await,
             };
             if let Err(error) = result {
                 eprintln!("carrothole: {error}");
@@ -189,9 +214,9 @@ async fn main() -> ExitCode {
         ["owner-init"] | ["owner-init", "--json"] | ["--json", "owner-init"] => {
             use carrothole::client::bootstrap;
             let json_mode = args.contains(&"--json");
-            let Ok(config) =
-                carrothole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
-            else {
+            let Ok(config) = carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
+                std::env::var(k).ok()
+            }) else {
                 emit_error(json_mode, "set a private absolute CARROTHOLE_STATE_DIR");
                 return ExitCode::from(78);
             };
@@ -209,9 +234,9 @@ async fn main() -> ExitCode {
         ["owner-passkey"] => {
             use carrothole::client::bootstrap;
             use std::io::{BufRead, IsTerminal, Read};
-            let Ok(config) =
-                carrothole::config::ConnectorConfig::from_lookup(|k| std::env::var(k).ok())
-            else {
+            let Ok(config) = carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
+                std::env::var(k).ok()
+            }) else {
                 eprintln!("carrothole: set a private absolute CARROTHOLE_STATE_DIR");
                 return ExitCode::from(78);
             };
@@ -253,32 +278,40 @@ async fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
                 Ok(parsed) => match parsed.intent {
-                    Intent::Login { discovery } => {
-                        let Ok(config) = carrothole::config::ConnectorConfig::from_lookup(|k| {
-                            std::env::var(k).ok()
-                        }) else {
+                    Intent::Login { discovery, label } => {
+                        let Ok(config) =
+                            carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
+                                std::env::var(k).ok()
+                            })
+                        else {
                             emit_error(
                                 parsed.json,
                                 "login requires a private absolute CARROTHOLE_STATE_DIR",
                             );
                             return ExitCode::from(78);
                         };
-                        match carrothole::client::login(&discovery, &config.state_dir, confirm_host)
-                            .await
+                        match carrothole::client::login(
+                            &discovery,
+                            &config.state_dir,
+                            label.as_deref(),
+                            confirm_host,
+                        )
+                        .await
                         {
-                            Ok((id, phrase)) if parsed.json => {
+                            Ok((id, phrase, device_label)) if parsed.json => {
                                 println!(
                                     "{}",
                                     json!({
                                         "ok": true,
                                         "enrollmentId": id.to_string(),
+                                        "label": device_label,
                                         "status": "pending",
                                         "verificationPhrase": phrase,
                                     })
                                 );
                             }
-                            Ok((id, phrase)) => {
-                                println!("Pending enrollment {id}");
+                            Ok((id, phrase, device_label)) => {
+                                println!("Pending enrollment {id} ({device_label})");
                                 println!(
                                     "Compare this phrase with the owner before approval\n{phrase}"
                                 );
@@ -290,9 +323,11 @@ async fn main() -> ExitCode {
                         }
                     }
                     Intent::List => {
-                        let Ok(config) = carrothole::config::ConnectorConfig::from_lookup(|k| {
-                            std::env::var(k).ok()
-                        }) else {
+                        let Ok(config) =
+                            carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
+                                std::env::var(k).ok()
+                            })
+                        else {
                             emit_error(
                                 parsed.json,
                                 "connector unavailable without CARROTHOLE_STATE_DIR",
@@ -311,9 +346,11 @@ async fn main() -> ExitCode {
                         }
                     }
                     Intent::Status => {
-                        let Ok(config) = carrothole::config::ConnectorConfig::from_lookup(|k| {
-                            std::env::var(k).ok()
-                        }) else {
+                        let Ok(config) =
+                            carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
+                                std::env::var(k).ok()
+                            })
+                        else {
                             emit_error(
                                 parsed.json,
                                 "enrollment status unavailable without CARROTHOLE_STATE_DIR",
@@ -352,18 +389,23 @@ async fn main() -> ExitCode {
                         }
                     }
                     intent => {
-                        let result = match carrothole::config::ConnectorConfig::from_lookup(|k| {
-                            std::env::var(k).ok()
-                        }) {
-                            Ok(config) if parsed.wait => {
-                                carrothole::client::submit_and_wait(&config, intent, WAIT_TIMEOUT)
+                        let result =
+                            match carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
+                                std::env::var(k).ok()
+                            }) {
+                                Ok(config) if parsed.wait => {
+                                    carrothole::client::submit_and_wait(
+                                        &config,
+                                        intent,
+                                        WAIT_TIMEOUT,
+                                    )
                                     .await
-                            }
-                            Ok(config) => {
-                                carrothole::client::submit_structured(&config, intent).await
-                            }
-                            Err(_) => Err("connector unavailable without CARROTHOLE_STATE_DIR"),
-                        };
+                                }
+                                Ok(config) => {
+                                    carrothole::client::submit_structured(&config, intent).await
+                                }
+                                Err(_) => Err("connector unavailable without CARROTHOLE_STATE_DIR"),
+                            };
                         match result {
                             Ok(outcome) => {
                                 if parsed.json {

@@ -505,6 +505,52 @@ impl ConnectorConfig {
             control_socket,
         })
     }
+
+    /// Resolve CLI/connector state directory from `CARROTHOLE_STATE_DIR` if set,
+    /// otherwise default to a private per-user directory (`$XDG_STATE_HOME/carrothole`
+    /// or `$HOME/.carrothole` on Unix; `%LOCALAPPDATA%\carrothole` or
+    /// `%USERPROFILE%\.carrothole` on Windows).
+    pub fn from_lookup_or_default(
+        get: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, ConfigError> {
+        if let Some(value) = get(STATE_DIR)
+            && !value.trim().is_empty()
+        {
+            return Self::from_lookup(get);
+        }
+        let state_dir = default_state_dir(&get).ok_or(ConfigError::Missing(STATE_DIR))?;
+        let control_socket = match get(CONTROL_SOCKET) {
+            Some(value) => absolute(CONTROL_SOCKET, &value)?,
+            None => state_dir.join("control.sock"),
+        };
+        Ok(Self {
+            state_dir,
+            control_socket,
+        })
+    }
+}
+
+fn default_state_dir(get: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let abs = |key: &str| {
+        get(key)
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    #[cfg(unix)]
+    {
+        if let Some(xdg) = abs("XDG_STATE_HOME") {
+            return Some(xdg.join("carrothole"));
+        }
+        abs("HOME").map(|home| home.join(".carrothole"))
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = abs("LOCALAPPDATA") {
+            return Some(local.join("carrothole"));
+        }
+        abs("USERPROFILE").map(|profile| profile.join(".carrothole"))
+    }
 }
 
 /// Reject any `CARROTHOLE_*` name that neither config type defines, so a

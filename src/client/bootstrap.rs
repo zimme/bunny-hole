@@ -17,6 +17,9 @@ const STATE: &str = "private offline owner identity unavailable";
 const INVALID: &str = "invalid or expired first passkey challenge";
 
 fn key(state: &Path, create: bool) -> Result<crate::identity::HostIdentity, &'static str> {
+    if create {
+        crate::fs_private::ensure_private_dir(state, true).map_err(|_| STATE)?;
+    }
     let dir = state.join("offline-owner");
     crate::fs_private::ensure_private_dir(&dir, create).map_err(|_| STATE)?;
     load_or_create(&dir, &mut OsEntropy, create).map_err(|_| STATE)

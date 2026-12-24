@@ -22,7 +22,29 @@ async fn paired_device_uses_signed_ephemeral_bundle_for_wss_sessions() {
     exercise_connector(true, crate::identity::descriptor::Transport::Wss).await;
 }
 
+#[tokio::test]
+async fn auto_connector_falls_back_to_wss_when_quic_is_unreachable() {
+    exercise_connector_pref(
+        true,
+        crate::identity::descriptor::Transport::Wss,
+        connector::TransportPreference::Auto,
+    )
+    .await;
+}
+
 async fn exercise_connector(discover: bool, transport: crate::identity::descriptor::Transport) {
+    let preference = match transport {
+        crate::identity::descriptor::Transport::Quic => connector::TransportPreference::Quic,
+        crate::identity::descriptor::Transport::Wss => connector::TransportPreference::Wss,
+    };
+    exercise_connector_pref(discover, transport, preference).await;
+}
+
+async fn exercise_connector_pref(
+    discover: bool,
+    transport: crate::identity::descriptor::Transport,
+    preference: connector::TransportPreference,
+) {
     let mut random = [0; 12];
     getrandom::fill(&mut random).unwrap();
     let dir = std::env::temp_dir().join(hex(&random));
@@ -118,11 +140,27 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     let host = tokio::spawn(server::run(config.clone()));
     let never = |_: &str, _: &str| -> bool { panic!("unexpected confirmation") };
     assert_eq!(
-        pair(&discovery, &state, never, RootCertStore::empty(), address).await,
+        pair(
+            &discovery,
+            &state,
+            "laptop",
+            never,
+            RootCertStore::empty(),
+            address
+        )
+        .await,
         Err(NETWORK)
     );
     assert_eq!(
-        pair(&discovery, &state, |_, _| false, roots.clone(), address).await,
+        pair(
+            &discovery,
+            &state,
+            "laptop",
+            |_, _| false,
+            roots.clone(),
+            address
+        )
+        .await,
         Err("pairing declined")
     );
     assert!(!state.join("pairing/pin").exists());
@@ -130,6 +168,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     let result = pair(
         &discovery,
         &state,
+        "laptop",
         |origin, fingerprint| {
             assert_eq!(origin, "https://carrothole.example.test");
             assert!(!fingerprint.is_empty());
@@ -141,7 +180,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     .await
     .unwrap();
     assert_eq!(
-        pair(&discovery, &state, never, roots.clone(), address)
+        pair(&discovery, &state, "laptop", never, roots.clone(), address)
             .await
             .unwrap(),
         result
@@ -186,6 +225,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         pair(
             &Discovery::parse("other.test").unwrap(),
             &state,
+            "laptop",
             never,
             roots.clone(),
             address
@@ -385,12 +425,15 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         } else {
             Some(direct)
         };
-        connector::run_at_transport(
+        connector::run_at_preference(
             &client_state,
             source,
             override_address,
-            transport,
-            move || ready.send(()).unwrap(),
+            preference,
+            move |chosen| {
+                assert_eq!(chosen, transport);
+                ready.send(()).unwrap();
+            },
         )
         .await
     });
@@ -1143,7 +1186,7 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
         ..config
     }));
     assert_eq!(
-        pair(&discovery, &state, never, roots.clone(), address).await,
+        pair(&discovery, &state, "laptop", never, roots.clone(), address).await,
         Err(PIN)
     );
     assert_eq!(
@@ -1153,12 +1196,12 @@ async fn exercise_connector(discover: bool, transport: crate::identity::descript
     assert_eq!(fs::read(&pin).unwrap(), original);
     fs::write(&pin, b"broken").unwrap();
     assert_eq!(
-        pair(&discovery, &state, never, roots.clone(), address).await,
+        pair(&discovery, &state, "laptop", never, roots.clone(), address).await,
         Err(PIN)
     );
     fs::remove_file(&pin).unwrap();
     assert_eq!(
-        pair(&discovery, &state, never, roots, address).await,
+        pair(&discovery, &state, "laptop", never, roots, address).await,
         Err(PIN)
     );
     gateway.abort();

@@ -166,8 +166,12 @@ pub(super) fn overview(
         })
         .collect();
     let Ok(mut statement) = store.reader().prepare(
-        "SELECT protocol,hostname,public_port,persistent,state,request,session_generation,lease_expires_at FROM route_reservations
-         ORDER BY persistent DESC,request LIMIT 101",
+        "SELECT rr.protocol, rr.hostname, rr.public_port, rr.persistent, rr.state,
+                rr.request, rr.session_generation, rr.lease_expires_at, e.label
+         FROM route_reservations rr
+         JOIN route_requests req ON req.id = rr.request
+         JOIN enrollments e ON e.id = req.enrollment
+         ORDER BY rr.persistent DESC, rr.request LIMIT 101",
     ) else {
         return internal();
     };
@@ -180,6 +184,7 @@ pub(super) fn overview(
         let request = crate::policy::RequestId::from_bytes(row.get(5)?);
         let expiry = row.get::<_, Option<i64>>(7)?.and_then(|n| u64::try_from(n).ok());
         let generation = row.get::<_, Option<i64>>(6)?.and_then(|n| u64::try_from(n).ok());
+        let device:String=row.get(8)?;
         let serving = state == "ready" && (persistent || expiry.is_some_and(|until| now < until))
             && activity.serving(request, generation, now);
         let (state,serving) = match hostname.as_deref().filter(|_|serving).and_then(|name|registry.publication(name)) {
@@ -187,7 +192,7 @@ pub(super) fn overview(
             Some(crate::client::commands::Publication::Blocked)=>("failed",false),
             None=>(state.as_str(),serving),
         };
-        Ok(json!({"protocol":protocol,"hostname":hostname,"port":port,"persistent":persistent,"state":state,"serving":serving}))
+        Ok(json!({"protocol":protocol,"hostname":hostname,"port":port,"persistent":persistent,"state":state,"serving":serving,"device":device}))
     }) else {return internal()};
     let Ok(mut items) = rows.collect::<Result<Vec<_>, _>>() else {
         return internal();

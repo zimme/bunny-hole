@@ -107,20 +107,14 @@ confirmed, stop and recommend reviewed provisioning rather than a broader key.
 ## Prompt to give an agent
 
 ```text
-Help me deploy the released Carrothole template from this repository. Read AGENTS.md,
-the architecture/protocol/threat-model/deployment docs, the template README, and
-docs/agent-assisted-deployment.md. Use only non-sensitive inputs and the immutable
-tested image digest. Never ask for, display, store, or handle my Bunny API key,
-Terraform/backend or registry credentials, owner/device private keys, passkey response,
-connector configuration, Kubernetes Secret, session token, raw state, plan artifact,
-or secret-bearing output. Pause before every dashboard or private-terminal step and
-resume only from public IDs, hostnames, public keys, digests, verification phrases,
-route IDs, and health status. Ask for explicit approval immediately before any plan,
-apply, import, replacement, rollback, revoke, or destroy. Do not use mutable tags or
-actions, do not enable autoscaling, and do not claim unsupported WebSocket, TCP/UDP,
-multi-region, multi-replica, or end-to-end HTTP/2 behavior. Produce a sanitized handoff
+Set up a Carrothole host for <domain> in region <REGION> using
+https://github.com/zimme/carrothole. Read AGENTS.md, .agents/skills/carrothole-setup/SKILL.md,
+and docs/agent-assisted-deployment.md first. Keep secrets, credentials, private keys,
+passkey responses, raw state, and plan artifacts out of chat and logs, pause for my
+private terminal/dashboard steps, and ask for explicit approval before every live plan,
+apply, import, replacement, rollback, revoke, or destroy. Produce a sanitized handoff
 when stopping.
 ```
 
-For review-only work, replace the final request with: “Do not mutate live resources; use
-the deployment review checklist and report evidence, uncertainty, and risks.”
+For review-only work, add: "Do not mutate live resources; use the deployment review
+checklist and report evidence, uncertainty, and risks."

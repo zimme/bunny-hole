@@ -83,3 +83,7 @@ becomes a label).
   the original timeout; mutations and transport errors are never retried automatically.
   After a lost response, check `carrothole status <request-id>` before creating another
   request.
+- **Bunny Magic Containers teardown:** deleting a Magic Containers app does not delete
+  its two generated Pull Zones (and Bunny omits them from `GET /pullzone`). Before
+  re-deploying the same hostnames, remove custom hostnames and explicitly call
+  `DELETE /pullzone/<id>` for both recorded Pull Zone IDs.

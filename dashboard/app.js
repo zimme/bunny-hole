@@ -951,7 +951,7 @@ function overviewFilter(group, labels) {
 const resetDevices = overviewFilter("devices", { pending: "Devices needing review", active: "Approved devices" });
 const resetRoutes = overviewFilter("reservations", { serving: "Serving tunnels", persistent: "Persistent routes" });
 
-/** @param {{reservations: {protocol:string, hostname:string|null, port:number|null, persistent:boolean, state:string, serving:boolean}[], events: {event:string, action?:string, at:number}[], truncated:boolean}} data */
+/** @param {{reservations: {protocol:string, hostname:string|null, port:number|null, persistent:boolean, state:string, serving:boolean, device?:string|null}[], events: {event:string, action?:string, at:number}[], truncated:boolean}} data */
 function renderOverview(data) {
   const routes = $("reservations"), activity = $("activity");
   routes.replaceChildren();
@@ -962,13 +962,31 @@ function renderOverview(data) {
     (data.truncated && count === 100 ? "+" : "");
   for (const item of data.reservations) {
     const row = text("article", "device tunnel", "");
-    row.append(
-      text(
+    const safeHost = typeof item.hostname === "string" &&
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+        item.hostname,
+      );
+    let title;
+    if (safeHost) {
+      const link = document.createElement("a");
+      link.className = "device-main";
+      link.href = "https://" + item.hostname;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = item.hostname;
+      title = link;
+    } else {
+      title = text(
         "strong",
         "device-main",
         item.hostname || item.protocol.toUpperCase() + " · " + item.port,
-      ),
-      text("span", "meta", item.persistent ? "Persistent" : "Temporary"),
+      );
+    }
+    const kind = item.persistent ? "Persistent" : "Temporary";
+    const meta = item.device ? `${item.device} · ${kind}` : kind;
+    row.append(
+      title,
+      text("span", "meta", meta),
       text("span", item.serving ? "tag active" : "tag", item.serving === true ? "Serving" : item.state === "ready" ? "Offline" : item.state === "provisioning" ? "Setting up DNS and HTTPS" : item.state === "failed" ? "Publication blocked" : item.state),
     );
     row.dataset.filters = [item.serving === true ? "serving" : "", item.persistent ? "persistent" : ""].join(" ");

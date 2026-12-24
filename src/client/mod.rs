@@ -233,24 +233,75 @@ fn persist(dir: &Path, name: &str, data: &[u8], replace: bool) -> Result<(), &'s
     result.map_err(|_| STATE)
 }
 
+fn sanitize_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cleaned: String = trimmed
+        .bytes()
+        .filter(|b| (0x20..0x7f).contains(b))
+        .take(crate::identity::MAX_LABEL)
+        .map(char::from)
+        .collect();
+    let cleaned = cleaned.trim();
+    crate::identity::valid_label(cleaned).then(|| cleaned.to_owned())
+}
+
+pub fn default_device_label() -> String {
+    for var in ["HOSTNAME", "COMPUTERNAME"] {
+        if let Ok(value) = std::env::var(var)
+            && let Some(label) = sanitize_label(&value)
+        {
+            return label;
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(contents) = fs::read_to_string("/etc/hostname")
+        && let Some(label) = sanitize_label(&contents)
+    {
+        return label;
+    }
+    if let Ok(output) = std::process::Command::new("hostname").output()
+        && output.status.success()
+        && let Ok(text) = String::from_utf8(output.stdout)
+        && let Some(label) = sanitize_label(&text)
+    {
+        return label;
+    }
+    "cli".to_owned()
+}
+
 pub async fn login(
     discovery: &Discovery,
     state: &Path,
+    label: Option<&str>,
     confirm: impl FnOnce(&str, &str) -> bool,
-) -> Result<(EnrollmentId, String), &'static str> {
+) -> Result<(EnrollmentId, String, String), &'static str> {
+    let resolved_label = match label {
+        Some(value) if crate::identity::valid_label(value) => value.to_owned(),
+        Some(_) => return Err("invalid device label"),
+        None => default_device_label(),
+    };
     let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    pair(discovery, state, confirm, roots, None).await
+    let (id, phrase) = pair(discovery, state, &resolved_label, confirm, roots, None).await?;
+    Ok((id, phrase, resolved_label))
 }
 
 async fn pair(
     discovery: &Discovery,
     state: &Path,
+    label: &str,
     confirm: impl FnOnce(&str, &str) -> bool,
     roots: RootCertStore,
     address: Option<std::net::SocketAddr>,
 ) -> Result<(EnrollmentId, String), &'static str> {
+    if !crate::identity::valid_label(label) {
+        return Err("invalid device label");
+    }
     let url = discovery.primary_url();
     let origin = url.strip_suffix("/.well-known/carrothole").ok_or(PIN)?;
+    crate::fs_private::ensure_private_dir(state, true).map_err(|_| STATE)?;
     let dir = state.join("pairing");
     crate::fs_private::ensure_private_dir(&dir, true).map_err(|_| STATE)?;
     let pin = read_pin(&dir, origin)?;
@@ -289,7 +340,6 @@ async fn pair(
         .duration_since(UNIX_EPOCH)
         .map_err(|_| STATE)?
         .as_secs();
-    let label = "cli";
     let signature = device.sign(&enrollment_request_message(host, &key, label, now));
     let body = serde_json::json!({"devicePublicKey":hex(key.as_bytes()),"label":label,"signature":hex(signature.as_bytes()),"issuedAt":now});
     let reply = timeout(
@@ -316,7 +366,7 @@ async fn pair(
         .as_str()
         .and_then(EnrollmentId::parse)
         .ok_or(RESPONSE)?;
-    status::save_registration(&dir, origin, &id, &key)?;
+    status::save_registration(&dir, origin, &id, &key, label)?;
     Ok((id, phrase.as_str().to_owned()))
 }
 

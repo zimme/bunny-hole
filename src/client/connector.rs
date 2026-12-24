@@ -8,7 +8,7 @@ use crate::{
     transport::Limits,
 };
 
-struct Device(HostIdentity);
+struct Device(Arc<HostIdentity>);
 impl DeviceSigner for Device {
     fn device_key(&self) -> crate::identity::PublicKey {
         self.0.public_key()
@@ -18,9 +18,17 @@ impl DeviceSigner for Device {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransportPreference {
+    Auto,
+    Quic,
+    Wss,
+}
+
 const TRUST: &str = "a trusted absolute QUIC certificate path is required";
 const UNAVAILABLE: &str = "QUIC connector unavailable";
 const CLOSED: &str = "connector session closed";
+const AUTO_QUIC_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn trust(path: &Path) -> Result<TrustRoot, &'static str> {
     if !path.is_absolute() {
@@ -50,31 +58,36 @@ pub async fn run_discovered(
     config: &crate::config::ConnectorConfig,
     ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
-    run_at_transport(
-        config,
-        TrustSource::Discovery(
-            RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
-            None,
-        ),
-        None,
-        Transport::Quic,
-        ready,
-    )
-    .await
+    run_discovered_pref(config, TransportPreference::Quic, move |_| ready()).await
 }
 
 pub async fn run_discovered_wss(
     config: &crate::config::ConnectorConfig,
     ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
-    run_at_transport(
+    run_discovered_pref(config, TransportPreference::Wss, move |_| ready()).await
+}
+
+pub async fn run_discovered_auto(
+    config: &crate::config::ConnectorConfig,
+    ready: impl FnOnce(Transport),
+) -> Result<(), &'static str> {
+    run_discovered_pref(config, TransportPreference::Auto, ready).await
+}
+
+async fn run_discovered_pref(
+    config: &crate::config::ConnectorConfig,
+    preference: TransportPreference,
+    ready: impl FnOnce(Transport),
+) -> Result<(), &'static str> {
+    run_at_preference(
         config,
         TrustSource::Discovery(
             RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
             None,
         ),
         None,
-        Transport::Wss,
+        preference,
         ready,
     )
     .await
@@ -101,7 +114,25 @@ pub(super) async fn run_at_transport(
     transport: Transport,
     ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
+    let preference = match transport {
+        Transport::Quic => TransportPreference::Quic,
+        Transport::Wss => TransportPreference::Wss,
+    };
+    run_at_preference(config, source, override_address, preference, move |_| {
+        ready()
+    })
+    .await
+}
+
+pub(super) async fn run_at_preference(
+    config: &crate::config::ConnectorConfig,
+    source: TrustSource<'_>,
+    override_address: Option<std::net::SocketAddr>,
+    preference: TransportPreference,
+    ready: impl FnOnce(Transport),
+) -> Result<(), &'static str> {
     let (pin, enrollment, key) = status::registration(&config.state_dir)?;
+    let key = Arc::new(key);
     let owner = format!(
         "{} {} {} {}",
         pin.management_origin,
@@ -110,13 +141,21 @@ pub(super) async fn run_at_transport(
         super::hex(key.public_key().as_bytes())
     );
     let limits = Limits::default();
-    let auth = ConnectorAuthenticator::new(
+    let quic_auth = ConnectorAuthenticator::new(
+        pin.host_key.clone(),
+        enrollment,
+        Device(Arc::clone(&key)),
+        limits,
+        HandshakeConfig::default(),
+        true,
+    );
+    let wss_auth = ConnectorAuthenticator::new(
         pin.host_key.clone(),
         enrollment,
         Device(key),
         limits,
         HandshakeConfig::default(),
-        transport == Transport::Quic,
+        false,
     );
     let mut lifecycle = Lifecycle {
         signals: crate::shutdown::Signals::new().map_err(|_| UNAVAILABLE)?,
@@ -134,17 +173,17 @@ pub(super) async fn run_at_transport(
     loop {
         let connection = tokio::select! {
             _ = lifecycle.signals.wait() => return Ok(()),
-            result = connect_transport(&source, &pin, &auth, override_address, transport) => result,
+            result = connect_with_preference(&source, &pin, &quic_auth, &wss_auth, override_address, preference) => result,
         };
         let reason = match connection {
             Ok(Connected::Quic(session, control, cancel)) => {
                 lifecycle
-                    .connected(session, control, cancel, &mut attempt)
+                    .connected(session, control, cancel, Transport::Quic, &mut attempt)
                     .await?
             }
             Ok(Connected::Wss(session, control, cancel)) => {
                 lifecycle
-                    .connected(session, control, cancel, &mut attempt)
+                    .connected(session, control, cancel, Transport::Wss, &mut attempt)
                     .await?
             }
             Err(ConnectError::Fatal(message)) => return Err(message),
@@ -191,24 +230,27 @@ impl From<crate::session::HandshakeError> for ConnectError {
     }
 }
 
-async fn connect_transport(
+async fn resolve_trust_and_descriptor(
     source: &TrustSource<'_>,
     pinned: &crate::identity::descriptor::Descriptor,
-    auth: &ConnectorAuthenticator<Device>,
-    override_address: Option<std::net::SocketAddr>,
-    transport: Transport,
-) -> Result<Connected, ConnectError> {
-    let limits = Limits::default();
-    let mut pin = pinned.clone();
-    let (trust, outer_roots) = match source {
-        TrustSource::File(path) => (
+) -> Result<
+    (
+        crate::identity::descriptor::Descriptor,
+        TrustRoot,
+        RootCertStore,
+    ),
+    ConnectError,
+> {
+    match source {
+        TrustSource::File(path) => Ok((
+            pinned.clone(),
             trust(path).map_err(ConnectError::Fatal)?,
             RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
-        ),
+        )),
         TrustSource::Discovery(roots, management_address) => {
             let bundle_url = format!(
                 "{}{}",
-                pin.management_origin,
+                pinned.management_origin,
                 crate::identity::quic_discovery::PATH
             );
             let data = timeout(
@@ -233,95 +275,171 @@ async fn connect_transport(
             })?;
             let (descriptor, certificate_der) = crate::identity::quic_discovery::verify(
                 &data,
-                &pin.management_origin,
-                &pin.host_key,
+                &pinned.management_origin,
+                &pinned.host_key,
             )
             .ok_or(ConnectError::Fatal(PIN))?;
-            pin = descriptor;
-            (
+            Ok((
+                descriptor,
                 TrustRoot::from_der(certificate_der).map_err(|_| ConnectError::Fatal(TRUST))?,
                 roots.clone(),
-            )
+            ))
         }
-    };
-    let endpoint = pin
-        .endpoints
-        .iter()
-        .find(|ep| ep.transport == transport)
-        .ok_or(ConnectError::Fatal(match transport {
-            Transport::Quic => "paired host does not advertise QUIC",
-            Transport::Wss => "paired host does not advertise WSS",
-        }))?;
-    let authority: http::uri::Authority = endpoint
-        .authority
-        .parse()
-        .map_err(|_| ConnectError::Fatal(PIN))?;
-    let host = authority.host();
-    let address = match override_address {
-        Some(addr) => addr,
+    }
+}
+
+async fn resolve_endpoint_address(
+    authority: &http::uri::Authority,
+    override_address: Option<std::net::SocketAddr>,
+) -> Result<std::net::SocketAddr, ConnectError> {
+    match override_address {
+        Some(addr) => Ok(addr),
         None => timeout(
             Duration::from_secs(5),
-            tokio::net::lookup_host((host, authority.port_u16().unwrap_or(443))),
+            tokio::net::lookup_host((authority.host(), authority.port_u16().unwrap_or(443))),
         )
         .await
         .map_err(|_| ConnectError::Retry)?
         .map_err(|_| ConnectError::Retry)?
         .next()
-        .ok_or(ConnectError::Retry)?,
-    };
+        .ok_or(ConnectError::Retry),
+    }
+}
+
+async fn dial_quic(
+    pin: &crate::identity::descriptor::Descriptor,
+    trust: &TrustRoot,
+    auth: &ConnectorAuthenticator<Device>,
+    override_address: Option<std::net::SocketAddr>,
+) -> Result<Connected, ConnectError> {
+    use crate::quic::QuicError;
+    let endpoint = pin
+        .endpoints
+        .iter()
+        .find(|ep| ep.transport == Transport::Quic)
+        .ok_or(ConnectError::Fatal("paired host does not advertise QUIC"))?;
+    let authority: http::uri::Authority = endpoint
+        .authority
+        .parse()
+        .map_err(|_| ConnectError::Fatal(PIN))?;
+    let address = resolve_endpoint_address(&authority, override_address).await?;
+    let limits = Limits::default();
     let budget = StreamBudget::host(&limits);
-    match transport {
-        Transport::Quic => {
-            use crate::quic::QuicError;
-            let connector = QuicConnector::new(
-                &trust,
-                limits,
-                budget,
-                QuicOptions {
-                    datagrams: true,
-                    ..Default::default()
-                },
-            )
+    let connector = QuicConnector::new(
+        trust,
+        limits,
+        budget,
+        QuicOptions {
+            datagrams: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| ConnectError::Fatal(TRUST))?;
+    let pending =
+        connector
+            .connect(address, authority.host())
+            .await
+            .map_err(|error| match error {
+                QuicError::HandshakeTimeout | QuicError::Closed => ConnectError::Retry,
+                QuicError::PeerClosed(reason) => {
+                    crate::session::HandshakeError::Refused(reason).into()
+                }
+                QuicError::Tls => ConnectError::Fatal("QUIC TLS validation failed"),
+                _ => ConnectError::Fatal(UNAVAILABLE),
+            })?;
+    let (session, control, cancel) = connect_quic(auth, pending).await?;
+    Ok(Connected::Quic(session, control, cancel))
+}
+
+async fn dial_wss(
+    pin: &crate::identity::descriptor::Descriptor,
+    trust: &TrustRoot,
+    outer_roots: RootCertStore,
+    auth: &ConnectorAuthenticator<Device>,
+    override_address: Option<std::net::SocketAddr>,
+) -> Result<Connected, ConnectError> {
+    use crate::wss::WssError;
+    let endpoint = pin
+        .endpoints
+        .iter()
+        .find(|ep| ep.transport == Transport::Wss)
+        .ok_or(ConnectError::Fatal("paired host does not advertise WSS"))?;
+    let authority: http::uri::Authority = endpoint
+        .authority
+        .parse()
+        .map_err(|_| ConnectError::Fatal(PIN))?;
+    let address = resolve_endpoint_address(&authority, override_address).await?;
+    let limits = Limits::default();
+    let budget = StreamBudget::host(&limits);
+    let connector =
+        crate::wss::WssConnector::new_with_outer_roots(outer_roots, trust, limits, budget)
             .map_err(|_| ConnectError::Fatal(TRUST))?;
-            let pending = connector
-                .connect(address, host)
-                .await
-                .map_err(|error| match error {
-                    QuicError::HandshakeTimeout | QuicError::Closed => ConnectError::Retry,
-                    QuicError::PeerClosed(reason) => {
-                        crate::session::HandshakeError::Refused(reason).into()
-                    }
-                    QuicError::Tls => ConnectError::Fatal("QUIC TLS validation failed"),
-                    _ => ConnectError::Fatal(UNAVAILABLE),
-                })?;
-            let (session, control, cancel) = connect_quic(auth, pending).await?;
-            Ok(Connected::Quic(session, control, cancel))
+    let authority = crate::wss::ManagementAuthority::parse(&endpoint.authority)
+        .map_err(|_| ConnectError::Fatal(PIN))?;
+    let management: http::Uri = pin
+        .management_origin
+        .parse()
+        .map_err(|_| ConnectError::Fatal(PIN))?;
+    let management_host = management.host().ok_or(ConnectError::Fatal(PIN))?;
+    let pending = connector
+        .connect(address, management_host, &authority)
+        .await
+        .map_err(|e| match e {
+            WssError::Unavailable | WssError::HandshakeTimeout | WssError::Closed => {
+                ConnectError::Retry
+            }
+            WssError::Upgrade => ConnectError::Fatal("WSS upgrade rejected"),
+            WssError::Tls => ConnectError::Fatal("WSS TLS validation failed"),
+            _ => ConnectError::Fatal("WSS handshake failed"),
+        })?;
+    let (session, control, cancel) = crate::session::connect_wss(auth, pending).await?;
+    Ok(Connected::Wss(session, control, cancel))
+}
+
+async fn connect_with_preference(
+    source: &TrustSource<'_>,
+    pinned: &crate::identity::descriptor::Descriptor,
+    quic_auth: &ConnectorAuthenticator<Device>,
+    wss_auth: &ConnectorAuthenticator<Device>,
+    override_address: Option<std::net::SocketAddr>,
+    preference: TransportPreference,
+) -> Result<Connected, ConnectError> {
+    let (pin, trust, outer_roots) = resolve_trust_and_descriptor(source, pinned).await?;
+    match preference {
+        TransportPreference::Quic => dial_quic(&pin, &trust, quic_auth, override_address).await,
+        TransportPreference::Wss => {
+            dial_wss(&pin, &trust, outer_roots, wss_auth, override_address).await
         }
-        Transport::Wss => {
-            use crate::wss::WssError;
-            let connector =
-                crate::wss::WssConnector::new_with_outer_roots(outer_roots, &trust, limits, budget)
-                    .map_err(|_| ConnectError::Fatal(TRUST))?;
-            let authority = crate::wss::ManagementAuthority::parse(&endpoint.authority)
-                .map_err(|_| ConnectError::Fatal(PIN))?;
-            let management: http::Uri = pin
-                .management_origin
-                .parse()
-                .map_err(|_| ConnectError::Fatal(PIN))?;
-            let management_host = management.host().ok_or(ConnectError::Fatal(PIN))?;
-            let pending = connector
-                .connect(address, management_host, &authority)
-                .await
-                .map_err(|e| match e {
-                    WssError::Unavailable | WssError::HandshakeTimeout | WssError::Closed => {
-                        ConnectError::Retry
+        TransportPreference::Auto => {
+            let has_quic = pin
+                .endpoints
+                .iter()
+                .any(|ep| ep.transport == Transport::Quic);
+            let has_wss = pin
+                .endpoints
+                .iter()
+                .any(|ep| ep.transport == Transport::Wss);
+            match (has_quic, has_wss) {
+                (true, true) => {
+                    let quic_attempt = timeout(
+                        AUTO_QUIC_TIMEOUT,
+                        dial_quic(&pin, &trust, quic_auth, override_address),
+                    )
+                    .await;
+                    match quic_attempt {
+                        Ok(Ok(connected)) => Ok(connected),
+                        Ok(Err(ConnectError::Fatal(msg))) => Err(ConnectError::Fatal(msg)),
+                        Ok(Err(ConnectError::Retry)) | Err(_) => {
+                            dial_wss(&pin, &trust, outer_roots, wss_auth, override_address).await
+                        }
                     }
-                    WssError::Upgrade => ConnectError::Fatal("WSS upgrade rejected"),
-                    WssError::Tls => ConnectError::Fatal("WSS TLS validation failed"),
-                    _ => ConnectError::Fatal("WSS handshake failed"),
-                })?;
-            let (session, control, cancel) = crate::session::connect_wss(auth, pending).await?;
-            Ok(Connected::Wss(session, control, cancel))
+                }
+                (false, true) => {
+                    dial_wss(&pin, &trust, outer_roots, wss_auth, override_address).await
+                }
+                (true, false) => dial_quic(&pin, &trust, quic_auth, override_address).await,
+                (false, false) => Err(ConnectError::Fatal("paired host advertises no transport")),
+            }
         }
     }
 }
@@ -334,12 +452,13 @@ struct Lifecycle<'a, Ready> {
     ready: Option<Ready>,
 }
 
-impl<Ready: FnOnce()> Lifecycle<'_, Ready> {
+impl<Ready: FnOnce(Transport)> Lifecycle<'_, Ready> {
     async fn connected<S, C>(
         &mut self,
         session: S,
         mut control: C,
         _admission: crate::quic::CancelTrigger,
+        transport: Transport,
         attempt: &mut u32,
     ) -> Result<Option<crate::transport::CloseReason>, &'static str>
     where
@@ -360,7 +479,7 @@ impl<Ready: FnOnce()> Lifecycle<'_, Ready> {
                 if let Err(reason) = heartbeat::probe(&mut control, nonce).await { return reason }
                 *attempt = 0;
                 if let Some(ready) = self.ready.take() {
-                    ready();
+                    ready(transport);
                 }
                 let (tx, rx) = tokio::sync::mpsc::channel(16);
                 tokio::select! {

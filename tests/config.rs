@@ -250,6 +250,47 @@ fn connector_requires_state_and_defaults_only_the_socket() {
 }
 
 #[test]
+fn connector_default_state_dir_respects_override_and_fallbacks() {
+    assert_eq!(
+        ConnectorConfig::from_lookup_or_default(|_| None),
+        Err(ConfigError::Missing(STATE_DIR))
+    );
+    let explicit = ConnectorConfig::from_lookup_or_default(|k| match k {
+        STATE_DIR => Some("/custom/state".into()),
+        "HOME" => Some("/home/alice".into()),
+        "XDG_STATE_HOME" => Some("/xdg/state".into()),
+        _ => None,
+    })
+    .unwrap();
+    assert_eq!(explicit.state_dir.to_str(), Some("/custom/state"));
+    assert_eq!(
+        explicit.control_socket.to_str(),
+        Some("/custom/state/control.sock")
+    );
+    #[cfg(unix)]
+    {
+        let xdg = ConnectorConfig::from_lookup_or_default(|k| match k {
+            "XDG_STATE_HOME" => Some("/xdg/state".into()),
+            "HOME" => Some("/home/alice".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(xdg.state_dir.to_str(), Some("/xdg/state/carrothole"));
+        let home = ConnectorConfig::from_lookup_or_default(|k| match k {
+            "XDG_STATE_HOME" => Some("relative/state".into()),
+            "HOME" => Some("/home/alice".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(home.state_dir.to_str(), Some("/home/alice/.carrothole"));
+        assert_eq!(
+            ConnectorConfig::from_lookup_or_default(|k| (k == "HOME").then(|| "relative".into())),
+            Err(ConfigError::Missing(STATE_DIR))
+        );
+    }
+}
+
+#[test]
 fn unknown_prefixed_settings_are_rejected_but_foreign_names_are_ignored() {
     assert_eq!(
         reject_unknown(["CARROTHOLE_UNKNOWN", "PATH"], &HostConfig::KEYS),

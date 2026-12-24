@@ -43,6 +43,7 @@ pub fn parse_route_target(value: &str) -> Option<RouteTarget> {
 pub enum Intent {
     Login {
         discovery: Discovery,
+        label: Option<String>,
     },
     Publish {
         protocol: Protocol,
@@ -84,6 +85,7 @@ pub enum ParseError {
     UnsupportedOption,
     InvalidPort,
     InvalidName,
+    InvalidLabel,
     InvalidTarget,
     InvalidDiscovery,
 }
@@ -100,6 +102,9 @@ impl fmt::Display for ParseError {
             Self::UnsupportedOption => "option is not supported by this command",
             Self::InvalidPort => "port must be an integer from 1 to 65535",
             Self::InvalidName => "name must be a lowercase DNS label",
+            Self::InvalidLabel => {
+                "label must be 1 to 64 printable ASCII characters without leading or trailing spaces"
+            }
             Self::InvalidTarget => "expected a tunnel number (e.g. 1) or request ID (req_...)",
             Self::InvalidDiscovery => "invalid login origin",
         };
@@ -175,17 +180,36 @@ pub fn parse(args: &[&str]) -> Result<Intent, ParseError> {
 }
 
 fn parse_login(args: &[&str]) -> Result<Intent, ParseError> {
-    if args.is_empty() {
+    let Some(origin) = args.first() else {
         return Err(ParseError::MissingArgument);
-    }
-    if args.len() != 1 {
-        return Err(ParseError::UnexpectedArgument);
+    };
+    let mut label = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index] {
+            "--label" => {
+                if label.is_some() {
+                    return Err(ParseError::DuplicateOption);
+                }
+                let Some(value) = args.get(index + 1) else {
+                    return Err(ParseError::MissingArgument);
+                };
+                if !crate::identity::valid_label(value) {
+                    return Err(ParseError::InvalidLabel);
+                }
+                label = Some((*value).to_owned());
+                index += 2;
+            }
+            option if option.starts_with('-') => return Err(ParseError::UnknownOption),
+            _ => return Err(ParseError::UnexpectedArgument),
+        }
     }
     // Validate into a normalized type without resolving DNS or retaining an
     // arbitrary untrusted string in the resulting intent.
     Ok(Intent::Login {
-        discovery: Discovery::parse(args[0])
+        discovery: Discovery::parse(origin)
             .map_err(|DiscoveryError::InvalidOrigin| ParseError::InvalidDiscovery)?,
+        label,
     })
 }
 
@@ -323,13 +347,22 @@ mod tests {
         assert_eq!(
             parse(&["login", "example.com"]),
             Ok(Intent::Login {
-                discovery: Discovery::parse("example.com").unwrap()
+                discovery: Discovery::parse("example.com").unwrap(),
+                label: None,
+            })
+        );
+        assert_eq!(
+            parse(&["login", "example.com", "--label", "macbook-pro"]),
+            Ok(Intent::Login {
+                discovery: Discovery::parse("example.com").unwrap(),
+                label: Some("macbook-pro".into()),
             })
         );
         assert_eq!(
             parse(&["login", "https://example.com:8443"]),
             Ok(Intent::Login {
-                discovery: Discovery::parse("https://example.com:8443").unwrap()
+                discovery: Discovery::parse("https://example.com:8443").unwrap(),
+                label: None,
             })
         );
         assert_eq!(
@@ -417,6 +450,26 @@ mod tests {
             (&["wat"], ParseError::UnknownCommand),
             (&["login"], ParseError::MissingArgument),
             (&["login", "one", "two"], ParseError::UnexpectedArgument),
+            (
+                &["login", "example.com", "--label"],
+                ParseError::MissingArgument,
+            ),
+            (
+                &["login", "example.com", "--label", "a", "--label", "b"],
+                ParseError::DuplicateOption,
+            ),
+            (
+                &["login", "example.com", "--label", " leading"],
+                ParseError::InvalidLabel,
+            ),
+            (
+                &["login", "example.com", "--label", ""],
+                ParseError::InvalidLabel,
+            ),
+            (
+                &["login", "example.com", "--label", "é"],
+                ParseError::InvalidLabel,
+            ),
             (
                 &["login", "https://user:secret@example.com"],
                 ParseError::InvalidDiscovery,

@@ -1,12 +1,18 @@
 //! An enrollment state is a management observation, never a forwarding capability.
 use super::*;
 
+fn default_legacy_label() -> String {
+    "cli".to_owned()
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registration {
     origin: String,
     enrollment: String,
     device: String,
+    #[serde(default = "default_legacy_label")]
+    label: String,
 }
 
 pub(super) fn save_registration(
@@ -14,11 +20,16 @@ pub(super) fn save_registration(
     origin: &str,
     id: &EnrollmentId,
     device: &crate::identity::PublicKey,
+    label: &str,
 ) -> Result<(), &'static str> {
+    if !crate::identity::valid_label(label) {
+        return Err(STATE);
+    }
     let record = Registration {
         origin: origin.to_owned(),
         enrollment: id.to_string(),
         device: hex(device.as_bytes()),
+        label: label.to_owned(),
     };
     persist(
         dir,
@@ -31,6 +42,21 @@ pub(super) fn save_registration(
 pub(super) fn registration(
     state: &Path,
 ) -> Result<(Descriptor, EnrollmentId, crate::identity::HostIdentity), &'static str> {
+    let (pinned, id, key, _) = registration_with_label(state)?;
+    Ok((pinned, id, key))
+}
+
+pub(super) fn registration_with_label(
+    state: &Path,
+) -> Result<
+    (
+        Descriptor,
+        EnrollmentId,
+        crate::identity::HostIdentity,
+        String,
+    ),
+    &'static str,
+> {
     let dir = state.join("pairing");
     crate::fs_private::ensure_private_dir(&dir, false).map_err(|_| STATE)?;
     #[cfg(unix)]
@@ -61,13 +87,16 @@ pub(super) fn registration(
         return Err(STATE);
     }
     let record: Registration = serde_json::from_slice(&data).map_err(|_| STATE)?;
+    if !crate::identity::valid_label(&record.label) {
+        return Err(STATE);
+    }
     let id = EnrollmentId::parse(&record.enrollment).ok_or(STATE)?;
     let pinned = read_pin(&dir, &record.origin)?.ok_or(PIN)?;
     let key = load_or_create(&dir, &mut OsEntropy, false).map_err(|_| STATE)?;
     if record.device != hex(key.public_key().as_bytes()) {
         return Err(STATE);
     }
-    Ok((pinned, id, key))
+    Ok((pinned, id, key, record.label))
 }
 
 pub async fn status(state: &Path) -> Result<(EnrollmentId, &'static str), &'static str> {
@@ -84,7 +113,7 @@ pub(super) async fn query(
     roots: RootCertStore,
     address: Option<std::net::SocketAddr>,
 ) -> Result<(EnrollmentId, &'static str), &'static str> {
-    let (pin, id, key) = registration(state)?;
+    let (pin, id, key, expected_label) = registration_with_label(state)?;
     let origin = &pin.management_origin;
     let data = timeout(
         Duration::from_secs(10),
@@ -125,7 +154,7 @@ pub(super) async fn query(
     if view["id"] != id.to_string()
         || view["devicePublicKey"] != hex(device.as_bytes())
         || view["verificationPhrase"] != verification_phrase(&pin.host_key, &device).as_str()
-        || view["label"] != "cli"
+        || view["label"] != expected_label
     {
         return Err(RESPONSE);
     }

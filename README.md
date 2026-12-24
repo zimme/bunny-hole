@@ -110,11 +110,12 @@ hostname such as `api.example.com` (or a [trusted HTTP zone](docs/provisioning.m
 automatic Bunny DNS/HTTPS). Replace `example.com` with your domain.
 
 ```sh
-export CARROTHOLE_STATE_DIR="$HOME/.carrothole"
-mkdir -p "$CARROTHOLE_STATE_DIR"
-chmod 700 "$CARROTHOLE_STATE_DIR"
 carrothole login example.com
 ```
+
+State defaults to `~/.carrothole` (or `$XDG_STATE_HOME/carrothole` on Unix;
+`%LOCALAPPDATA%\carrothole` on Windows). Pass `--label <name>` to customize the device
+name shown in the dashboard, or set `CARROTHOLE_STATE_DIR` to use a different directory.
 
 Verify the host fingerprint independently. In the dashboard, compare the pairing phrase
 and choose an access preset before confirming with a passkey:
@@ -127,14 +128,15 @@ and choose an access preset before confirming with a passkey:
 Teams can manage multiple owner passkeys in the dashboard under **Owner passkeys** (see
 [team passkey management](docs/operations.md#team-passkey-management)).
 
-Start the connector and open a route:
+Start the connector (auto-selects QUIC when reachable, otherwise falls back to WSS; pass
+`--wss` or `--quic` to force one):
 
 ```sh
 carrothole status
-carrothole connector --wss
+carrothole connector
 ```
 
-In another terminal with the same state directory:
+In another terminal:
 
 ```sh
 carrothole http 3000 --name api --wait

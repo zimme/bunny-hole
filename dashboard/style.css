@@ -660,6 +660,8 @@ small {
   gap: 3px 10px;
 }
 .tunnel .meta { grid-column: 1; margin: 0; }
+.tunnel a.device-main { font-weight: 600; color: inherit; text-decoration: none; }
+.tunnel a.device-main:hover { text-decoration: underline; }
 .tunnel .tag { grid-column: 2; grid-row: 1 / 3; }
 .pending-device { gap: 8px; }
 .pending-device .device-main { flex-basis: 140px; }

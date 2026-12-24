@@ -23,14 +23,14 @@ If missing, install the native binary for the platform (all installers verify `S
 
 ## 2. Check pairing & connector state
 
-Always pass `--json` so output is structured and unambiguous. Ensure `CARROTHOLE_STATE_DIR` points to the user's private absolute state directory (mode `0700` on Unix; owner-only ACL on Windows).
+Always pass `--json` so output is structured and unambiguous. State defaults to `~/.carrothole` (or `$XDG_STATE_HOME/carrothole` on Unix; `%LOCALAPPDATA%\carrothole` on Windows), and `CARROTHOLE_STATE_DIR` overrides it if needed.
 
 ```sh
 carrothole status --json
 ```
 
-- **If unpaired or pending:** pause and ask the human to run `carrothole login <domain>` in their own interactive terminal, independently verify the host fingerprint, and approve the device in the owner dashboard with the exact grants needed (e.g., `trustedHttpZone` for automatic dev subdomains, or exact HTTP hostnames / TCP / UDP ports). **Never** request or handle passkeys, private keys, Bunny API keys, or offline owner proofs.
-- **If active, check connector:** make sure one foreground `carrothole connector --wss` (or direct QUIC `carrothole connector`) is running using the same `CARROTHOLE_STATE_DIR`.
+- **If unpaired or pending:** pause and ask the human to run `carrothole login <domain>` (optionally with `--label <name>`) in their own interactive terminal, independently verify the host fingerprint, and approve the device in the owner dashboard with the exact grants needed (e.g., `trustedHttpZone` for automatic dev subdomains, or exact HTTP hostnames / TCP / UDP ports). **Never** request or handle passkeys, private keys, Bunny API keys, or offline owner proofs.
+- **If active, check connector:** make sure one foreground `carrothole connector` (tries QUIC if advertised and falls back to WSS; or pass `--wss` / `--quic`) is running using the same state directory.
 
 ## 3. Expose a service (webhooks, dev APIs, homelab)
 

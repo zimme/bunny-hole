@@ -86,6 +86,10 @@ try {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     $TargetExe = Join-Path $InstallDir 'carrothole.exe'
     Copy-Item -Path $SourceExe -Destination $TargetExe -Force
+    $SourceController = Join-Path $ExtractDir 'carrothole-controller.exe'
+    if (Test-Path -Path $SourceController -PathType Leaf) {
+        Copy-Item -Path $SourceController -Destination (Join-Path $InstallDir 'carrothole-controller.exe') -Force
+    }
 
     $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $Entries = if ($UserPath) { $UserPath -split ';' } else { @() }

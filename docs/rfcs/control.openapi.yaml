@@ -354,6 +354,7 @@ paths:
                         port: { type: [integer, "null"], minimum: 1, maximum: 65535 }
                         persistent: { type: boolean }
                         serving: { type: boolean, description: "Current host worker and live authorized lease at snapshot time" }
+                        device: { type: [string, "null"], description: "Label of the enrolled device that owns this reservation" }
                         state: {
                           type: string,
                           enum: [

@@ -479,7 +479,7 @@ fn run(
         private_routes_file,
     }: Options,
 ) -> Result<(), &'static str> {
-    let config = ConnectorConfig::from_lookup(|key| std::env::var(key).ok())
+    let config = ConnectorConfig::from_lookup_or_default(|key| std::env::var(key).ok())
         .map_err(|_| "set a private absolute CARROTHOLE_STATE_DIR")?;
     let (adapter, scope, zone) = match &mode {
         Mode::Compose { project, zone, .. } => (Adapter::Compose, project.as_str(), zone.clone()),

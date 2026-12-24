@@ -3,6 +3,10 @@ use std::process::{Command, Output};
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_carrothole"))
         .env_remove("CARROTHOLE_STATE_DIR")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("HOME")
+        .env_remove("LOCALAPPDATA")
+        .env_remove("USERPROFILE")
         .args(args)
         .output()
         .unwrap()
@@ -15,6 +19,9 @@ fn help_explains_local_and_granted_public_ports() {
     let help = String::from_utf8(result.stdout).unwrap();
     assert!(help.contains("tcp <local-port> [--public-port <port>]"));
     assert!(help.contains("Approval does not mean forwarding is live"));
+    let bare = run(&[]);
+    assert!(bare.status.success());
+    assert_eq!(String::from_utf8(bare.stdout).unwrap(), help);
 }
 
 #[test]

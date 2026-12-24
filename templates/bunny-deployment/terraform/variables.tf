@@ -150,12 +150,12 @@ variable "image_digest" {
 }
 
 variable "owner_public_key" {
-  description = "Carrothole owner Ed25519 public key printed by the private owner-generation command. This is public configuration, never the private key."
+  description = "64-hex SHA-256 commitment to the hybrid Ed25519 + ML-DSA-65 owner public key printed by carrothole owner-init. This is public configuration, never the private key."
   type        = string
 
   validation {
     condition     = can(regex("^[0-9a-f]{64}$", var.owner_public_key))
-    error_message = "owner_public_key must be 64 lower-case hexadecimal characters encoding the public Ed25519 key. Never provide the private key."
+    error_message = "owner_public_key must be 64 lower-case hexadecimal characters encoding the SHA-256 commitment to the hybrid Ed25519 + ML-DSA-65 owner key. Never provide the private key."
   }
 }
 
@@ -254,7 +254,7 @@ variable "bunny_provision_dns_target" {
 }
 
 variable "provision_public_key" {
-  description = "Optional external worker Ed25519 public key, in lowercase hex. Requires a dedicated worker DNS zone and cannot be combined with integrated Bunny provisioning."
+  description = "Optional external worker 64-hex SHA-256 commitment to its hybrid Ed25519 + ML-DSA-65 public key. Requires a dedicated worker DNS zone and cannot be combined with integrated Bunny provisioning."
   type        = string
   default     = null
 
