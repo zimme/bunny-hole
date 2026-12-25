@@ -93,39 +93,22 @@ or upload the saved plan or its normalized JSON.
 After apply, report only app/container/endpoint/pull-zone IDs, region, image digest,
 hostnames, and health status. Keep state and logs private.
 
-### Bunny CLI safe usage
+### Bunny CLI and `carrothole --initial-setup`
 
 When `bunny` is installed, ask which `--profile <name>` is authorized (pause for the
-human to run `bunny login` privately if needed). Always pipe JSON output through `jq`
-to non-secret fields only:
+human to run `bunny login` privately if needed). Run `carrothole --initial-setup` with
+that profile so all Bunny resource creation, scoped key minting, encrypted Edge Script
+secret uploads, webhook registration, and optional loopback PAT handoff stay inside the
+compiled `carrothole` binary.
 
-- Look up DNS zones and NS delegation:
-  `bunny dns zones list -p <profile> -o json | jq '[.[] | {Id, Domain}]'` and
-  `bunny dns zones nameservers <domain> -p <profile>`.
-- Create a missing DNS zone (with approval):
-  `bunny dns zones create <domain> --no-import -p <profile> -o json | jq '{Id, Domain, Nameserver1, Nameserver2}'`.
-- Look up the global `public_ghcr_registry_id`:
-  `bunny api GET /mc/registries -p <profile> | jq '[(.items // .)[] | select(.displayName == "GitHub Public") | {id, displayName}]'`.
-- Create the private S3 remote-state Storage Zone without a Pull Zone (with approval):
-  `bunny storage zones create <name> --region <REGION> --tier hdd --s3 --no-link --force -p <profile> -o json | jq '{Id, Name, Region}'`
-  (use uppercase `--region`, for example `SE` or `DE`; the S3 endpoint URL in
-  `backend.tf` uses lowercase, for example `https://se-s3.storage.bunnycdn.com`; never
-  pass `--pull-zone`, `--domain`, `--connection`, or `--save-env`).
+For safe read-only lookups, pipe JSON output through `jq` to non-secret fields only:
 
-Never run `bunny config show`, `bunny storage zones credentials`, or `bunny apps deploy`
-(modeled Carrothole resources stay in OpenTofu/Terraform), never print any API key or
-storage password, and never run secret-producing pipes in an agent shell. In a private
-terminal, humans can load `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` directly via
-`eval "$(bunny storage zones credentials <name> --connection s3 --format env --show-secret -p <profile>)"`.
+- `bunny dns zones list -p <profile> -o json | jq '[.[] | {Id, Domain}]'`
+- `bunny dns zones nameservers <domain> -p <profile>`
+- `bunny api GET /mc/registries -p <profile> | jq '[(.items // .)[] | select(.displayName == "GitHub Public") | {id, displayName}]'`
 
-### Solo local private-terminal OpenTofu/Terraform
-
-For personal private repositories where GitHub Enterprise required deployment reviewers
-are unavailable, do not store live deployment credentials in GitHub Actions secrets.
-Run the staged bootstrap, Pull Zone import, policy/DNS apply, and TLS apply directly
-from the operator's private terminal using the commands in the template `README.md`
-(`### Solo local private-terminal deployment`), with `umask 077` and ephemeral plan
-files deleted right after apply.
+Never run `bunny config show`, `bunny storage zones credentials`, or raw secret-producing
+pipes inside an agent shell.
 
 ### Dashboard fallback
 

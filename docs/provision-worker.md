@@ -13,8 +13,8 @@ that forwards to the host's application listener. Keep the parent DNS zone, mana
 Pull Zone and reserved infrastructure outside the worker credential's selected
 resources. Give the profile only `DnsZone.Read` and `DnsZone.Update` on the child zone,
 and `PullZone.Read` and `PullZone.Update` on the application Pull Zone. These permissions
-still cover each selected resource in full. Review the
-[provider permission boundary](../templates/bunny-deployment/PROVISIONING.md#residual-authority).
+still cover each selected resource in full. Keep the management Pull Zone and parent DNS
+zone outside the worker key's scope.
 
 For the deployment template, manage the parent records and delegation outside the
 Terraform root by leaving `dns_zone_domain` unset. Set `worker_dns_zone_domain` and

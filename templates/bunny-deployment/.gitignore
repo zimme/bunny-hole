@@ -1,20 +1,8 @@
-.terraform/
-__pycache__/
-*.pyc
-*.tfstate
-*.tfstate.*
-*.tfplan
-*.plan
-crash.log
-crash.*.log
-carrothole-owner.json
-*.pem
+.env
+.env.*
 *.key
+*.pem
+offline-owner/
+carrothole-owner.json
 *credentials*
 *secret*
-# Local Terraform variable files are never committed. The only tracked variable
-# files are the documented examples and the public deployment configuration below.
-*.tfvars*
-!terraform/deployment.auto.tfvars.json
-!terraform/tfvars.example
-!terraform/deployment.auto.tfvars.json.example

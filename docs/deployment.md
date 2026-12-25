@@ -5,9 +5,10 @@ Deploy one Magic Container instance in one region, pinning a published
 require explicit opt-in (`allow_release_candidate=true`). Never mount an older product's
 database.
 
-Use the [deployment template](../templates/bunny-deployment/README.md) (Terraform or
-OpenTofu via `TF_BIN=tofu`; private Bunny Storage S3 state by default, or HCP Terraform
-via `backend.hcp.tf.example`). With an AI agent, follow
+Use the [deployment template](../templates/bunny-deployment/README.md)
+(`carrothole.json`, the hidden `carrothole --initial-setup` operator command, and the
+pull-based Bunny Edge Script GitOps reconciler). No Terraform, OpenTofu, remote state
+bucket, or Bunny API keys in GitHub are required. With an AI agent, follow
 [agent-assisted deployment](agent-assisted-deployment.md).
 
 ## Deployment steps

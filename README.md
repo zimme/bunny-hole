@@ -40,31 +40,29 @@ If someone else already runs your Carrothole host, skip straight to
 
 ### 1. Set up your host (separate private repo)
 
-Download and verify the attested deployment template, extract it, and copy
-`carrothole-deployment/` into a **new private Git repository**:
+Install the CLI first (see [Step 2](#2-install-the-cli)), log in once with `bunny login`,
+then run the hidden operator setup command in a **new private Git repository**:
 
 ```sh
-version=VERSION # Replace with a published release tag (e.g. 1.0.0; -rc.N needs opt-in).
-archive=carrothole-deployment.tar.gz
-gh release download "$version" --repo zimme/carrothole --pattern "$archive"
-gh attestation verify "$archive" --repo zimme/carrothole
-mkdir my-deployment
-tar -xzf "$archive" -C my-deployment
-cd my-deployment/carrothole-deployment
-bash scripts/setup.sh
+carrothole --initial-setup \
+  --domain example.com \
+  --region SE \
+  --bunny-profile <profile> \
+  --repo <owner/repo>
 ```
 
-Follow [`templates/bunny-deployment/README.md`](templates/bunny-deployment/README.md)
-(Terraform or OpenTofu via `TF_BIN=tofu`; private Bunny Storage S3 backend by default,
-or HCP Terraform via `backend.hcp.tf.example`) to bootstrap the host, adopt the two
-Pull Zones, configure DNS/TLS, and complete
+This creates `carrothole.json` (your entire declarative host config: domain, region,
+pinned release version/digest, channel, owner public key commitment, and application
+hostnames), converges your Bunny Magic Containers app, hardened Pull Zones, and DNS
+records, and sets up a pull-based Bunny Edge Script GitOps reconciler with zero Bunny
+API keys in GitHub and zero Terraform/OpenTofu required. See
+[`templates/bunny-deployment/README.md`](templates/bunny-deployment/README.md) and
 [owner bootstrap](docs/rfcs/0002-owner-bootstrap.md).
 
-> **DNS note:** Bunny nameservers (and an existing Bunny DNS zone) are only required if
-> you want Terraform/OpenTofu to manage DNS records or want automatic dynamic hostname
-> provisioning (`auto-*.<domain>`). External DNS works with `dns_zone_domain = null`
-> and `dns_zone_id = null` by creating CNAME/ALIAS records pointing to the two Bunny
-> Pull Zone hostnames (`*.b-cdn.net`).
+> **DNS note:** Bunny nameservers (and a Bunny DNS zone) are enabled by default
+> (`manage_dns: true`) and required for automatic dynamic hostname provisioning. External
+> DNS works by setting `"manage_dns": false` in `carrothole.json` and pointing CNAME or
+> ALIAS records to the two Bunny Pull Zone hostnames (`*.b-cdn.net`).
 
 ### 2. Install the CLI
 

@@ -1,0 +1,50 @@
+name: Check Carrothole updates
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check-updates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check latest verified release for configured channel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          channel=$(jq -er '.channel // "stable"' carrothole.json)
+          current=$(jq -er '.version' carrothole.json)
+          if [ "$channel" = "rc" ]; then
+            latest=$(gh release list --repo zimme/carrothole --limit 20 --json tagName,isDraft --jq '[.[] | select(.isDraft == false and (.tagName | test("^[0-9]+\\.[0-9]+\\.0-rc\\.[1-9][0-9]*$")))] | .[0].tagName // empty')
+          else
+            latest=$(gh release list --repo zimme/carrothole --limit 20 --json tagName,isPrerelease,isDraft --jq '[.[] | select(.isDraft == false and .isPrerelease == false and (.tagName | test("^[0-9]+\\.[0-9]+\\.0$")))] | .[0].tagName // empty')
+          fi
+          if [ -z "$latest" ] || [ "$latest" = "$current" ]; then
+            echo "Already up to date on channel $channel ($current)."
+            exit 0
+          fi
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          gh release download "$latest" --repo zimme/carrothole --pattern carrothole-deployment.tar.gz --dir "$tmp"
+          gh attestation verify "$tmp/carrothole-deployment.tar.gz" --repo zimme/carrothole
+          digest=$(tar -xzOf "$tmp/carrothole-deployment.tar.gz" carrothole-deployment/release.json | jq -er '.host_digest')
+          jq --arg v "$latest" --arg d "$digest" '.version = $v | .image_digest = $d' carrothole.json > "$tmp/next.json"
+          mv "$tmp/next.json" carrothole.json
+          branch="chore/carrothole-$latest"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add carrothole.json
+          git commit -m "chore: update Carrothole to $latest"
+          git push origin "$branch"
+          body=$(printf 'SLSA-verified update on channel `%s` from `%s` to `%s` (`%s`).' "$channel" "$current" "$latest" "$digest")
+          gh pr create --title "Update Carrothole to $latest" --body "$body"

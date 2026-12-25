@@ -15,7 +15,6 @@ if git ls-files -z 2>/dev/null | xargs -0 grep -IinE "$old_brand" -- >&2; then
   exit 1
 fi
 for file in scripts/*.sh .devcontainer/*.sh tests/check_release_test.sh; do sh -n "$file"; done
-for file in templates/bunny-deployment/scripts/*.sh; do bash -n "$file"; done
 if command -v python3 >/dev/null 2>&1; then
   python3 -c '
 import json, pathlib, py_compile, sys
@@ -35,13 +34,6 @@ for target in host connector; do
   grep -q "^      target: $target$" compose.test.yaml
 done
 grep -Fq 'cargo build --offline --locked --release --bin carrothole-host --bin carrothole --bin carrothole-controller' Dockerfile
-tf_version=$(tr -d '[:space:]' < templates/bunny-deployment/.terraform-version)
-for wf in .github/workflows/ci.yml templates/bunny-deployment/.github/workflows/check.yml templates/bunny-deployment/.github/workflows/plan.yml templates/bunny-deployment/.github/workflows/apply.yml; do
-  grep -Fq "terraform_version: $tf_version" "$wf" || {
-    echo "Terraform version in $wf does not match templates/bunny-deployment/.terraform-version ($tf_version)" >&2
-    exit 1
-  }
-done
 for skill_file in .agents/skills/*/SKILL.md; do
   skill_dir=$(basename "$(dirname "$skill_file")")
   awk -v dir="$skill_dir" -v file="$skill_file" '

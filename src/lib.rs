@@ -8,6 +8,7 @@ pub mod cli;
 pub mod client;
 pub mod config;
 pub mod controllers;
+pub mod deploy;
 pub mod discovery;
 pub mod http_bridge;
 pub mod identity;

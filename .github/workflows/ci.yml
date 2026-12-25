@@ -247,22 +247,13 @@ jobs:
   deployment-template:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: templates/bunny-deployment
+    container: rust:1.93.1-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
-        with:
-          terraform_version: 1.16.2
-          terraform_wrapper: false
-      - run: for script in scripts/*.sh; do bash -n "$script"; done
-      - run: python3 scripts/test_workflows.py
-      - run: python3 scripts/check_contract.py
-      - run: python3 scripts/test_contract.py
-      - run: terraform -chdir=terraform fmt -check -recursive
-      - run: terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly
-      - run: terraform -chdir=terraform validate -no-color
-      - run: terraform -chdir=terraform test -no-color
+      - name: Validate deployment template manifest with carrothole CLI
+        run: |
+          cargo build --locked --bin carrothole
+          ./target/debug/carrothole --validate templates/bunny-deployment/carrothole.json.example --json
+          ./target/debug/carrothole --initial-setup --help | grep -q -- '--bunny-profile'

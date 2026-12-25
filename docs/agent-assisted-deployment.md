@@ -93,11 +93,11 @@ because they may recreate a Pull Zone.
 
 ## Provisioning worker and key boundary
 
-The template separates two credential domains (see its
-[`PROVISIONING.md`](../templates/bunny-deployment/PROVISIONING.md)): the protected
-Terraform workflows, and an independently deployed provisioning worker with its own
-scoped key. An agent may edit and validate the public `worker_key_scopes` declaration,
-the dedicated worker zone name/ID and the inventories. It must never create, request,
+The template separates the host runtime, the pull-based Bunny Edge Script GitOps
+reconciler (see [`templates/bunny-deployment/README.md`](../templates/bunny-deployment/README.md)),
+and an optional independently deployed provisioning worker with its own scoped key. An
+agent may edit `carrothole.json` (`provisioning.mode`, `worker_dns_zone_domain`, and
+`provision_public_key`). It must never create, request,
 read, paste or rotate either credential, and the worker key must not appear in a
 workflow, `tfvars`, shell argument or chat. Permission claims marked UNVERIFIED stay
 unverified until the operator reports the dashboard's actual permission names and

@@ -6,7 +6,7 @@ image=node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e6
 # Send only test inputs. Do not mount the checkout, npm credentials or Git metadata.
 archive=$(mktemp)
 trap 'rm -f "$archive"' EXIT
-COPYFILE_DISABLE=1 tar --format=ustar -cf "$archive" dashboard scripts/check-dashboard.sh \
+COPYFILE_DISABLE=1 tar --format=ustar -cf "$archive" dashboard src/deploy/deployer.js scripts/check-dashboard.sh \
   tests/dashboard/*.js tests/dashboard/package*.json docs/rfcs/control.openapi.yaml \
   .github/workflows templates/bunny-deployment/.github/workflows
 docker run --rm -i --user node --workdir /tmp "$image" sh -ec '

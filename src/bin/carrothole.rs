@@ -156,6 +156,21 @@ async fn main() -> ExitCode {
                 json!({"ok": true, "version": env!("CARGO_PKG_VERSION")})
             );
         }
+        ["--initial-setup", rest @ ..] => {
+            if !carrothole::deploy::run_initial_setup(rest) {
+                return ExitCode::FAILURE;
+            }
+        }
+        ["--validate", rest @ ..] => {
+            if !carrothole::deploy::run_validate(rest) {
+                return ExitCode::FAILURE;
+            }
+        }
+        ["--deploy", rest @ ..] => {
+            if !carrothole::deploy::run_deploy(rest) {
+                return ExitCode::FAILURE;
+            }
+        }
         [] | ["--help" | "-h"] => println!("{HELP}"),
         ["instructions"] => println!("{INSTRUCTIONS}"),
         ["instructions", "--json"] | ["--json", "instructions"] => {
