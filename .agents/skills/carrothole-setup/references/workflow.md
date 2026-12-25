@@ -100,21 +100,23 @@ human to run `bunny login` privately if needed). Always pipe JSON output through
 to non-secret fields only:
 
 - Look up DNS zones and NS delegation:
-  `bunny dns zones list -p <profile> -o json | jq '.[] | {Id, Domain}'` and
+  `bunny dns zones list -p <profile> -o json | jq '[.[] | {Id, Domain}]'` and
   `bunny dns zones nameservers <domain> -p <profile>`.
 - Create a missing DNS zone (with approval):
   `bunny dns zones create <domain> --no-import -p <profile> -o json | jq '{Id, Domain, Nameserver1, Nameserver2}'`.
 - Look up the global `public_ghcr_registry_id`:
-  `bunny api GET /mc/registries -p <profile> | jq '.[] | select(.username == "" or .displayName == "GitHub Public") | {id, displayName}'`.
+  `bunny api GET /mc/registries -p <profile> | jq '[(.items // .)[] | select(.displayName == "GitHub Public") | {id, displayName}]'`.
 - Create the private S3 remote-state Storage Zone without a Pull Zone (with approval):
   `bunny storage zones create <name> --region <REGION> --tier hdd --s3 --no-link --force -p <profile> -o json | jq '{Id, Name, Region}'`
-  (never pass `--pull-zone`, `--domain`, `--connection`, or `--save-env`).
+  (use uppercase `--region`, for example `SE` or `DE`; the S3 endpoint URL in
+  `backend.tf` uses lowercase, for example `https://se-s3.storage.bunnycdn.com`; never
+  pass `--pull-zone`, `--domain`, `--connection`, or `--save-env`).
 
 Never run `bunny config show`, `bunny storage zones credentials`, or `bunny apps deploy`
-(modeled Carrothole resources stay in OpenTofu/Terraform), and never print any API key
-or storage password. Humans can retrieve `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
-directly from `bunny storage zones credentials <name> -p <profile>` in a private
-terminal.
+(modeled Carrothole resources stay in OpenTofu/Terraform), never print any API key or
+storage password, and never run secret-producing pipes in an agent shell. In a private
+terminal, humans can load `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` directly via
+`eval "$(bunny storage zones credentials <name> --connection s3 --format env --show-secret -p <profile>)"`.
 
 ### Solo local private-terminal OpenTofu/Terraform
 

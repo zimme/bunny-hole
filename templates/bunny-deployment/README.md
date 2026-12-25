@@ -111,15 +111,20 @@ Bunny Storage Zones may take ~15 seconds to propagate before `init` succeeds. Wi
 OpenTofu (`>= 1.9.0, < 2.0.0`), you can also enable the commented client-side `encryption {}` block in
 `backend.tf`.
 
-With Bunny CLI, create the private state Storage Zone without a Pull Zone:
+With Bunny CLI, create the private state Storage Zone without a Pull Zone (use
+uppercase `--region` like `SE` or `DE`; the S3 endpoint URL in `backend.tf` uses
+lowercase like `https://se-s3.storage.bunnycdn.com`):
 
 ```sh
-bunny storage zones create <name> --region <REGION> --tier hdd --s3 --no-link --force -p <profile>
+bunny storage zones create <name> --region <REGION> --tier hdd --s3 --no-link --force -p <profile> -o json | jq '{Id, Name, Region}'
 ```
 
-Then retrieve `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in a separate private
-terminal with `bunny storage zones credentials <name> -p <profile>` (never paste them
-into chat or an agent-controlled terminal).
+Then load `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` directly in a separate
+private terminal (never paste them into chat or an agent-controlled terminal):
+
+```sh
+eval "$(bunny storage zones credentials <name> --connection s3 --format env --show-secret -p <profile>)"
+```
 
 To use **HCP Terraform** instead, copy `terraform/backend.hcp.tf.example` to
 `terraform/backend.tf`, set the organization/workspace, and confirm in HCP workspace
@@ -308,9 +313,10 @@ as ordered lists and an endpoint rename may replace its Pull Zone. Never use
 For personal private repositories without GitHub Enterprise required deployment
 reviewers, keep live workflows disabled and run the same staged flow in a private
 terminal (`scripts/deployment.sh` is for GitHub Actions workflows only). Set `TF=tofu`
-(recommended, `>= 1.9.0, < 2.0.0`) or `TF=terraform`, export `AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY`, and `BUNNYNET_API_KEY` privately (never paste them into chat
-or commit them), and use ephemeral plan files:
+(recommended, `>= 1.9.0, < 2.0.0`) or `TF=terraform`, load your credentials privately
+(for example via `eval "$(bunny storage zones credentials <name> --connection s3 --format env --show-secret -p <profile>)"`
+plus exporting `BUNNYNET_API_KEY`; never paste them into chat or commit them), and use
+ephemeral plan files:
 
 ```sh
 umask 077

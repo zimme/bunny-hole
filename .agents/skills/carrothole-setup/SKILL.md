@@ -37,12 +37,28 @@ inspect local tools (`gh`, `bunny`, `tofu`/`terraform`, `carrothole`) and existi
 state first, then ask **once** in a single compact confirmation proposing sensible
 non-secret defaults (`carrothole.<domain>`, `application_name`,
 `application_hostnames = []`, `dns_zone_domain = <domain>`, OpenTofu with a private
-Bunny Storage S3 backend, and local private-terminal execution if the repo lacks
-GitHub Enterprise required deployment reviewers). Only block on true decisions:
+Bunny Storage S3 backend). Mention the execution tradeoff upfront in two lines: on a
+personal private repo without GitHub Enterprise required deployment reviewers, the user
+can choose either local private-terminal OpenTofu/Terraform (installs `tofu` or
+`terraform` locally) or manual `workflow_dispatch` in GitHub Actions without a second
+reviewer.
+
+Bundle all safe non-secret actions under one clear confirmation (for example, "Reply
+`go` with region and bunny profile to proceed"):
+
+1. Download, SLSA-verify (`gh attestation verify`), and extract
+   `carrothole-deployment.tar.gz`, then fill non-secret config.
+2. Install the verified `carrothole` CLI binary (`install.sh` with
+   `CARROTHOLE_VERIFY_ATTESTATION=1`, zero secrets) if missing.
+3. Use the authorized `bunny` profile (with `jq`-filtered output only) to query
+   `public_ghcr_registry_id` and create the missing DNS zone (`--no-import`) and
+   private S3 state Storage Zone (`--tier hdd --s3 --no-link --force`, no Pull Zone).
+
+Only block on true decisions:
 
 - **Release channel:** only ask when opting into a lowercase `-rc.N` candidate (`allow_release_candidate=true`);
 - **Region:** Bunny Magic Containers region code (for example `DE` or `SE`);
-- **Bunny CLI profile and scope:** which `--profile <name>` is authorized for non-secret lookups and creating the DNS zone or private S3 state Storage Zone; and
+- **Bunny CLI profile and go-ahead:** which `--profile <name>` is authorized for the bundled non-secret lookups and zone creations above; and
 - **`owner_public_key`:** the 64-hex public commitment from `carrothole owner-init` (or confirm scaffolding with a placeholder first).
 
 Do not repeat the same multi-part questionnaire across turns.
@@ -55,25 +71,33 @@ then use only the explicitly authorized `--profile <name>`.
 **Safe agent actions (always pipe JSON output through `jq` to non-secret fields only):**
 
 - **DNS zone lookup and NS check:**
-  `bunny dns zones list -p <profile> -o json | jq '.[] | {Id, Domain}'` and
+  `bunny dns zones list -p <profile> -o json | jq '[.[] | {Id, Domain}]'` and
   `bunny dns zones nameservers <domain> -p <profile>`
 - **Create a missing DNS zone (with approval):**
   `bunny dns zones create <domain> --no-import -p <profile> -o json | jq '{Id, Domain, Nameserver1, Nameserver2}'`
 - **Global `public_ghcr_registry_id` lookup:**
-  `bunny api GET /mc/registries -p <profile> | jq '.[] | select(.username == "" or .displayName == "GitHub Public") | {id, displayName}'`
+  `bunny api GET /mc/registries -p <profile> | jq '[(.items // .)[] | select(.displayName == "GitHub Public") | {id, displayName}]'`
 - **Create a private S3 state Storage Zone without a Pull Zone (with approval):**
   `bunny storage zones create <name> --region <REGION> --tier hdd --s3 --no-link --force -p <profile> -o json | jq '{Id, Name, Region}'`
-  (never pass `--pull-zone`, `--domain`, `--connection`, or `--save-env`)
+  (use uppercase `--region`, for example `SE` or `DE`; the S3 endpoint URL in
+  `backend.tf` uses lowercase, for example `https://se-s3.storage.bunnycdn.com`; never
+  pass `--pull-zone`, `--domain`, `--connection`, or `--save-env`)
 
 **Forbidden agent actions:**
 
 - Never run `bunny config show`, `bunny storage zones credentials`, or `bunny apps deploy`
   (modeled Carrothole resources stay in OpenTofu/Terraform).
-- Never read or print any API key or storage zone password.
+- Never read or print any API key or storage zone password, and never run
+  secret-producing pipes inside an agent shell (errors or debug output leak into
+  transcripts).
 
-**Private terminal shortcut for humans:** in a separate private terminal, the operator
-can retrieve `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` directly from
-`bunny storage zones credentials <name> -p <profile>` instead of using the dashboard.
+**Private terminal commands to always give the human for human-only steps:**
+
+- Offline owner identity (paste back only the 64-hex public commitment):
+  `CARROTHOLE_STATE_DIR="$HOME/.carrothole-owner" carrothole owner-init`
+- Load S3 state credentials into the private local OpenTofu/Terraform shell without
+  clipboard or `.env` files:
+  `eval "$(bunny storage zones credentials <name> --connection s3 --format env --show-secret -p <profile>)"`
 
 ## Non-negotiable boundaries
 
