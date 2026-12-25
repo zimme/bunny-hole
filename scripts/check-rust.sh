@@ -1279,7 +1279,7 @@ cp src/controllers/kubernetes.rs "$work/src/controllers/kubernetes.rs"
 
 # A replacement pairing cannot inherit a prior connector's destinations.
 sed 's/saved.owner != journal.owner/false/' src/client/commands/journal.rs > "$work/src/client/commands/journal.rs"
-require_failed_test client::commands::journal::journal_requires_matching_pairing_private_file_and_explicit_start --lib
+require_failed_test client::commands::journal::tests::journal_requires_matching_pairing_private_file_and_explicit_start --lib
 cp src/client/commands/journal.rs "$work/src/client/commands/journal.rs"
 
 # Store contention cannot extend a worker beyond the freshness window.
@@ -1308,7 +1308,7 @@ require_failed_test client::commands::tests::private_commands_require_exact_pers
 cp src/client/commands.rs "$work/src/client/commands.rs"
 
 sed 's/ \&\& r.source.checked_private_ip() == Some(None)//' src/client/commands/journal.rs > "$work/src/client/commands/journal.rs"
-require_failed_test client::commands::journal::journal_requires_matching_pairing_private_file_and_explicit_start --lib
+require_failed_test client::commands::journal::tests::journal_requires_matching_pairing_private_file_and_explicit_start --lib
 cp src/client/commands/journal.rs "$work/src/client/commands/journal.rs"
 sed 's/meta.mode() \& 0o7777 != 0o600/false/' src/controllers/mod.rs > "$work/src/controllers/mod.rs"
 require_failed_test private_allowlist_file_requires_private_regular_file_and_exact_entries --test controllers
@@ -1341,7 +1341,7 @@ sed 's/for (key, revision) in withdrawn {/for (key, revision) in withdrawn.iter(
 require_failed_test controllers::status::tests::withdrawal_replaces_programmed_status_only_after_removal --lib
 cp src/controllers/status.rs "$work/src/controllers/status.rs"
 sed 's/rustix::process::geteuid().as_raw()/u32::MAX/' src/fs_private.rs > "$work/src/fs_private.rs"
-require_failed_test identity::keyfile::effective_identity_matches_the_kernel_file_owner --lib
+require_failed_test identity::keyfile::tests::effective_identity_matches_the_kernel_file_owner --lib
 cp src/fs_private.rs "$work/src/fs_private.rs"
 
 # Atomic persistent HTTP route replacement requires schema v8, automatic grant, and exact staged target.

@@ -355,8 +355,9 @@ mod windows_ipc {
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or(io::ErrorKind::PermissionDenied)?;
-        Ok((path, name.to_owned()))
+            .ok_or(io::ErrorKind::PermissionDenied)?
+            .to_owned();
+        Ok((path, name))
     }
 
     fn token_matches(actual: &str, expected: &str) -> bool {

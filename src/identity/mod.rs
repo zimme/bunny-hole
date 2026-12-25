@@ -8,6 +8,7 @@
 pub mod descriptor;
 mod keyfile;
 pub(crate) mod quic_discovery;
+#[cfg(unix)]
 pub(crate) use crate::fs_private::effective_uid;
 
 pub use keyfile::{IdentityError, KEY_FILE, load_or_create};
