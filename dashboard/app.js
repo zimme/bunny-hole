@@ -85,17 +85,22 @@ function showLogin() {
   $("sign-out").hidden = true;
   csrf = null;
   loadedEnrollments = [];
+  loadedPasskeys = null;
+  endpoints = undefined;
   overviewGeneration++;
+  passkeyGeneration++;
   $("refresh").disabled = false;
   $("workspace").ariaBusy = "false";
   for (const id of ["active-count", "pending-count", "serving-count", "persistent-count"]) {
     $(id).textContent = "—";
   }
   $("filter-pending").dataset.attention = "false";
+  $("passkeys-section").open = false;
+  $("passkeys-message").textContent = "Manage passkeys for owner access and team backup.";
   resetDevices(true);
   resetRoutes(true);
   detachAccess();
-  for (const id of ["devices", "activity", "reservations", "notice"]) {
+  for (const id of ["devices", "activity", "reservations", "passkey-list", "notice"]) {
     $(id).replaceChildren();
   }
 }
@@ -106,19 +111,59 @@ function note(t, e = false) {
   $("notice").className = e ? "notice error" : "notice";
   $("notice").hidden = false;
 }
-/** @param {ArrayBuffer} b */
-function b64(b) {
-  return enc(b);
-}
 /** @param {PublicKeyCredential & {response: AuthenticatorAssertionResponse}} c */
 function assertion(c) {
   const r = c.response;
   return {
-    credentialId: b64(c.rawId),
-    clientDataJSON: b64(r.clientDataJSON),
-    authenticatorData: b64(r.authenticatorData),
-    signature: b64(r.signature),
-    userHandle: r.userHandle ? b64(r.userHandle) : null,
+    credentialId: enc(c.rawId),
+    clientDataJSON: enc(r.clientDataJSON),
+    authenticatorData: enc(r.authenticatorData),
+    signature: enc(r.signature),
+    userHandle: r.userHandle ? enc(r.userHandle) : null,
+  };
+}
+/**
+ * @param {{rpId: string, ceremony: string, challenge: string, userId: string, timeoutMs: number, excludeCredentials: string[]}} options
+ * @param {string} [previousCeremony]
+ */
+async function createPasskeyCredential(options, previousCeremony) {
+  if (
+    options.rpId !== location.hostname || !options.ceremony ||
+    (previousCeremony !== undefined && options.ceremony === previousCeremony)
+  ) {
+    throw Error("Mismatched registration ceremony.");
+  }
+  if (!navigator.credentials || !globalThis.PublicKeyCredential) {
+    throw Error("Passkey registration is unavailable in this browser.");
+  }
+  const credential = /** @type {PublicKeyCredential & {response: AuthenticatorAttestationResponse}} */ (await navigator.credentials.create({
+    publicKey: {
+      challenge: dec(options.challenge),
+      rp: { id: options.rpId, name: "Carrothole" },
+      user: {
+        id: dec(options.userId),
+        name: "owner",
+        displayName: "Owner",
+      },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }, {
+        type: "public-key",
+        alg: -8,
+      }],
+      timeout: options.timeoutMs,
+      attestation: "none",
+      authenticatorSelection: { userVerification: "required" },
+      excludeCredentials: options.excludeCredentials.map((id) => ({
+        type: "public-key",
+        id: dec(id),
+      })),
+    },
+  }));
+  if (!credential) throw Error("Passkey registration was cancelled.");
+  return {
+    ceremony: options.ceremony,
+    credentialId: enc(credential.rawId),
+    clientDataJSON: enc(credential.response.clientDataJSON),
+    attestationObject: enc(credential.response.attestationObject),
   };
 }
 /** @param {import("./types").PasskeyOptions} o
@@ -177,46 +222,10 @@ async function registerFirstPasskey() {
         method: "POST",
         body: JSON.stringify({ ceremony: challenge.ceremony, signature }),
       });
-      if (
-        options.rpId !== location.hostname || !options.ceremony ||
-        options.ceremony === challenge.ceremony
-      ) {
-        throw Error("Mismatched registration ceremony.");
-      }
-      if (!navigator.credentials || !globalThis.PublicKeyCredential) {
-        throw Error("Passkey registration is unavailable in this browser.");
-      }
-      const credential = /** @type {PublicKeyCredential & {response: AuthenticatorAttestationResponse}} */ (await navigator.credentials.create({
-        publicKey: {
-          challenge: dec(options.challenge),
-          rp: { id: options.rpId, name: "Carrothole" },
-          user: {
-            id: dec(options.userId),
-            name: "owner",
-            displayName: "Owner",
-          },
-          pubKeyCredParams: [{ type: "public-key", alg: -7 }, {
-            type: "public-key",
-            alg: -8,
-          }],
-          timeout: options.timeoutMs,
-          attestation: "none",
-          authenticatorSelection: { userVerification: "required" },
-          excludeCredentials: options.excludeCredentials.map((/** @type {string} */ id) => ({
-            type: "public-key",
-            id: dec(id),
-          })),
-        },
-      }));
-      if (!credential) throw Error("Passkey registration was cancelled.");
+      const body = await createPasskeyCredential(options, challenge.ceremony);
       await req("/owner/passkeys/finish", {
         method: "POST",
-        body: JSON.stringify({
-          ceremony: options.ceremony,
-          credentialId: enc(credential.rawId),
-          clientDataJSON: enc(credential.response.clientDataJSON),
-          attestationObject: enc(credential.response.attestationObject),
-        }),
+        body: JSON.stringify(body),
       });
       challengeOutput.value = "";
       note("Passkey registered. Continue with passkey to sign in.");
@@ -569,6 +578,9 @@ async function revokeDevice(enrollment) {
 
 const MAX_APPROVAL_SCOPES = 16;
 const exactHostname = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+/** @param {string} value */
+const isExactHostname = (value) =>
+  exactHostname.test(value) && !/^\d+$/.test(value.split(".").at(-1) ?? "");
 /**
  * @param {import("./types").Enrollment} enrollment
  * @param {import("./types").Suggestions} [suggestions]
@@ -595,7 +607,7 @@ function openApproval(enrollment, suggestions, existing = []) {
   const choices = [];
   if (Array.isArray(suggestions?.http)) {
     for (const hostname of new Set(suggestions.http)) {
-      if (typeof hostname === "string" && exactHostname.test(hostname)) {
+      if (typeof hostname === "string" && isExactHostname(hostname)) {
         choices.push(appendApprovalScope({ protocol: "http", hostname }));
       }
     }
@@ -618,7 +630,7 @@ function openApproval(enrollment, suggestions, existing = []) {
   }
   const available = choices.filter(({input}) => !input.disabled).length;
   const zone = suggestions?.trustedHttpZone;
-  const dynamicZone = zone && exactHostname.test(zone) &&
+  const dynamicZone = zone && isExactHostname(zone) &&
     !existing.some(g => g.scope.protocol === "http-dynamic") ? zone : undefined;
   $("approval-dynamic-choice").hidden = !dynamicZone;
   $("approval-dynamic").checked = false;
@@ -665,7 +677,7 @@ function addApprovalHost() {
   const field = $("approval-host");
   const hostname = field.value.trim().toLowerCase();
   const message = $("approval-scope-message");
-  if (!exactHostname.test(hostname) || /^\d+$/.test(hostname.split(".").at(-1) ?? "")) {
+  if (!isExactHostname(hostname)) {
     message.textContent = "Enter one exact HTTP hostname without a scheme, port or wildcard.";
     field.focus();
     return;
@@ -719,7 +731,7 @@ function refreshApproval() {
     return;
   }
   if (exactCount > MAX_APPROVAL_SCOPES) {
-    $("approval-review").textContent = `You selected ${count} scopes. Choose up to ${MAX_APPROVAL_SCOPES}.`;
+    $("approval-review").textContent = `You selected ${exactCount} scopes. Choose up to ${MAX_APPROVAL_SCOPES}.`;
     return;
   }
   /** @param {"approval-expiry" | "approval-lifetime"} id */
@@ -888,7 +900,7 @@ async function submitGrant(event) {
   }
   if (
     grant.scope.protocol === "http" &&
-    !exactHostname.test(grant.scope.hostname)
+    !isExactHostname(grant.scope.hostname)
   ) {
     note(
       "Enter one exact public hostname, without a scheme, port, or wildcard.",
@@ -958,14 +970,10 @@ function renderOverview(data) {
   activity.replaceChildren();
   $("serving-count").textContent = String(data.reservations.filter((item) => item.serving === true).length) + (data.truncated ? "+" : "");
   const count = data.reservations.filter((item) => item.persistent).length;
-  $("persistent-count").textContent = String(count) +
-    (data.truncated && count === 100 ? "+" : "");
+  $("persistent-count").textContent = String(count) + (data.truncated ? "+" : "");
   for (const item of data.reservations) {
     const row = text("article", "device tunnel", "");
-    const safeHost = typeof item.hostname === "string" &&
-      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
-        item.hostname,
-      );
+    const safeHost = typeof item.hostname === "string" && isExactHostname(item.hostname);
     let title;
     if (safeHost) {
       const link = document.createElement("a");
@@ -1179,12 +1187,15 @@ $("approval-cancel").addEventListener("click", () => {
 });
 /** @type {{revision: number, digest: string, items: {id: string, digest: string, createdAt: number, lastUsedAt: number | null}[]} | null} */
 let loadedPasskeys = null;
+let passkeyGeneration = 0;
 async function loadPasskeys() {
   const host = $("passkey-list");
   const msg = $("passkeys-message");
+  const generation = ++passkeyGeneration;
   try {
     /** @type {{revision: number, digest: string, items: {id: string, digest: string, createdAt: number, lastUsedAt: number | null}[]}} */
     const data = await req("/owner/passkeys");
+    if (generation !== passkeyGeneration) return;
     loadedPasskeys = data;
     host.replaceChildren();
     msg.textContent = data.items.length + " active passkey" + (data.items.length === 1 ? "" : "s") + ".";
@@ -1219,6 +1230,7 @@ async function loadPasskeys() {
       host.append(row);
     }
   } catch (e) {
+    if (generation !== passkeyGeneration) return;
     msg.textContent = failureMessage(e) || "Could not load passkeys.";
   }
 }
@@ -1233,33 +1245,10 @@ async function addOwnerPasskey() {
       loadedPasskeys.revision,
       { request: req, getAssertion },
     );
-    if (!navigator.credentials || !globalThis.PublicKeyCredential) {
-      throw Error("Passkey registration is unavailable in this browser.");
-    }
-    const credential = /** @type {PublicKeyCredential & {response: AuthenticatorAttestationResponse}} */ (await navigator.credentials.create({
-      publicKey: {
-        challenge: dec(options.challenge),
-        rp: { id: options.rpId, name: "Carrothole" },
-        user: { id: dec(options.userId), name: "owner", displayName: "Owner" },
-        pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -8 }],
-        timeout: options.timeoutMs,
-        attestation: "none",
-        authenticatorSelection: { userVerification: "required" },
-        excludeCredentials: options.excludeCredentials.map((/** @type {string} */ id) => ({
-          type: "public-key",
-          id: dec(id),
-        })),
-      },
-    }));
-    if (!credential) throw Error("Passkey registration was cancelled.");
+    const body = await createPasskeyCredential(options);
     await req("/owner/passkeys/add/finish", {
       method: "POST",
-      body: JSON.stringify({
-        ceremony: options.ceremony,
-        credentialId: b64(credential.rawId),
-        clientDataJSON: b64(credential.response.clientDataJSON),
-        attestationObject: b64(credential.response.attestationObject),
-      }),
+      body: JSON.stringify(body),
     });
     note("Additional passkey registered.");
     await loadPasskeys();

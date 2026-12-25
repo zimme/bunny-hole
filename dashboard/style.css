@@ -154,8 +154,9 @@ small {
   background: white;
   border: 1px solid #e2e9e3;
   border-radius: 12px;
-  color: #718077;
+  color: #43584b;
   font-size: 12px;
+  text-align: left;
 }
 .stats strong {
   display: block;
@@ -169,22 +170,6 @@ small {
   align-items: center;
   flex-wrap: wrap;
   gap: 10px 16px;
-}
-.muted {
-  background: #fafbfa;
-  box-shadow: none;
-  color: #718077;
-}
-.muted p {
-  font-size: 13px;
-  line-height: 1.6;
-}
-.muted span {
-  font-size: 9px;
-  letter-spacing: .1em;
-  background: #f0f3f0;
-  padding: 7px;
-  border-radius: 20px;
 }
 .device {
   display: flex;
@@ -426,59 +411,6 @@ small {
   .card {
     padding: 20px;
   }
-  .welcome {
-    padding: 30px 20px;
-  }
-}
-@media (max-width: 420px) {
-  header {
-    gap: 8px 10px;
-  }
-  header span {
-    font-size: 9px;
-    letter-spacing: .1em;
-  }
-  header button {
-    width: 100%;
-    margin-left: 0;
-  }
-  main {
-    margin-top: 24px;
-    padding-inline: 12px;
-  }
-  .card {
-    padding: 16px;
-    border-radius: 12px;
-  }
-  .welcome {
-    padding: 24px 16px;
-  }
-  h1 {
-    font-size: clamp(30px, 9vw, 38px);
-  }
-  .port-range {
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    gap: 6px;
-  }
-  .grant-form fieldset {
-    padding: 12px;
-  }
-  .grant-review {
-    padding: 10px;
-  }
-  .grant-item > button {
-    flex: 1 1 auto;
-  }
-  .device {
-    gap: 10px;
-  }
-  .device-main {
-    flex-basis: 160px;
-  }
-  .tag {
-    max-width: 100%;
-    overflow-wrap: anywhere;
-  }
 }
 
 .grant-advanced {
@@ -537,16 +469,7 @@ small {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
 }
-@media (max-width: 420px) {
-  .approval-add-scope {
-    grid-template-columns: 1fr;
-  }
-}
 
-.stats button {
-  text-align: left;
-  color: #43584b;
-}
 .stats button:hover, .stats button[aria-pressed="true"], .device-info > summary:hover {
   background: #edf7f0;
 }
@@ -677,6 +600,58 @@ small {
   #grant-list .grant-item > button { flex: 0 0 auto; }
   .pending-device .device-main { flex-basis: 100%; }
   .stats button { padding: 12px; }
+}
+@media (max-width: 420px) {
+  header {
+    gap: 8px 10px;
+  }
+  header span {
+    font-size: 9px;
+    letter-spacing: .1em;
+  }
+  header button {
+    width: 100%;
+    margin-left: 0;
+  }
+  main {
+    margin-top: 24px;
+    padding-inline: 12px;
+  }
+  .card {
+    padding: 16px;
+    border-radius: 12px;
+  }
+  .welcome {
+    padding: 24px 16px;
+  }
+  h1 {
+    font-size: clamp(30px, 9vw, 38px);
+  }
+  .port-range {
+    gap: 6px;
+  }
+  .grant-form fieldset {
+    padding: 12px;
+  }
+  .grant-review {
+    padding: 10px;
+  }
+  .grant-item > button {
+    flex: 1 1 auto;
+  }
+  .device {
+    gap: 10px;
+  }
+  .device-main {
+    flex-basis: 160px;
+  }
+  .tag {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .approval-add-scope {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* Keep refresh feedback inside existing controls to avoid layout shifts. */

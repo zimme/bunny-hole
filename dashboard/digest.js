@@ -13,44 +13,12 @@ function hexBytes(value) {
  */
 export async function digest(e) {
   if (!/^[0-9a-f]{3968}$/.test(e.devicePublicKey)) throw Error("Invalid device public key.");
-  const te = new TextEncoder(),
-    fields = [
-      idBytes(e.id, "enr_"),
-      hexBytes(e.devicePublicKey),
-      te.encode(e.label),
-      te.encode(e.verificationPhrase),
-    ],
-    parts = [];
-  for (const f of fields) {
-    const l = new Uint8Array(2);
-    new DataView(l.buffer).setUint16(0, f.length);
-    parts.push(l, f);
-  }
-  const n = parts.reduce((a, b) => a + b.length, 0),
-    canonical = new Uint8Array(n);
-  let p = 0;
-  for (const x of parts) {
-    canonical.set(x, p);
-    p += x.length;
-  }
-  const tag = te.encode("carrothole/owner-object/v1"),
-    kind = te.encode("enrollment"),
-    all = new Uint8Array(4 + tag.length + 4 + kind.length + 8 + n),
-    v = new DataView(all.buffer);
-  p = 0;
-  v.setUint32(p, tag.length);
-  p += 4;
-  all.set(tag, p);
-  p += tag.length;
-  v.setUint32(p, kind.length);
-  p += 4;
-  all.set(kind, p);
-  p += kind.length;
-  v.setBigUint64(p, BigInt(n));
-  p += 8;
-  all.set(canonical, p);
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", all));
-  return [...hash].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return await digestFields("enrollment", [
+    idBytes(e.id, "enr_"),
+    hexBytes(e.devicePublicKey),
+    bytes(e.label),
+    bytes(e.verificationPhrase),
+  ]);
 }
 
 /** @param {string} value */
@@ -106,7 +74,7 @@ async function objectDigest(kind, canonical) {
  */
 function idBytes(value, prefix) {
   if (!new RegExp(`^${prefix}[0-9a-f]{32}$`).test(value)) {
-    throw Error("Invalid grant identifier.");
+    throw Error("Invalid identifier.");
   }
   return hexBytes(value.slice(prefix.length));
 }
@@ -277,11 +245,5 @@ export async function routeDigest(r) {
     integer(r.expiresAt, 8),
     integer(r.policyRevision, 8),
   ];
-  /** @type {Uint8Array[]} */
-  const parts = [];
-  for (const field of fields) pushBytes(parts, field);
-  return await objectDigest(
-    "route-request",
-    Uint8Array.from(parts.flatMap((x) => [...x])),
-  );
+  return await digestFields("route-request", fields);
 }

@@ -56,6 +56,11 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
   const bodies = [];
   let assertions = 0;
   let holdAssertion, holdOverview, holdRequests;
+  let passkeyItems = [
+    { id: 'pk_1111111111111111', digest: 'a'.repeat(64), createdAt: 100, lastUsedAt: 200 },
+    { id: 'pk_2222222222222222', digest: 'b'.repeat(64), createdAt: 150, lastUsedAt: null },
+  ];
+  let addPasskeyRpId = hostname;
   const replies = [
     { ceremony: 'offline' },
     { ceremony: 'webauthn', rpId: hostname, userId: 'AQ', challenge: 'Ag', excludeCredentials: [] },
@@ -94,6 +99,17 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
       if (path.endsWith('/commands/challenges')) return Response.json({ options: authOptions, scope: { purpose: 'command', ...JSON.parse(String(options.body)) } });
       if (path.includes('/route-requests?')) return Response.json({ snapshot: 'page', items: [sampleRoute], nextPageToken: null });
       if (path.endsWith('/grants')) return Response.json(options.method === 'POST' ? { id: 'synthetic' } : []);
+      if (path === '/api/v1/owner/passkeys') return Response.json({ revision: 7, digest: 'c'.repeat(64), items: passkeyItems });
+      if (path.endsWith('/owner/passkeys/add/options')) return Response.json({ ceremony: 'add-pk', rpId: addPasskeyRpId, userId: 'AQ', challenge: 'Ag', timeoutMs: 60000, excludeCredentials: [] });
+      if (path.endsWith('/owner/passkeys/add/finish')) {
+        passkeyItems = [...passkeyItems, { id: 'pk_3333333333333333', digest: 'd'.repeat(64), createdAt: 300, lastUsedAt: null }];
+        return new Response(null, { status: 204 });
+      }
+      if (path.includes('/owner/passkeys/') && path.endsWith('/remove')) {
+        const target = decodeURIComponent(path.split('/').at(-2));
+        passkeyItems = passkeyItems.filter((item) => item.id !== target);
+        return new Response(null, { status: 204 });
+      }
       return replies.length ? Response.json(replies.shift()) : new Response(null, { status: 204 });
     },
   };
@@ -326,8 +342,31 @@ test('dashboard runs distinct passkey registration, sign-in, approval, grant and
       assert.ok(grant.expiresAt > Date.now() / 1000 + 364 * 86400);
     }
     assert.equal(approvalWrites(), writesBeforeCancel + 1);
+    const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+    await field('passkeys-section').toggle(true);
+    await flush();
+    assert.equal(field('passkey-list').childNodes.length, 2);
+    assert.equal(field('passkeys-message').textContent, '2 active passkeys.');
+    assert.equal(field('passkey-list').childNodes[0].childNodes[1].disabled, false);
+    addPasskeyRpId = 'evil.example.com';
+    await field('add-passkey-button').click();
+    await flush();
+    assert.match(field('notice').textContent, /Mismatched registration ceremony/);
+    assert.equal(passkeyItems.length, 2);
+    addPasskeyRpId = hostname;
+    await field('add-passkey-button').click();
+    await flush();
+    assert.equal(field('notice').textContent, 'Additional passkey registered.');
+    assert.equal(field('passkey-list').childNodes.length, 3);
+    assert.equal(field('passkeys-message').textContent, '3 active passkeys.');
+    await field('passkey-list').childNodes[1].childNodes[1].click();
+    await flush();
+    assert.equal(field('notice').textContent, 'Passkey removed.');
+    assert.equal(field('passkey-list').childNodes.length, 2);
     await field('sign-out').click();
     assert.equal(field('request-list').childNodes.length, 0);
+    assert.equal(field('passkey-list').childNodes.length, 0);
+    assert.equal(field('passkeys-section').open, false);
     assert.equal(field('workspace').hidden, true);
     assert.equal(field('devices').childNodes.length, 0);
   } finally {

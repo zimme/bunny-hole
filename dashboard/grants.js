@@ -14,27 +14,14 @@ export async function createGrant(
     throw Error("Only an active device can receive a grant.");
   }
   const subject = await grantCreationDigest(enrollment.id, grant);
-  const action = "grant.change";
-  /** @type {import('./types').CommandChallenge} */
-  const challenge = await request("/owner/commands/challenges", {
-    method: "POST",
-    body: JSON.stringify({
-      verifier: "passkey",
-      action,
-      subject,
-      expectedRevision: enrollment.revision,
-    }),
+  const authorization = await runSignedCommand({
+    request,
+    getAssertion,
+    action: "grant.change",
+    subject,
+    expectedRevision: enrollment.revision,
+    mismatchMessage: "Mismatched grant challenge. No grant was created.",
   });
-  if (
-    challenge.scope?.purpose !== "command" ||
-    challenge.scope.action !== action ||
-    challenge.scope.subject !== subject ||
-    challenge.scope.expectedRevision !== enrollment.revision ||
-    challenge.options?.verifier !== "passkey"
-  ) {
-    throw Error("Mismatched grant challenge. No grant was created.");
-  }
-  const assertion = await getAssertion(challenge.options);
   return await request(
     `/owner/enrollments/${encodeURIComponent(enrollment.id)}/grants`,
     {
@@ -47,14 +34,7 @@ export async function createGrant(
         maxLifetimeSeconds: grant.maxLifetimeSeconds,
         quota: grant.quota,
         expiresAt: grant.expiresAt,
-        authorization: {
-          ceremony: challenge.options.ceremony,
-          verifier: "passkey",
-          action,
-          subject,
-          expectedRevision: enrollment.revision,
-          assertion,
-        },
+        authorization,
       }),
     },
   );
@@ -166,6 +146,63 @@ export async function revokeEnrollment(enrollment, { request, getAssertion }) {
 }
 
 /**
+ * @param {{
+ *   request: import('./types').RequestFn,
+ *   getAssertion: import('./types').OwnerActions["getAssertion"],
+ *   action: string,
+ *   subject: string,
+ *   expectedRevision: number,
+ *   mismatchMessage: string,
+ *   signal?: AbortSignal,
+ *   beforeSubmit?: () => void,
+ * }} params
+ */
+async function runSignedCommand({
+  request,
+  getAssertion,
+  action,
+  subject,
+  expectedRevision,
+  mismatchMessage,
+  signal,
+  beforeSubmit,
+}) {
+  signal?.throwIfAborted();
+  /** @type {import('./types').CommandChallenge} */
+  const challenge = await request("/owner/commands/challenges", {
+    method: "POST",
+    signal,
+    body: JSON.stringify({
+      verifier: "passkey",
+      action,
+      subject,
+      expectedRevision,
+    }),
+  });
+  if (
+    challenge.scope?.purpose !== "command" ||
+    challenge.scope.action !== action ||
+    challenge.scope.subject !== subject ||
+    challenge.scope.expectedRevision !== expectedRevision ||
+    challenge.options?.verifier !== "passkey"
+  ) {
+    throw Error(mismatchMessage);
+  }
+  signal?.throwIfAborted();
+  const assertion = await getAssertion(challenge.options, signal);
+  signal?.throwIfAborted();
+  beforeSubmit?.();
+  return {
+    ceremony: challenge.options.ceremony,
+    verifier: "passkey",
+    action,
+    subject,
+    expectedRevision,
+    assertion,
+  };
+}
+
+/**
  * @param {import('./types').Enrollment} enrollment
  * @param {string} action
  * @param {string} subject
@@ -183,40 +220,20 @@ async function signedDecision(
   getAssertion,
   { signal, beforeSubmit, fields = {} } = {},
 ) {
-  signal?.throwIfAborted();
-  /** @type {import('./types').CommandChallenge} */
-  const challenge = await request("/owner/commands/challenges", {
-    method: "POST",
+  const authorization = await runSignedCommand({
+    request,
+    getAssertion,
+    action,
+    subject,
+    expectedRevision: enrollment.revision,
+    mismatchMessage: "Mismatched command challenge. No action was taken.",
     signal,
-    body: JSON.stringify({
-      verifier: "passkey",
-      action,
-      subject,
-      expectedRevision: enrollment.revision,
-    }),
+    beforeSubmit,
   });
-  if (
-    challenge.scope?.purpose !== "command" ||
-    challenge.scope.action !== action ||
-    challenge.scope.subject !== subject ||
-    challenge.scope.expectedRevision !== enrollment.revision ||
-    challenge.options?.verifier !== "passkey"
-  ) {
-    throw Error("Mismatched command challenge. No action was taken.");
-  }
-  signal?.throwIfAborted();
-  const assertion = await getAssertion(challenge.options, signal);
-  signal?.throwIfAborted();
-  beforeSubmit?.();
   return await request(path, {
     method: "POST",
     body: JSON.stringify({
-      ceremony: challenge.options.ceremony,
-      verifier: "passkey",
-      action,
-      subject,
-      expectedRevision: enrollment.revision,
-      assertion,
+      ...authorization,
       ...fields,
     }),
   });
@@ -279,37 +296,17 @@ export function createGrantListLoader(request, publish) {
  * @param {import('./types').OwnerActions} actions
  */
 export async function requestAddPasskeyOptions(digest, revision, { request, getAssertion }) {
-  const action = "passkey.register";
-  /** @type {import('./types').CommandChallenge} */
-  const challenge = await request("/owner/commands/challenges", {
-    method: "POST",
-    body: JSON.stringify({
-      verifier: "passkey",
-      action,
-      subject: digest,
-      expectedRevision: revision,
-    }),
+  const authorization = await runSignedCommand({
+    request,
+    getAssertion,
+    action: "passkey.register",
+    subject: digest,
+    expectedRevision: revision,
+    mismatchMessage: "Mismatched passkey registration challenge.",
   });
-  if (
-    challenge.scope?.purpose !== "command" ||
-    challenge.scope.action !== action ||
-    challenge.scope.subject !== digest ||
-    challenge.scope.expectedRevision !== revision ||
-    challenge.options?.verifier !== "passkey"
-  ) {
-    throw Error("Mismatched passkey registration challenge.");
-  }
-  const assertion = await getAssertion(challenge.options);
   return await request("/owner/passkeys/add/options", {
     method: "POST",
-    body: JSON.stringify({
-      ceremony: challenge.options.ceremony,
-      verifier: "passkey",
-      action,
-      subject: digest,
-      expectedRevision: revision,
-      assertion,
-    }),
+    body: JSON.stringify(authorization),
   });
 }
 
@@ -321,39 +318,19 @@ export async function requestAddPasskeyOptions(digest, revision, { request, getA
  * @param {import('./types').OwnerActions} actions
  */
 export async function removePasskey(credentialId, digest, revision, { request, getAssertion }) {
-  const action = "passkey.remove";
-  /** @type {import('./types').CommandChallenge} */
-  const challenge = await request("/owner/commands/challenges", {
-    method: "POST",
-    body: JSON.stringify({
-      verifier: "passkey",
-      action,
-      subject: digest,
-      expectedRevision: revision,
-    }),
+  const authorization = await runSignedCommand({
+    request,
+    getAssertion,
+    action: "passkey.remove",
+    subject: digest,
+    expectedRevision: revision,
+    mismatchMessage: "Mismatched passkey removal challenge.",
   });
-  if (
-    challenge.scope?.purpose !== "command" ||
-    challenge.scope.action !== action ||
-    challenge.scope.subject !== digest ||
-    challenge.scope.expectedRevision !== revision ||
-    challenge.options?.verifier !== "passkey"
-  ) {
-    throw Error("Mismatched passkey removal challenge.");
-  }
-  const assertion = await getAssertion(challenge.options);
   return await request(
     `/owner/passkeys/${encodeURIComponent(credentialId)}/remove`,
     {
       method: "POST",
-      body: JSON.stringify({
-        ceremony: challenge.options.ceremony,
-        verifier: "passkey",
-        action,
-        subject: digest,
-        expectedRevision: revision,
-        assertion,
-      }),
+      body: JSON.stringify(authorization),
     },
   );
 }
