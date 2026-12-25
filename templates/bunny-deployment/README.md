@@ -111,6 +111,16 @@ Bunny Storage Zones may take ~15 seconds to propagate before `init` succeeds. Wi
 OpenTofu (`>= 1.9.0, < 2.0.0`), you can also enable the commented client-side `encryption {}` block in
 `backend.tf`.
 
+With Bunny CLI, create the private state Storage Zone without a Pull Zone:
+
+```sh
+bunny storage zones create <name> --region <REGION> --tier hdd --s3 --no-link --force -p <profile>
+```
+
+Then retrieve `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in a separate private
+terminal with `bunny storage zones credentials <name> -p <profile>` (never paste them
+into chat or an agent-controlled terminal).
+
 To use **HCP Terraform** instead, copy `terraform/backend.hcp.tf.example` to
 `terraform/backend.tf`, set the organization/workspace, and confirm in HCP workspace
 Settings that **Execution mode is Local** (not Remote or Agent). The workflows run
@@ -167,9 +177,9 @@ repository read access must be available to approve runs started by the operator
 Preventing self-review means a sole maintainer cannot approve their own deployment. The
 template has no solo-maintainer GitHub Actions mode with equivalent independent
 approval. If these prerequisites are unavailable, keep live workflows disabled and do
-not add deployment secrets. A human-operated private-terminal or dashboard deployment is
-a separate operating procedure; it does not provide this template's independent review
-guarantee. See the upstream
+not add deployment secrets. A human-operated private-terminal or dashboard deployment is a separate operating
+procedure (see [Solo local private-terminal deployment](#solo-local-private-terminal-deployment));
+it does not provide this template's independent review guarantee. See the upstream
 [deployment guidance](https://github.com/zimme/carrothole/blob/main/docs/agent-assisted-deployment.md)
 for those private checkpoints.
 
@@ -292,6 +302,52 @@ already-imported Pull Zone against the endpoint output before importing only an 
 one. Never rename endpoint or container blocks casually: the Bunny provider models them
 as ordered lists and an endpoint rename may replace its Pull Zone. Never use
 `terraform destroy` as a routine rollback.
+
+### Solo local private-terminal deployment
+
+For personal private repositories without GitHub Enterprise required deployment
+reviewers, keep live workflows disabled and run the same staged flow in a private
+terminal (`scripts/deployment.sh` is for GitHub Actions workflows only). Set `TF=tofu`
+(recommended, `>= 1.9.0, < 2.0.0`) or `TF=terraform`, export `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, and `BUNNYNET_API_KEY` privately (never paste them into chat
+or commit them), and use ephemeral plan files:
+
+```sh
+umask 077
+plan_dir="$(mktemp -d)"
+trap 'rm -rf "$plan_dir"' EXIT
+TF="${TF:-tofu}"
+
+"$TF" -chdir=terraform init -input=false -lockfile=readonly
+
+# Stage 1: target-apply only the host app, import both generated Pull Zones, print handoff.
+"$TF" -chdir=terraform plan -no-color -lock-timeout=5m \
+  -target=bunnynet_compute_container_app.host -out="$plan_dir/bootstrap.tfplan"
+"$TF" -chdir=terraform apply "$plan_dir/bootstrap.tfplan"
+"$TF" -chdir=terraform import bunnynet_pullzone.management "$("$TF" -chdir=terraform output -raw bootstrap_management_pullzone_id)"
+"$TF" -chdir=terraform import bunnynet_pullzone.application "$("$TF" -chdir=terraform output -raw bootstrap_application_pullzone_id)"
+"$TF" -chdir=terraform output -json bootstrap_handoff
+```
+
+Commit the four exact Pull Zone IDs and names from `bootstrap_handoff` into
+`terraform/deployment.auto.tfvars.json` while keeping `enable_hostname_tls = false`,
+then run Stage 2 (edge policy and optional Bunny DNS):
+
+```sh
+"$TF" -chdir=terraform plan -no-color -lock-timeout=5m -out="$plan_dir/policy.tfplan"
+"$TF" -chdir=terraform apply "$plan_dir/policy.tfplan"
+```
+
+After DNS propagation is independently verified, set `enable_hostname_tls = true` in a
+separate commit and run Stage 3 (managed TLS and forced HTTPS):
+
+```sh
+"$TF" -chdir=terraform plan -no-color -lock-timeout=5m -out="$plan_dir/tls.tfplan"
+"$TF" -chdir=terraform apply "$plan_dir/tls.tfplan"
+```
+
+The temporary plan directory is deleted when the shell exits. Share only public outputs
+and the sanitized `bootstrap_handoff` with an AI agent.
 
 ## 7. Verify and enroll
 

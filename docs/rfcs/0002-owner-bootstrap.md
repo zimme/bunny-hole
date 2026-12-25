@@ -4,8 +4,9 @@ Implemented. Supplements the [management contract](control.openapi.yaml).
 
 ## Trust boundary
 
-The owner runs `carrothole owner-init` on a private Linux device with a private,
-absolute `CARROTHOLE_STATE_DIR`. The command prints only the 64-hex SHA-256 commitment
+The owner runs `carrothole owner-init` on a private device (Linux, macOS arm64, or Windows
+amd64) with a private, dedicated `CARROTHOLE_STATE_DIR` (for example
+`$HOME/.carrothole-owner`). The command prints only the 64-hex SHA-256 commitment
 (`OwnerKeyCommitment`) to the hybrid `Ed25519 + ML-DSA-65` offline owner key. Configure
 that public commitment as `CARROTHOLE_OWNER_PUBLIC_KEY` on the host. Keep the
 entire `offline-owner` directory on the owner device and back it up privately. Its
@@ -62,15 +63,16 @@ to `/api/v1/owner/sign-in/resume` verifies the exact origin and both cookies bef
 returning that value in a no-store response header. The dashboard keeps its copy in
 memory. All mutations still require an explicit CSRF header. sign-out invalidates the session and expires both cookies. Each approval and revocation requires a new proof bound to
 the action, object digest, current revision and session. The device label, key,
-enrollment ID and verification phrase determine the digest. Approval creates no route
-grants.
+enrollment ID and verification phrase determine the digest. Approval can be
+identity-only or include initial route grants in the same ceremony.
 
 Every enrollment page authenticates again. A snapshot holds at most 1024 records. At
 most eight unfinished snapshots are kept for one minute. A cursor is single-use and
 bound to the status filter. The overview lists at most 100 reservations with persistent
 bindings first and 20 recent owner events. No private target addresses or raw credential
-values are returned. Durable state alone cannot establish that a connector is online.
-The dashboard does not report live forwarding yet.
+values are returned. Durable state alone cannot establish that a connector is online. Each overview
+reservation includes `serving` to indicate whether the host currently holds an active
+forwarding worker and lease at snapshot time (without probing public reachability).
 
 ## Evidence
 

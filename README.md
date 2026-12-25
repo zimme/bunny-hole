@@ -27,9 +27,11 @@ npx skills add zimme/carrothole
 The agent picks up [`AGENTS.md`](AGENTS.md) and the matching skill
 ([`carrothole-setup`](.agents/skills/carrothole-setup/SKILL.md) or
 [`carrothole`](.agents/skills/carrothole/SKILL.md)) from the repository, or offline CLI
-guidance via `carrothole instructions --json`. Keep secrets out of the agent context and
-complete private login, credential, and approval steps yourself (see
-[agent-assisted deployment](docs/agent-assisted-deployment.md)).
+guidance via `carrothole instructions --json`. If starting in an empty folder without a
+local clone, fetch `AGENTS.md` and `.agents/skills/carrothole-setup/SKILL.md` directly
+via `gh api` or `https://raw.githubusercontent.com/zimme/carrothole/main/...`. Keep
+secrets out of the agent context and complete private login, credential, and approval
+steps yourself (see [agent-assisted deployment](docs/agent-assisted-deployment.md)).
 
 ## Quick start without AI
 
@@ -66,8 +68,9 @@ Pull Zones, configure DNS/TLS, and complete
 
 ### 2. Install the CLI
 
-All installers verify the release archive against `SHA256SUMS` before installing (set
-`CARROTHOLE_VERIFY_ATTESTATION=1` to also verify GitHub SLSA provenance via `gh`).
+All installers verify the release archive against `SHA256SUMS` before installing. Set
+`CARROTHOLE_VERSION=<tag>` to pin a version or install a `-rc.N` pre-release, and set
+`CARROTHOLE_VERIFY_ATTESTATION=1` to also verify GitHub SLSA provenance via `gh`.
 
 **macOS (arm64) and Linux (amd64, arm64):**
 

@@ -32,7 +32,7 @@ terraform {
     use_lockfile = true
   }
 
-  # Optional (OpenTofu 1.7+ only): client-side encryption for state and plan files.
+  # Optional (OpenTofu >= 1.9.0, < 2.0.0): client-side encryption for state and plan files.
   # Set OPEN_TOFU_PASSPHRASE in your private terminal or protected CI environment.
   # encryption {
   #   key_provider "pbkdf2" "state" {

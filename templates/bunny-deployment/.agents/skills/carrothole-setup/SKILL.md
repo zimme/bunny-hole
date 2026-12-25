@@ -14,26 +14,25 @@ application/protocol code or substitute an unpublished image.
 
 ## Modes
 
-- **Scaffold or review:** fill only non-secret configuration, verify release provenance,
-  run backend-free checks, and review topology, pins, replacement risk, and pending
-  human steps. Do not contact Bunny or a state backend.
-- **Bootstrap:** after explicit authorization, instruct the human to run the protected
-  plan with `operation=bootstrap`, review it, and record its public commit and plan
-  digest. A separately approved bootstrap dispatch must reproduce both before it creates
-  the app, imports the automatically generated Pull Zones, prints `bootstrap_handoff`,
-  and stops. Commit the handoff's actual generated Pull Zone IDs and names before a full
-  plan: `name` is replacement-only in the pinned provider, so it is never routine
-  cleanup. Never import a resource until its ID and ownership have been verified.
-- **Plan or apply:** require a separate explicit approval for each operation. Use only
-  the protected default-branch workflows. Enter the reviewed commit and canonical plan
-  digest into apply; a mismatch requires a new plan and review. Never accept a
-  PR-produced plan or upload a plan/state artifact.
-- **Dashboard fallback:** give the exact fields from `README.md` when a provider or
-  account feature cannot express them. Record the item as pending until the human
-  returns non-sensitive evidence.
-- **Operate:** update or roll back only to a released ComVer tag and matching digest.
-  Enroll replacement keys before revocation. Destruction requires a separate private
-  plan and explicit authorization; this repository intentionally has no destroy job.
+- **Scaffold or review:** inspect local tools (`gh`, `bunny`, `tofu`/`terraform`, `carrothole`) and existing repo state first. On a sparse prompt, ask once in one compact confirmation proposing non-secret defaults (`carrothole.<domain>`, `application_name`, `application_hostnames = []`, `dns_zone_domain = <domain>`, OpenTofu with a private Bunny Storage S3 backend, and local private-terminal execution for personal private repos without GitHub Enterprise required reviewers). Fill only non-secret configuration, verify release provenance, run backend-free checks, and review topology, pins, replacement risk, and pending human steps. Do not contact Bunny or a state backend without explicit authorization.
+- **Bootstrap:** after explicit authorization, guide the human through the protected workflow (or the solo local private-terminal section in `README.md` for personal private repos) with `operation=bootstrap`, review it, and record its public commit and plan digest. A separately approved bootstrap creates the app, imports the automatically generated Pull Zones, prints `bootstrap_handoff`, and stops. Commit the handoff's actual generated Pull Zone IDs and names before a full plan: `name` is replacement-only in the pinned provider, so it is never routine cleanup. Never import a resource until its ID and ownership have been verified.
+- **Plan or apply:** require a separate explicit approval for each operation. Use the protected default-branch workflows (or the solo local private-terminal OpenTofu/Terraform path when GitHub Enterprise required reviewers are unavailable). For workflows, enter the reviewed commit and canonical plan digest into apply; a mismatch requires a new plan and review. Never accept a PR-produced plan or upload a plan/state artifact.
+- **Dashboard fallback:** give the exact fields from `README.md` when a provider or account feature cannot express them. Record the item as pending until the human returns non-sensitive evidence.
+- **Operate:** update or roll back only to a released ComVer tag and matching digest. Enroll replacement keys before revocation. Destruction requires a separate private plan and explicit authorization; this repository intentionally has no destroy job.
+
+## Bunny CLI workflow
+
+Proactively offer `bunny` CLI whenever it is installed (ask to install it or use the
+dashboard if missing). Pause for the human to run `bunny login` privately if needed,
+then use only the explicitly authorized `--profile <name>`.
+
+- **Safe agent actions (always pipe JSON through `jq` to non-secret fields only):**
+  - DNS zone lookup and NS check: `bunny dns zones list -p <profile> -o json | jq '.[] | {Id, Domain}'`, `bunny dns zones nameservers <domain> -p <profile>`
+  - Create a missing DNS zone (with approval): `bunny dns zones create <domain> --no-import -p <profile> -o json | jq '{Id, Domain, Nameserver1, Nameserver2}'`
+  - Global `public_ghcr_registry_id` lookup: `bunny api GET /mc/registries -p <profile> | jq '.[] | select(.username == "" or .displayName == "GitHub Public") | {id, displayName}'`
+  - Create a private S3 state Storage Zone without a Pull Zone (with approval): `bunny storage zones create <name> --region <REGION> --tier hdd --s3 --no-link --force -p <profile> -o json | jq '{Id, Name, Region}'` (never pass `--pull-zone`, `--domain`, `--connection`, or `--save-env`)
+- **Forbidden agent actions:** never run `bunny config show`, `bunny storage zones credentials`, or `bunny apps deploy` (modeled resources stay in OpenTofu/Terraform), and never print any API key or storage password.
+- **Private terminal shortcut for humans:** export `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` directly from `bunny storage zones credentials <name> -p <profile>` in a private terminal.
 
 ## Credential boundary
 

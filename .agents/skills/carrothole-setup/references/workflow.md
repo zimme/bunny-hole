@@ -15,7 +15,7 @@ release: <verified-published-version>
 image_digest: sha256:...
 region: <Bunny region>
 application: <name>
-management_hostname: manage.example
+management_hostname: carrothole.example.com
 route_hostnames: [service.example]
 origin: http://127.0.0.1:8123
 dns_owner: consumer | another operator
@@ -92,6 +92,38 @@ or upload the saved plan or its normalized JSON.
 
 After apply, report only app/container/endpoint/pull-zone IDs, region, image digest,
 hostnames, and health status. Keep state and logs private.
+
+### Bunny CLI safe usage
+
+When `bunny` is installed, ask which `--profile <name>` is authorized (pause for the
+human to run `bunny login` privately if needed). Always pipe JSON output through `jq`
+to non-secret fields only:
+
+- Look up DNS zones and NS delegation:
+  `bunny dns zones list -p <profile> -o json | jq '.[] | {Id, Domain}'` and
+  `bunny dns zones nameservers <domain> -p <profile>`.
+- Create a missing DNS zone (with approval):
+  `bunny dns zones create <domain> --no-import -p <profile> -o json | jq '{Id, Domain, Nameserver1, Nameserver2}'`.
+- Look up the global `public_ghcr_registry_id`:
+  `bunny api GET /mc/registries -p <profile> | jq '.[] | select(.username == "" or .displayName == "GitHub Public") | {id, displayName}'`.
+- Create the private S3 remote-state Storage Zone without a Pull Zone (with approval):
+  `bunny storage zones create <name> --region <REGION> --tier hdd --s3 --no-link --force -p <profile> -o json | jq '{Id, Name, Region}'`
+  (never pass `--pull-zone`, `--domain`, `--connection`, or `--save-env`).
+
+Never run `bunny config show`, `bunny storage zones credentials`, or `bunny apps deploy`
+(modeled Carrothole resources stay in OpenTofu/Terraform), and never print any API key
+or storage password. Humans can retrieve `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
+directly from `bunny storage zones credentials <name> -p <profile>` in a private
+terminal.
+
+### Solo local private-terminal OpenTofu/Terraform
+
+For personal private repositories where GitHub Enterprise required deployment reviewers
+are unavailable, do not store live deployment credentials in GitHub Actions secrets.
+Run the staged bootstrap, Pull Zone import, policy/DNS apply, and TLS apply directly
+from the operator's private terminal using the commands in the template `README.md`
+(`### Solo local private-terminal deployment`), with `umask 077` and ephemeral plan
+files deleted right after apply.
 
 ### Dashboard fallback
 
