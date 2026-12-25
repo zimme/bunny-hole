@@ -1,14 +1,19 @@
 # Verified PowerShell installer for Carrothole CLI (Windows amd64).
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+}
 
 $Repo = if ($env:CARROTHOLE_REPO) { $env:CARROTHOLE_REPO } else { 'zimme/carrothole' }
 $Version = $env:CARROTHOLE_VERSION
 $BaseUrl = $env:CARROTHOLE_BASE_URL
 $InstallDir = if ($env:CARROTHOLE_INSTALL_DIR) {
-    $env:CARROTHOLE_INSTALL_DIR
-} else {
+    $env:CARROTHOLE_INSTALL_DIR.TrimEnd('\', '/')
+} elseif ($env:LOCALAPPDATA) {
     Join-Path $env:LOCALAPPDATA 'Programs\carrothole'
+} else {
+    throw 'LOCALAPPDATA is not set. Set CARROTHOLE_INSTALL_DIR to choose an install directory.'
 }
 $VerifyAttestation = $env:CARROTHOLE_VERIFY_ATTESTATION
 

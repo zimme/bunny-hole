@@ -64,7 +64,8 @@ def check(root):
     if not replica or "var.replica_count == 1" not in replica.group(0):
         out.append("topology: replica_count validation must require == 1")
     region = re.search(r'variable "region" \{.*?\n\}', variables, re.S)
-    pattern = re.search(r"regex\(\"([^\"]*)\"", region.group(0)).group(1) if region else ","
+    pattern_match = re.search(r"regex\(\"([^\"]*)\"", region.group(0)) if region else None
+    pattern = pattern_match.group(1) if pattern_match else ","
     if "," in re.sub(r"\{\d+,\d+\}", "", pattern):
         out.append("topology: region validation must admit exactly one code")
 
@@ -105,13 +106,17 @@ def check(root):
     if not owner or 'regex("^[0-9a-f]{64}$", var.owner_public_key)' not in owner.group(0):
         out.append("owner key: must be 64 lower-case hexadecimal characters")
     if main.count('path            = "/healthz"') != 3 or "/readyz" in main:
-        out.append("probes: only /healthz is implemented by the host")
+        out.append("probes: exactly three /healthz probes are required and /readyz is not implemented")
     management = re.search(r'resource "bunnynet_pullzone" "management" \{.*?\n\}', main, re.S)
     application = re.search(r'resource "bunnynet_pullzone" "application" \{.*?\n\}', main, re.S)
     for label, match, websockets in (("management", management, "true"), ("application", application, "false")):
         block = match.group(0) if match else ""
         if not block or f"websockets_enabled         = {websockets}" not in block or "cache_enabled              = false" not in block or "forward_host_header   = true" not in block:
             out.append(f"Pull Zone: {label} must preserve Host, disable caching, and apply the expected WebSocket policy")
+        if "tls_support                = []" not in block:
+            out.append(f"Pull Zone: {label} must disable legacy TLS (tls_support = [])")
+    if "bunnynet_compute_script" in main or "bunnynet_database" in main:
+        out.append("forbidden resource: bunnynet_compute_script and bunnynet_database are not allowed")
     if "7000" in main or "FRP" in main or "CARROTHOLE_CONNECTOR_PORT" in main:
         out.append("legacy runtime: FRP port/settings must not appear in the Rust template")
 
@@ -156,14 +161,18 @@ def check(root):
         out.append("host-env: unexpected dynamic environment injection")
 
     for _, body in _blocks(main, r"\n    env \{"):
-        name = re.search(r'name\s*=\s*"([^"]+)"', body).group(1)
+        name_match = re.search(r'name\s*=\s*"([^"]+)"', body)
+        if not name_match:
+            out.append("host-env: env block is missing a literal name")
+            continue
+        name = name_match.group(1)
         if SECRET_ENV.search(name):
             out.append(f"host-env: {name} looks like a credential and may not reach the host")
     for template_file in tf.glob("*.tf"):
         text = template_file.read_text()
-        if re.search(r"worker.*(api_key|secret|token)", text, re.I) and "variable" in text:
-            if re.search(r'variable "worker\w*(key|secret|token)\w*"', text) and 'variable "worker_key_scopes"' not in text:
-                out.append("worker: no variable may carry a worker credential")
+        for match in re.finditer(r'variable "(worker\w*(?:key|secret|token)\w*)"', text, re.I):
+            if match.group(1) != "worker_key_scopes":
+                out.append(f"worker: {template_file.name} declares a worker credential variable ({match.group(1)})")
         if re.search(r'variable "\w*(api_key|secret|token|password)\w*"', text, re.I):
             out.append(f"credential: {template_file.name} declares a credential variable")
 
@@ -180,10 +189,14 @@ def check(root):
             out.append(f"scopes: {why}")
 
     # Workflows.
+    tf_version_file = root / ".terraform-version"
+    tf_version = tf_version_file.read_text().strip() if tf_version_file.exists() else ""
     wf_dir = root / ".github/workflows"
     for wf in sorted(wf_dir.glob("*.yml")):
         text = wf.read_text()
         name = wf.name
+        if tf_version and f"terraform_version: {tf_version}" not in text:
+            out.append(f"workflow: {name} terraform_version does not match .terraform-version ({tf_version})")
         if re.search(r"upload-artifact|actions/cache|download-artifact", text):
             out.append(f"workflow: {name} may not upload/cache artifacts (state and plans stay private)")
         if re.search(r"pull_request_target", text):
@@ -192,8 +205,13 @@ def check(root):
             out.append(f"workflow: {name} enables verbose/trace logging")
         if name != "check.yml" and re.search(r"\.tfplan|-out=|(?:terraform|tofu) (?:\S+ )?show(?!\s+-json)", text):
             out.append(f"workflow: {name} references plan or state paths directly")
-        if re.search(r"uses:\s*\S+@(?:main|master|latest|v?\d+)\s*(?:#.*)?$", text, re.M) and not re.search(r"@[0-9a-f]{40}", text):
-            out.append(f"workflow: {name} uses mutable action references")
+        for line in text.splitlines():
+            m = re.match(r'^\s*-?\s*uses:\s*(\S+)', line)
+            if not m:
+                continue
+            ref = m.group(1).strip('"\'')
+            if not ref.startswith("./") and not re.search(r"@[0-9a-f]{40}$", ref):
+                out.append(f"workflow: {name} uses mutable action reference: {ref}")
         for secret in re.findall(r"secrets\.([A-Z0-9_]+)|secrets\[", text):
             if secret and secret not in WORKFLOW_SECRETS:
                 out.append(f"workflow: {name} uses unexpected secret {secret}")

@@ -4,14 +4,24 @@ set -eu
 root="${1:-.}"
 
 scan() {
+  rc=0
   grep -rIlE \
     -e '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----' \
     -e 'BUNNYNET_API_KEY[[:space:]]*[:=][[:space:]]*["'\'']?[A-Za-z0-9_-]{16,}' \
     -e 'bnyscpd_[A-Za-z0-9_-]{16,}' \
     -e '(gh[oprsu]|github_pat)_[A-Za-z0-9_]{20,}' \
+    -e 'glpat-[A-Za-z0-9_-]{20,}' \
+    -e 'AKIA[0-9A-Z]{16}' \
+    -e 'AWS_SECRET_ACCESS_KEY[[:space:]]*[:=][[:space:]]*["'\'']?[A-Za-z0-9/+=]{20,}' \
+    -e 'TF_TOKEN_APP_TERRAFORM_IO[[:space:]]*[:=][[:space:]]*["'\'']?[A-Za-z0-9._-]{20,}' \
     -e '"privateKey"[[:space:]]*:[[:space:]]*"[A-Za-z0-9_-]{43}"' \
     --exclude-dir=.git --exclude-dir=target --exclude-dir=node_modules \
-    --exclude-dir=coverage --exclude-dir=dist "$1" || true
+    --exclude-dir=coverage --exclude-dir=dist "$1" || rc=$?
+  if [ "$rc" -ge 2 ]; then
+    echo "check-secrets: grep failed with status $rc" >&2
+    return "$rc"
+  fi
+  return 0
 }
 
 found=$(scan "$root")

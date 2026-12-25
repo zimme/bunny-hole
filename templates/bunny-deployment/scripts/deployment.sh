@@ -68,7 +68,11 @@ else
 fi
 "$TF_BIN" -chdir=terraform show -json "$plan_path" |
   jq -S 'del(.timestamp)' > "$plan_dir/reviewed.json"
-actual_plan_sha256="$(sha256sum "$plan_dir/reviewed.json" | cut -d ' ' -f1)"
+if command -v sha256sum >/dev/null 2>&1; then
+  actual_plan_sha256="$(sha256sum "$plan_dir/reviewed.json" | cut -d ' ' -f1)"
+else
+  actual_plan_sha256="$(shasum -a 256 "$plan_dir/reviewed.json" | cut -d ' ' -f1)"
+fi
 if [[ "$mode" == plan ]]; then
   {
     echo "Reviewed commit: $(git rev-parse HEAD)"
@@ -98,7 +102,7 @@ adopt_pullzone() {
     echo "Unable to inspect Terraform state for $resource; refusing adoption." >&2
     return 1
   }
-  if printf '%s\n' "$state_list" | grep -Fqx -- "$resource"; then
+  if grep -Fqx -- "$resource" <<< "$state_list"; then
     state_output="$("$TF_BIN" -chdir=terraform state show -no-color "$resource")" || {
       echo "Unable to read Terraform state for $resource; refusing adoption." >&2
       return 1

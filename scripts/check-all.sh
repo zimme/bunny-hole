@@ -33,10 +33,13 @@ run sh scripts/check-workflows.sh templates/bunny-deployment/.github/workflows
 run sh scripts/check-secrets.sh
 run sh tests/check_release_test.sh
 
-if command -v node >/dev/null 2>&1; then
+if command -v docker >/dev/null 2>&1; then
   run sh scripts/check-javascript.sh
+elif [ "$mode" = full ]; then
+  echo "check-all: docker is required for check-javascript.sh in --full" >&2
+  exit 1
 else
-  echo "check-all: skipping check-javascript.sh (node not installed)" >&2
+  echo "check-all: skipping check-javascript.sh (docker not installed)" >&2
 fi
 
 if command -v python3 >/dev/null 2>&1; then
@@ -44,8 +47,15 @@ if command -v python3 >/dev/null 2>&1; then
   run python3 tests/test_installers.py
   run python3 tests/test_package_manifests.py
   run sh -c 'cd templates/bunny-deployment && python3 scripts/test_workflows.py && python3 scripts/check_contract.py && python3 scripts/test_contract.py'
+elif [ "$mode" = full ]; then
+  echo "check-all: python3 is required for --full" >&2
+  exit 1
 else
   echo "check-all: skipping python3 checks (python3 not installed)" >&2
+fi
+
+if command -v shellcheck >/dev/null 2>&1; then
+  run shellcheck -S warning scripts/*.sh .devcontainer/*.sh tests/check_release_test.sh templates/bunny-deployment/scripts/*.sh
 fi
 
 if [ "$mode" = fast ]; then
@@ -54,7 +64,7 @@ if [ "$mode" = fast ]; then
 fi
 
 if command -v cargo >/dev/null 2>&1; then
-  run sh scripts/check-rust.sh
+  run env CARROTHOLE_SKIP_SUBCHECKS=1 sh scripts/check-rust.sh
 elif [ "$mode" = full ]; then
   echo "check-all: cargo is required for --full" >&2
   exit 1
@@ -82,6 +92,9 @@ if [ -n "$tf_bin" ]; then
   run "$tf_bin" -chdir=templates/bunny-deployment/terraform init -backend=false -input=false -lockfile=readonly
   run "$tf_bin" -chdir=templates/bunny-deployment/terraform validate -no-color
   run "$tf_bin" -chdir=templates/bunny-deployment/terraform test -no-color
+elif [ "$mode" = full ]; then
+  echo "check-all: tofu or terraform is required for --full" >&2
+  exit 1
 else
   echo "check-all: skipping Terraform/OpenTofu checks (neither tofu nor terraform installed)" >&2
 fi

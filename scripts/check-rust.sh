@@ -2,8 +2,10 @@
 set -eu
 
 # O02 static gates: workflow policy (with its failing fixtures) and secret scan.
-sh scripts/check-workflows.sh
-sh scripts/check-secrets.sh
+if [ "${CARROTHOLE_SKIP_SUBCHECKS:-0}" != 1 ]; then
+  sh scripts/check-workflows.sh
+  sh scripts/check-secrets.sh
+fi
 
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
@@ -137,6 +139,7 @@ cp src/lib.rs "$work/src/lib.rs"
 sed 's/if failure == DiscoveryFailure::AuthoritativeNxDomain {/if true {/' \
   src/discovery.rs > "$work/src/discovery.rs"
 require_failed_test fallback_is_permitted_only_for_authoritative_nxdomain --test discovery
+cp src/discovery.rs "$work/src/discovery.rs"
 
 sed 's/if management_listen == application_listen {/if false {/' \
   src/config.rs > "$work/src/config.rs"
@@ -823,8 +826,15 @@ require_failed_test pre_bind_peers_get_one_control_stream_and_nothing_else --tes
 cp src/wss/conn.rs "$work/src/wss/conn.rs"
 
 # A text frame is a protocol violation; only binary messages carry data.
-sed 's/Message::Text(_) => {/Message::Text(_) => continue,\n                        Message::Frame(_) if false => {/' \
-  src/wss/io.rs > "$work/src/wss/io.rs"
+awk '{
+  if (index($0, "Message::Text(_) => {") > 0) {
+    sub(/Message::Text\(_\) => \{/, "Message::Text(_) => continue,")
+    print
+    print "                        Message::Frame(_) if false => {"
+  } else {
+    print
+  }
+}' src/wss/io.rs > "$work/src/wss/io.rs"
 require_failed_test text_frames_are_rejected_and_binary_frames_are_not --test wss
 cp src/wss/io.rs "$work/src/wss/io.rs"
 
@@ -1368,4 +1378,6 @@ declared=$(grep -c '^require_failed_test ' "$0")
   exit 1
 }
 
-sh scripts/check-delivery.sh
+if [ "${CARROTHOLE_SKIP_SUBCHECKS:-0}" != 1 ]; then
+  sh scripts/check-delivery.sh
+fi

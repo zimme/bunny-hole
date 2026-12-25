@@ -223,8 +223,8 @@ variable "public_ghcr_registry_id" {
   default     = null
 
   validation {
-    condition     = var.public_ghcr_registry_id == null ? true : floor(var.public_ghcr_registry_id) == var.public_ghcr_registry_id
-    error_message = "The public GHCR registry ID must be an integer."
+    condition     = var.public_ghcr_registry_id == null ? true : var.public_ghcr_registry_id > 0 && floor(var.public_ghcr_registry_id) == var.public_ghcr_registry_id
+    error_message = "The public GHCR registry ID must be a positive integer."
   }
 }
 
@@ -364,7 +364,7 @@ variable "worker_key_scopes" {
   validation {
     condition = alltrue([
       for scope in var.worker_key_scopes :
-      scope.product != "DnsZone" ? true : (var.worker_dns_zone_id == null ? false : contains(scope.resource_ids, tostring(var.worker_dns_zone_id)))
+      scope.product != "DnsZone" ? true : (var.worker_dns_zone_id == null ? false : scope.resource_ids == [tostring(var.worker_dns_zone_id)])
     ])
     error_message = "DnsZone scopes must select exactly the dedicated worker_dns_zone_id so a worker key cannot reach another zone."
   }

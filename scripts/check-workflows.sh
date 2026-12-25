@@ -7,6 +7,7 @@
 #   - every literal `container:`/`image:` reference carries an @sha256 digest
 #     (expression values cannot be judged statically and are skipped)
 #   - a `permissions:` block exists (workflow or job level) (least privilege is the default)
+#   - `run:` blocks never interpolate `${{ ... }}` directly (pass values via `env:`)
 #   - pull_request workflows never use pull_request_target, `secrets.`, id-token or
 #     any write permission except security-events (CodeQL result upload)
 set -eu
@@ -29,16 +30,53 @@ check_file() {
     esac
   done || rc=1
 
-  grep -E '^[[:space:]]*(container|image):' "$f" | grep -Fv '${{' | grep -Fv '@sha256:' | grep -q . &&
-    bad "container/image reference without @sha256 digest"
+  awk '
+    /^[[:space:]]*(container|image):/ {
+      val = $0
+      sub(/^[[:space:]]*(container|image):[[:space:]]*/, "", val)
+      sub(/[[:space:]]+#.*$/, "", val)
+      if (val != "" && index(val, "${{") == 0 && index(val, "@sha256:") == 0) {
+        found = 1
+      }
+    }
+    END { exit found ? 0 : 1 }
+  ' "$f" && bad "container/image reference without @sha256 digest"
+
+  awk '
+    function indent_of(line) {
+      match(line, /^[[:space:]]*/)
+      return RLENGTH
+    }
+    in_run {
+      if ($0 ~ /^[[:space:]]*$/) next
+      if (indent_of($0) > run_indent) {
+        if (index($0, "${{") > 0) bad = 1
+        next
+      }
+      in_run = 0
+    }
+    /^[[:space:]-]*run:[[:space:]]*/ {
+      val = $0
+      sub(/^[[:space:]-]*run:[[:space:]]*/, "", val)
+      if (val ~ /^[|>][+-]?[[:space:]]*$/) {
+        in_run = 1
+        run_indent = indent_of($0)
+      } else if (index(val, "${{") > 0) {
+        bad = 1
+      }
+    }
+    END { exit bad ? 0 : 1 }
+  ' "$f" && bad "run block interpolates \${{ }} directly; pass through env:"
 
   # Conservative: any mention of pull_request marks the workflow as PR-triggered.
   if grep -Eq 'pull_request' "$f"; then
     grep -Eq 'pull_request_target' "$f" && bad "pull_request_target is not allowed"
-    grep -Eq '\$\{\{[^}]*secrets[.[]|toJSON\(secrets\)|^[[:space:]]*secrets:[[:space:]]*inherit' "$f" &&
+    grep -Eiq '\$\{\{[^}]*secrets[.[]|tojson\(secrets\)|^[[:space:]]*secrets:[[:space:]]*inherit' "$f" &&
       bad "pull request workflow references secrets"
     grep -Eq 'id-token:[[:space:]]*write' "$f" && bad "pull request workflow requests id-token: write"
-    grep -E ':[[:space:]]*write[[:space:]]*$' "$f" | grep -Ev 'security-events:' | grep -q . &&
+    grep -Eq '^[[:space:]]*permissions:[[:space:]]*write-all([[:space:]]|#|$)' "$f" &&
+      bad "pull request workflow requests write permission"
+    grep -E ':[[:space:]]*write([[:space:]]+#.*|[[:space:]]*$)' "$f" | grep -Ev 'security-events:' | grep -q . &&
       bad "pull request workflow requests write permission"
   fi
   return $rc
@@ -47,6 +85,7 @@ check_file() {
 check_all() {
   status=0
   for f in "$@"; do
+    [ -e "$f" ] || continue
     check_file "$f" || status=1
   done
   return $status
@@ -54,16 +93,17 @@ check_all() {
 
 target="${1:-}"
 if [ -n "$target" ]; then
-  if [ -d "$target" ]; then set -- "$target"/*.yml; else set -- "$target"; fi
+  if [ -d "$target" ]; then set -- "$target"/*.yml "$target"/*.yaml; else set -- "$target"; fi
   check_all "$@"
   echo "check-workflows: ok"
   exit 0
 fi
 
-check_all .github/workflows/*.yml
+check_all .github/workflows/*.yml .github/workflows/*.yaml
 
 # Self-test: every fixture must be rejected, for the reason named in its file.
-for fixture in scripts/fixtures/workflows/*.yml; do
+for fixture in scripts/fixtures/workflows/*.yml scripts/fixtures/workflows/*.yaml; do
+  [ -e "$fixture" ] || continue
   expect=$(sed -n 's/^# expect: //p' "$fixture")
   [ -n "$expect" ] || { echo "check-workflows: $fixture lacks '# expect:'" >&2; exit 1; }
   if out=$(sh "$0" "$fixture" 2>&1); then

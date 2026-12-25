@@ -168,6 +168,29 @@ class ContractTests(unittest.TestCase):
         self.mutate("PROVISIONING.md", "UNVERIFIED", "checked", count=-1)
         self.assertViolation("unverified")
 
+    def test_mutable_action_alongside_pinned_action_fails(self):
+        self.mutate(".github/workflows/check.yml", "      - name: Check formatting",
+                    "      - uses: actions/setup-python@v5\n      - name: Check formatting")
+        self.assertViolation("mutable action reference")
+
+    def test_worker_key_variable_fails_even_with_scopes_present(self):
+        (self.root / "terraform/variables.tf").write_text(
+            (self.root / "terraform/variables.tf").read_text() + '\nvariable "worker_runtime_key" {\n  type = string\n}\n')
+        self.assertViolation("worker:")
+
+    def test_tls_support_removal_fails(self):
+        self.mutate("terraform/main.tf", "tls_support                = []", 'tls_support                = ["TLSv1.1"]')
+        self.assertViolation("legacy TLS")
+
+    def test_forbidden_compute_script_fails(self):
+        (self.root / "terraform/main.tf").write_text(
+            (self.root / "terraform/main.tf").read_text() + '\nresource "bunnynet_compute_script" "bad" {}\n')
+        self.assertViolation("forbidden resource")
+
+    def test_terraform_version_drift_fails(self):
+        self.mutate(".github/workflows/check.yml", "terraform_version: 1.16.2", "terraform_version: 1.9.0")
+        self.assertViolation("terraform_version")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -63,6 +63,7 @@ jobs:
         env:
           # Keep the generated Dockerfile within Bake's allowed read scope.
           TMPDIR: ${{ github.workspace }}/.devcontainer/.tmp
+          COMPOSE_BAKE: "false"
         with:
           configFile: .devcontainer/devcontainer.json
           imageName: ghcr.io/${{ github.repository }}-devcontainer

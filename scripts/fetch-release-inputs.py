@@ -113,7 +113,8 @@ def fetch_inputs(repository, repository_id, commit, version, destination=None, e
     if destination is not None and destination.exists():
         raise ValueError("Destination already exists")
 
-    with tempfile.TemporaryDirectory() as staging_dir:
+    staging_parent = destination.parent if destination is not None else None
+    with tempfile.TemporaryDirectory(dir=staging_parent) as staging_dir:
         staging = Path(staging_dir)
         for prefix, expected_files, meta_name, id_fields in PLATFORM_ARTIFACTS:
             name = f"{prefix}-{commit}-{attempt}"

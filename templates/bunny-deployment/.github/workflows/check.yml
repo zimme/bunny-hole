@@ -49,7 +49,7 @@ jobs:
             echo 'Terraform state, plans, crash logs, owner files, and secret-bearing tfvars must not be committed.' >&2
             exit 1
           fi
-          if matched_files="$(git grep -IlE "(BEGIN (EC |OPENSSH |RSA )?PRIVATE KEY|(gh[oprsu]|github_pat)_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|BUNNYNET_API_KEY[[:space:]]*[:=][[:space:]]*[\"']?[A-Za-z0-9_-]{16,}[\"']?|[\"']privateKey[\"'][[:space:]]*:[[:space:]]*[\"'][A-Za-z0-9_-]{43}[\"'])")"; then
+          if matched_files="$(git grep -IlE "(BEGIN (EC |OPENSSH |RSA )?PRIVATE KEY|(gh[oprsu]|github_pat)_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|bnyscpd_[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AWS_SECRET_ACCESS_KEY[[:space:]]*[:=][[:space:]]*[\"']?[A-Za-z0-9/+=]{20,}|TF_TOKEN_APP_TERRAFORM_IO[[:space:]]*[:=][[:space:]]*[\"']?[A-Za-z0-9._-]{20,}|BUNNYNET_API_KEY[[:space:]]*[:=][[:space:]]*[\"']?[A-Za-z0-9_-]{16,}[\"']?|[\"']privateKey[\"'][[:space:]]*:[[:space:]]*[\"'][A-Za-z0-9_-]{43}[\"'])")"; then
             echo 'Likely credential material is present in these tracked files (filenames only):' >&2
             printf '%s\n' "$matched_files" >&2
             exit 1

@@ -50,7 +50,7 @@ resolve_version() {
   fi
   api_url="https://api.github.com/repos/$REPO/releases/latest"
   body=$(curl -fsSL "$api_url") || fail "failed to resolve latest stable release from $api_url (for prereleases, set CARROTHOLE_VERSION=<tag>)"
-  tag=$(printf '%s\n' "$body" | awk -F'"' '/"tag_name"[[:space:]]*:/ {print $4; exit}')
+  tag=$(printf '%s' "$body" | awk -F'"' '{for (i = 1; i < NF; i++) if ($i == "tag_name") { print $(i + 2); exit }}')
   [ -n "$tag" ] || fail "could not determine latest stable release tag from $api_url (for prereleases, set CARROTHOLE_VERSION=<tag>)"
   printf '%s\n' "${tag#v}"
 }
@@ -131,7 +131,9 @@ main() {
   fi
 
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT INT TERM
+  trap 'rm -rf "$tmp"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 
   curl -fsSL "$base/$archive_name" -o "$tmp/$archive_name" ||
     fail "failed to download $base/$archive_name"

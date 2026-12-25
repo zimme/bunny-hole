@@ -9,6 +9,7 @@ for name in backend.tf deployment.auto.tfvars.json; do
   if [[ ! -e "$destination" && ! -L "$destination" ]]; then
     temporary="$(mktemp "terraform/.carrothole-config.XXXXXX")"
     cat "$destination.example" > "$temporary"
+    chmod 0644 "$temporary"
     # Atomic no-overwrite creation, including a racing file, directory, or symlink.
     python3 - "$temporary" "$destination" <<'PY'
 import os

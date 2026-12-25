@@ -16,7 +16,7 @@ image_name      = "carrothole-host"
 image_tag       = "REPLACE_WITH_RELEASE_COMVER"
 image_digest    = "sha256:REPLACE_WITH_64_LOWERCASE_HEX_DIGEST"
 
-# This is the public Ed25519 owner key only. Never put the owner private key here.
+# This is the 64-hex SHA-256 commitment to the hybrid Ed25519 + ML-DSA-65 owner public key only. Never put the owner private key here.
 owner_public_key = "REPLACE_WITH_64_LOWERCASE_HEX_OWNER_PUBLIC_KEY"
 
 volume_size_gb            = 2

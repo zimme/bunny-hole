@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-for path in deno*.json deno*.lock Dockerfile.rust* compose.rust.yaml third_party/frp.* apps packages; do
+for path in CHANGELOG.md deno*.json deno*.lock Dockerfile.rust* compose.rust.yaml third_party/frp.* apps packages; do
   if [ -e "$path" ]; then echo "Retired product input: $path" >&2; exit 1; fi
 done
 if grep -Ein 'deno[ :/@.]|frp[ :/@.]|Dockerfile\.rust' Dockerfile compose*.yaml .github/workflows/*.yml; then
@@ -14,12 +14,52 @@ if git ls-files -z 2>/dev/null | xargs -0 grep -IinE "$old_brand" -- >&2; then
   echo 'Stale product branding found in tracked files' >&2
   exit 1
 fi
-for file in scripts/*.sh; do sh -n "$file"; done
+for file in scripts/*.sh .devcontainer/*.sh tests/check_release_test.sh; do sh -n "$file"; done
+for file in templates/bunny-deployment/scripts/*.sh; do bash -n "$file"; done
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c '
+import json, pathlib, py_compile, sys
+for p in sorted(pathlib.Path(".").rglob("*.py")):
+    if any(part in {".git", "target", ".terraform", "__pycache__"} for part in p.parts):
+        continue
+    py_compile.compile(str(p), doraise=True)
+for p in sorted(pathlib.Path(".").rglob("*.json")):
+    if any(part in {".git", "target", ".terraform", "node_modules"} for part in p.parts):
+        continue
+    json.loads(p.read_text(encoding="utf-8"))
+'
+fi
+grep -Eq '^FROM .*@sha256:[0-9a-f]{64} AS runtime-base$' Dockerfile
 for target in host connector; do
-  grep -Eq "^FROM .*@sha256:[0-9a-f]{64} AS $target$" Dockerfile
+  grep -Eq "^FROM runtime-base AS $target$" Dockerfile
   grep -q "^      target: $target$" compose.test.yaml
 done
-grep -Fq 'cargo build --offline --locked --release --bin carrothole-host --bin carrothole' Dockerfile
+grep -Fq 'cargo build --offline --locked --release --bin carrothole-host --bin carrothole --bin carrothole-controller' Dockerfile
+tf_version=$(tr -d '[:space:]' < templates/bunny-deployment/.terraform-version)
+for wf in .github/workflows/ci.yml templates/bunny-deployment/.github/workflows/check.yml templates/bunny-deployment/.github/workflows/plan.yml templates/bunny-deployment/.github/workflows/apply.yml; do
+  grep -Fq "terraform_version: $tf_version" "$wf" || {
+    echo "Terraform version in $wf does not match templates/bunny-deployment/.terraform-version ($tf_version)" >&2
+    exit 1
+  }
+done
+for skill_file in .agents/skills/*/SKILL.md; do
+  skill_dir=$(basename "$(dirname "$skill_file")")
+  awk -v dir="$skill_dir" -v file="$skill_file" '
+    NR == 1 && $0 != "---" { print "Missing YAML frontmatter in " file > "/dev/stderr"; exit 1 }
+    NR > 1 && $0 == "---" { closed = 1; exit }
+    /^name:[[:space:]]*/ { n = $0; sub(/^name:[[:space:]]*/, "", n); gsub(/^["'\'']|["'\'']$/, "", n); name = n }
+    /^description:[[:space:]]*/ { d = $0; sub(/^description:[[:space:]]*/, "", d); desc = d }
+    END {
+      if (!closed) { print "Unclosed YAML frontmatter in " file > "/dev/stderr"; exit 1 }
+      if (name != dir) { print "Skill name " name " != directory " dir " in " file > "/dev/stderr"; exit 1 }
+      if (desc == "") { print "Missing description in " file > "/dev/stderr"; exit 1 }
+    }
+  ' "$skill_file" || exit 1
+  grep -Fq "\`$skill_dir\`" AGENTS.md || {
+    echo "Skill '$skill_dir' is not listed in root AGENTS.md" >&2
+    exit 1
+  }
+done
 release=.github/workflows/release.yml
 grep -Fxq '    environment: Release' "$release"
 grep -Fq 'sh scripts/check-release.sh "$TAG"' "$release"
@@ -102,9 +142,19 @@ check_anchor() {
   fi
 }
 
+em_dash=$(printf '\342\200\224')
 for md in $(find AGENTS.md README.md CONTRIBUTING.md SECURITY.md SUPPORT.md \
   .agents docs templates/bunny-deployment \
   -path '*/.terraform' -prune -o -name '*.md' -type f -print | sort); do
+  if awk -v em="$em_dash" '
+    /^```/ || /^~~~/ { fence = !fence; next }
+    fence { next }
+    index($0, em) > 0 { print FILENAME ":" NR; bad = 1 }
+    END { exit bad ? 0 : 1 }
+  ' "$md" >&2; then
+    echo "Em dash found in $md (use colons, commas, or separate sentences)" >&2
+    broken_links=1
+  fi
   dir=$(dirname "$md")
   links=$(awk '
     /^```/ || /^~~~/ { fence = !fence; next }
