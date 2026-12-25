@@ -1044,7 +1044,7 @@ async fn fresh_challenges_differ_per_connection() {
 #[tokio::test]
 async fn a_proof_after_the_challenge_expired_is_refused() {
     let setup = Setup {
-        config: config(5_000, 200, 30_000),
+        config: config(5_000, 600, 30_000),
         ..Setup::default()
     };
     let mut w = World::with("expired-challenge", setup);
@@ -1056,7 +1056,7 @@ async fn a_proof_after_the_challenge_expired_is_refused() {
     let (_, reason, admitted) = manual_client(
         &w,
         move |ctx| authenticate_for(key_a, &dev, ctx),
-        Duration::from_millis(400),
+        Duration::from_millis(800),
     )
     .await;
     assert!(!admitted);
