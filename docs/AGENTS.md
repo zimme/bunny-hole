@@ -25,7 +25,7 @@ Put each fact in one owning document and link there from everywhere else.
 - Separate task tutorials from lookup references when both are substantial.
 - Preserve exact domain terminology established in [`architecture.md`](architecture.md) and [`protocol.md`](protocol.md); do not invent synonyms.
 - Never include real credentials, live customer hostnames, private state paths, or generated artifacts.
-- Avoid em dashes; use colons, commas, or separate sentences.
+- Avoid em dashes; use colons, commas, or separate sentences. `sh scripts/check-product.sh` enforces this outside fenced code blocks.
 
 ## Decision records (`docs/decisions/`)
 

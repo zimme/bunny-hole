@@ -148,8 +148,7 @@ management, one healthy host instance, persistent volume, image digest, and endp
 separation. Test an external request to the exact route from another network. Confirm that an unknown hostname is not
 routed, an inactive connector gives the documented public failure, cache headers are not
 causing dynamic content to persist, and a reconnect replaces the prior active connector.
-Do not claim public WebSocket, TCP/UDP, multi-region, multi-replica, or end-to-end
-HTTP/2 support.
+Do not claim multi-region, multi-replica, or end-to-end HTTP/2 support, or default/unconfigured application WebSocket, TCP, or UDP support (all three are disabled by default and require explicit host configuration, owner grants, and provider/Anycast mapping).
 
 Write a sanitized handoff according to [handoff-schema.md](handoff-schema.md). It may
 include IDs, URLs/hostnames, version/digest, region, route IDs, verification phrase,

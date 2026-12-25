@@ -40,7 +40,7 @@ Link behavior evidence when completing work.
 
 - `src/` holds the library, host, and CLI. `dashboard/` is embedded in the host.
 - Read [docs/architecture.md](docs/architecture.md), [docs/protocol.md](docs/protocol.md), and [docs/threat-model.md](docs/threat-model.md) for trust boundaries, and [docs/AGENTS.md](docs/AGENTS.md) before editing docs.
-- See [docs/development.md](docs/development.md) for the pinned toolchain and individual checks. Run focused `cargo test --locked` tests, then `sh scripts/check-all.sh` (or `sh scripts/check-all.sh --full` before release/PR; `--fast` skips Rust/image/supply-chain).
+- See [docs/development.md](docs/development.md) for the pinned toolchain and individual checks. Run focused `cargo test --locked` tests, then `sh scripts/check-all.sh` (or `sh scripts/check-all.sh --full` before release/PR; `--fast` skips Rust/image/supply-chain). Mechanical rules are enforced by `[lints.rust]` / `[lints.clippy]` in `Cargo.toml` and `scripts/check-{product,workflows,delivery,secrets}.sh`.
 - Keep per-worktree Compose resources isolated and use random loopback ports for tests.
 - Check [docs/versioning.md](docs/versioning.md) before changing public APIs or releases.
 

@@ -108,7 +108,7 @@ your state Storage Zone. Replace `REPLACE_WITH_BUNNY_STATE_STORAGE_ZONE` and
 `AWS_SECRET_ACCESS_KEY` via environment variables only (never in `backend.tf`).
 S3-native state locking (`use_lockfile = true`) is enabled by default; newly created
 Bunny Storage Zones may take ~15 seconds to propagate before `init` succeeds. With
-OpenTofu (1.7+), you can also enable the commented client-side `encryption {}` block in
+OpenTofu (`>= 1.9.0, < 2.0.0`), you can also enable the commented client-side `encryption {}` block in
 `backend.tf`.
 
 To use **HCP Terraform** instead, copy `terraform/backend.hcp.tf.example` to
@@ -231,7 +231,10 @@ to Terraform `1.16.2` from `.terraform-version`):
 terraform -chdir=terraform fmt -check -recursive
 terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly
 terraform -chdir=terraform validate -no-color
+terraform -chdir=terraform test -no-color
+for script in scripts/*.sh; do bash -n "$script"; done
 python3 scripts/test_workflows.py
+python3 scripts/check_contract.py && python3 scripts/test_contract.py
 ```
 
 Replace `terraform` with `tofu` (and set `TF_BIN=tofu` when calling

@@ -97,16 +97,16 @@ exists without proposing a duplicate. The protected workflow therefore:
 3. reproduces the plan, verifies both bindings, and target-applies only
    `bunnynet_compute_container_app.host`;
 4. refreshes and reads the generated Pull Zone IDs from the two endpoint outputs;
-5. imports them at `bunnynet_pullzone.management` and `bunnynet_pullzone.public`;
+5. imports them at `bunnynet_pullzone.management` and `bunnynet_pullzone.application`;
 6. emits a secret-free bootstrap handoff containing each imported zone's actual
    generated ID, name, and CDN domain; and
 7. stops without applying policy changes.
 
-The operator commits the handoff's exact generated management and public IDs and names,
+The operator commits the handoff's exact generated management and application IDs and names,
 then runs full plan mode. The Terraform guard reads those IDs from Bunny, requires each
 one to equal its corresponding Magic Container endpoint-generated Pull Zone, requires
 management and
-public identities to remain distinct, and fails if names do not match. That prevents
+application identities to remain distinct, and fails if names do not match. That prevents
 a replacement-only Pull Zone rename from becoming routine drift cleanup. First review
 and apply only the imported edge policy and any optional Bunny DNS records while
 `enable_hostname_tls=false`; no custom hostname/TLS resources exist in that stage. For

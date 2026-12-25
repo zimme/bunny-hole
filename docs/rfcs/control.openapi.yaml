@@ -72,6 +72,67 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /.well-known/carrothole/quic:
+    get:
+      tags: [Discovery]
+      operationId: getQuicDiscoveryBundle
+      summary: Fetch the signed ephemeral QUIC discovery bundle
+      description: Serves the signed host descriptor together with the current ephemeral TLS certificate when ephemeral QUIC mode is enabled. Returns 404 when disabled.
+      responses:
+        "200":
+          description: Signed QUIC ephemeral discovery bundle.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/vnd.carrothole.quic:
+              schema:
+                type: string
+                format: binary
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/provision/snapshot:
+    post:
+      tags: [Device]
+      operationId: pollProvisionSnapshot
+      summary: Poll signed provisioning intents for an external worker
+      description: Accepts a nonce-bearing poll signed by the configured external provisioning worker key (carrothole/provision-poll/v2) and returns a host-signed snapshot of provisioning intents (carrothole/provision-snapshot/v2). Returns 404 when external provisioning is not configured.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_key, nonce, issued, signature]
+              additionalProperties: false
+              properties:
+                public_key: { type: string, pattern: "^[0-9a-f]{3968}$" }
+                nonce: { type: string, pattern: "^[0-9a-f]{64}$" }
+                issued: { $ref: "#/components/schemas/UnixSeconds" }
+                signature: { type: string, pattern: "^[0-9a-f]{6746}$" }
+      responses:
+        "200":
+          description: Host-signed provisioning snapshot bound to the request nonce.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [records, signature]
+                additionalProperties: false
+                properties:
+                  records: { type: array }
+                  signature: { type: string }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
+
   /api/v1/enrollments:
     post:
       tags: [Device]
@@ -225,6 +286,83 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "500": { $ref: "#/components/responses/Internal" }
+
+  /api/v1/owner/passkeys/challenges:
+    post:
+      tags: [Owner authentication]
+      operationId: beginFirstOwnerPasskey
+      summary: Start first owner passkey bootstrap challenge
+      description: Creates a single-use offline registration challenge signed out-of-band by the offline owner key. See docs/rfcs/0002-owner-bootstrap.md.
+      parameters:
+        - $ref: "#/components/parameters/Origin"
+      responses:
+        "200":
+          description: Registration challenge JSON bound to the host identity.
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
+
+  /api/v1/owner/passkeys/options:
+    post:
+      tags: [Owner authentication]
+      operationId: verifyFirstOwnerPasskeyChallenge
+      summary: Verify offline owner signature and issue WebAuthn creation options
+      description: Verifies the hybrid Ed25519 + ML-DSA-65 offline owner signature for the pending bootstrap ceremony and returns WebAuthn creation options. See docs/rfcs/0002-owner-bootstrap.md.
+      parameters:
+        - $ref: "#/components/parameters/Origin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ceremony, signature]
+              additionalProperties: false
+              properties:
+                ceremony: { type: string }
+                signature: { type: string }
+      responses:
+        "200":
+          description: WebAuthn credential creation options for the first owner passkey.
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
+
+  /api/v1/owner/passkeys/finish:
+    post:
+      tags: [Owner authentication]
+      operationId: finishFirstOwnerPasskey
+      summary: Register the first owner passkey from WebAuthn attestation
+      description: Completes first owner passkey bootstrap using attestation conveyance none and ES256 or EdDSA credentials. See docs/rfcs/0002-owner-bootstrap.md.
+      parameters:
+        - $ref: "#/components/parameters/Origin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ceremony, credentialId, clientDataJSON, attestationObject]
+              additionalProperties: false
+              properties:
+                ceremony: { type: string }
+                credentialId: { type: string }
+                clientDataJSON: { type: string }
+                attestationObject: { type: string }
+      responses:
+        "204":
+          description: First owner passkey registered.
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /api/v1/owner/passkeys:
     get:
@@ -660,42 +798,6 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "410": { $ref: "#/components/responses/Gone" }
-        "500": { $ref: "#/components/responses/Internal" }
-
-  /api/v1/owner/audit:
-    get:
-      tags: [Owner policy]
-      operationId: listOwnerAudit
-      summary: Read bounded owner and policy audit history
-      description: |
-        The implementation stores owner ceremonies and policy mutations in
-        separate logs with distinct record shapes and retention behavior. kind
-        is required so a cursor cannot cross logs. Success/state-change rows are
-        age-retained for 90 days; failed ceremony rows are additionally capped
-        at 10000 and device policy events at 1000 per enrollment. Pages must
-        contain only opaque IDs/digests and must never expose signatures, raw
-        credential IDs, cookies, CSRF values, challenges, destinations, or
-        route contents. Stable snapshot cursors are not implemented yet.
-      security: [{ OwnerCookie: [] }]
-      parameters:
-        - name: kind
-          in: query
-          required: true
-          schema: { type: string, enum: [owner, policy] }
-        - name: enrollmentId
-          in: query
-          description: Filter policy audit events by enrollment. Not valid for kind=owner.
-          schema: { $ref: "#/components/schemas/EnrollmentId" }
-        - $ref: "#/components/parameters/PageSize"
-        - $ref: "#/components/parameters/PageToken"
-      responses:
-        "200":
-          description: A page of value-free audit records.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/AuditPage" }
-        "400": { $ref: "#/components/responses/InvalidRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
         "500": { $ref: "#/components/responses/Internal" }
 
 components:

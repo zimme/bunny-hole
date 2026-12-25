@@ -22,12 +22,13 @@ test('owner operations require the appropriate cookies and write protections', (
   for (const [path, methods] of Object.entries(contract.paths)) {
     if (!path.startsWith('/api/v1/owner/')) continue;
     const signIn = path.startsWith('/api/v1/owner/sign-in/');
+    const bootstrap = ['/api/v1/owner/passkeys/challenges', '/api/v1/owner/passkeys/options', '/api/v1/owner/passkeys/finish'].includes(path);
     for (const [method, operation] of Object.entries(methods)) {
-      if (!signIn) assert.deepEqual(operation.security, [{ OwnerCookie: [] }], path);
+      if (!signIn && !bootstrap) assert.deepEqual(operation.security, [{ OwnerCookie: [] }], path);
       if (method === 'get') continue;
       const parameters = operation.parameters.map((p) => p.$ref);
       assert.ok(parameters.includes('#/components/parameters/Origin'), path);
-      if (!signIn) assert.ok(parameters.includes('#/components/parameters/CsrfToken'), path);
+      if (!signIn && !bootstrap) assert.ok(parameters.includes('#/components/parameters/CsrfToken'), path);
     }
   }
 });

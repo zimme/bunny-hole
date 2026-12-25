@@ -19,8 +19,7 @@ Nothing here authorizes a live operation.
   application traffic on 8081, each with its own Pull Zone. The management hostname is
   `carrothole.<domain>`; `application_hostnames` contains only exact application names
   and may not include the management hostname. No separate connector hostname exists.
-- `/healthz` probes and operational settings (JSON logs, request timeout) are
-  Terraform-owned container configuration, not public routing inputs.
+- `/healthz` probes are Terraform-owned container configuration, not public routing inputs.
 - Terraform passes public settings and, in integrated mode, a private-file path.
 
 ## Credential domains

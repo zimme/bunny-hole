@@ -54,6 +54,8 @@ terraform -chdir=terraform fmt -check -recursive
 terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly
 terraform -chdir=terraform validate -no-color
 terraform -chdir=terraform test -no-color
+for script in scripts/*.sh; do bash -n "$script"; done
+python3 scripts/test_workflows.py
 python3 scripts/check_contract.py && python3 scripts/test_contract.py
 ```
 

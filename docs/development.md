@@ -66,7 +66,7 @@ select behavior.
 **Local commands.** Without a local toolchain, run these in the pinned CI image.
 
 ```sh
-cargo build --locked                  # build both executables
+cargo build --locked                  # build all four executables
 cargo test --locked                   # behavior tests
 sh scripts/check-rust.sh              # format, lint, tests, mutation witnesses, delivery
 sh scripts/check-delivery.sh          # clean locked build, lockfile and policy checks
@@ -93,14 +93,14 @@ disabled unless listed.
 | `sha2`                   | 0.11.3  | MIT OR Apache-2.0                                  | none                                   | Digests and verification phrase derivation                                           |
 | `zeroize`                | 1.9.2   | Apache-2.0 OR MIT                                  | none                                   | Wipe key file buffers and seeds                                                      |
 | `base64`                 | 0.22.1  | MIT OR Apache-2.0                                  | `std`                                  | Canonical WebAuthn binary field encoding                                             |
-| `webpki-roots`           | 1.0.12  | CDLA-Permissive-2.0                                | none                                   | Public HTTPS trust anchors for CLI discovery and enrollment                          |
-| `serde`                  | 1.0.230 | MIT OR Apache-2.0                                  | `std`, `derive`                        | Strict device request schemas                                                        |
-| `serde_json`             | 1.0.157 | MIT OR Apache-2.0                                  | `std`                                  | Bounded JSON request and response encoding                                           |
-| `hyper`                  | 1.13.1  | MIT                                                | `client`, `http1`, `server`            | HTTP/1 parsing and streaming on both sides                                           |
-| `hyper-util`             | 0.1.22  | MIT                                                | `tokio`                                | Tokio socket adapter for Hyper                                                       |
-| `http-body-util`         | 0.1.5   | MIT                                                | none                                   | Bounded discovery replies and stream adapters                                        |
-| `http`                   | 1.6.0   | MIT OR Apache-2.0                                  | none                                   | Typed HTTP messages and headers                                                      |
-| `bytes`                  | 1.12.2  | MIT                                                | none                                   | Shared immutable response bodies                                                     |
+| `webpki-roots`           | 1.0.4   | CDLA-Permissive-2.0                                | none                                   | Public HTTPS trust anchors for CLI discovery and enrollment                          |
+| `serde`                  | 1.0.228 | MIT OR Apache-2.0                                  | `std`, `derive`                        | Strict device request schemas                                                        |
+| `serde_json`             | 1.0.145 | MIT OR Apache-2.0                                  | `std`                                  | Bounded JSON request and response encoding                                           |
+| `hyper`                  | 1.7.0   | MIT                                                | `client`, `http1`, `server`            | HTTP/1 parsing and streaming on both sides                                           |
+| `hyper-util`             | 0.1.17  | MIT                                                | `tokio`                                | Tokio socket adapter for Hyper                                                       |
+| `http-body-util`         | 0.1.3   | MIT                                                | none                                   | Bounded discovery replies and stream adapters                                        |
+| `http`                   | 1.3.1   | MIT OR Apache-2.0                                  | none                                   | Typed HTTP messages and headers                                                      |
+| `bytes`                  | 1.10.1  | MIT                                                | none                                   | Shared immutable response bodies                                                     |
 | `quinn`                  | 0.11.12 | MIT OR Apache-2.0                                  | `runtime-tokio`, `rustls-ring`         | QUIC listener and connector (`src/quic/`)                                            |
 | `rustls`                 | 0.23.49 | Apache-2.0 OR ISC OR MIT                           | `ring`, `std`                          | TLS 1.3 only, explicit trust root, hybrid `X25519MLKEM768` with `ring` fallback      |
 | `tokio`                  | 1.54.2  | MIT                                                | `rt`, `time`, `sync`, `net`, `io-util`, `macros`, `signal` | Async runtime, timers, channels, sockets, and signal handling    |
@@ -163,8 +163,7 @@ Any extension (another algorithm, attestation format, extension processing or
 `tests/owner.rs`, mutation witnesses in `scripts/check-rust.sh`, and a deterministic,
 dependency-free fuzz-style test in `src/owner/webauthn.rs` that drives random and
 mutated inputs through the CBOR decoder, `authenticatorData` and `clientDataJSON`
-parsers and asserts that no mutated signed assertion verifies. The verifier still needs
-an independent security review before the owner dashboard is exposed.
+parsers and asserts that no mutated signed assertion verifies.
 
 WSS additions: `tungstenite` 0.30.0 (MIT OR Apache-2.0) with `http`, `httparse`,
 `sha1`, `data-encoding` and `utf-8`, plus `futures-*` helpers, `const-oid`, `itoa`; all
@@ -299,7 +298,7 @@ drain results in a nonzero exit.
 
 ### Public trust anchor data
 
-Only `webpki-roots` 1.0.12 has a package-specific CDLA-Permissive-2.0 exception. This
+Only `webpki-roots` 1.0.4 has a package-specific CDLA-Permissive-2.0 exception. This
 data provides public trust roots for HTTPS discovery and enrollment. It does not replace
 direct QUIC certificate verification. Redistribution includes the
 [packaged agreement](../third_party/webpki-roots.LICENSE) in both images at
