@@ -36,7 +36,7 @@ pub const PROTOCOL_VERSION: u16 = 2;
 pub const MAX_DESCRIPTOR_BYTES: usize = 8192;
 pub const MAX_ENDPOINTS: usize = 8;
 pub const CONTENT_TYPE: &str = "application/vnd.carrothole.descriptor";
-const TAG: &[u8] = b"carrothole/descriptor/v2";
+const TAG: &str = "carrothole/descriptor/v2";
 const WELL_KNOWN: &str = "/.well-known/carrothole";
 
 /// The shared [`crate::transport::Transport`]; its [`Transport::code`] is the
@@ -103,7 +103,7 @@ impl Descriptor {
 
     fn payload(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        push_bytes(&mut out, TAG);
+        push_bytes(&mut out, TAG.as_bytes());
         out.extend_from_slice(&self.protocol_version.to_be_bytes());
         push_bytes(&mut out, self.management_origin.as_bytes());
         out.extend_from_slice(self.host_key.as_bytes());
@@ -160,10 +160,10 @@ impl Descriptor {
 
 fn decode(payload: &[u8]) -> Result<Descriptor, DescriptorError> {
     let mut r = Reader(payload);
-    if r.text()? != std::str::from_utf8(TAG).expect("ASCII") {
+    if r.text()? != TAG {
         return Err(DescriptorError::Malformed);
     }
-    let version = u16::from_be_bytes(r.take(2)?.try_into().expect("2 bytes"));
+    let version = u16::from_be_bytes(r.take_array::<2>()?);
     if version != PROTOCOL_VERSION {
         return Err(DescriptorError::UnsupportedVersion);
     }
@@ -198,8 +198,13 @@ impl<'a> Reader<'a> {
         Ok(head)
     }
 
+    fn take_array<const N: usize>(&mut self) -> Result<[u8; N], DescriptorError> {
+        let slice = self.take(N)?;
+        slice.try_into().map_err(|_| DescriptorError::Malformed)
+    }
+
     fn text(&mut self) -> Result<&'a str, DescriptorError> {
-        let len = u16::from_be_bytes(self.take(2)?.try_into().expect("2 bytes"));
+        let len = u16::from_be_bytes(self.take_array::<2>()?);
         let bytes = self.take(len as usize)?;
         if !bytes.is_ascii() {
             return Err(DescriptorError::Malformed);

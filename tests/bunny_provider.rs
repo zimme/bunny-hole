@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use carrothole::provision::WorkerConfig;
 use carrothole::provision::bunny::{BunnyProvider, ProcessOutput, Runner};
 use carrothole::provision::{

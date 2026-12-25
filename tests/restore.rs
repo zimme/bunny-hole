@@ -1,4 +1,5 @@
 //! Offline restore behavior for the private host identity and SQLite policy state.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use carrothole::{
     identity::{Entropy, EntropyUnavailable, KEY_FILE},
     store::{BootstrapError, DATABASE_FILE, open_host_state},

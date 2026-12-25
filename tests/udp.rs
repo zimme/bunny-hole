@@ -1,4 +1,5 @@
 //! R06 behavior: admitted UDP associations use bounded, session-owned QUIC datagrams.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use carrothole::Consent;
 use carrothole::identity::{

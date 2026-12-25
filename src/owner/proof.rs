@@ -256,40 +256,45 @@ pub fn webauthn_challenge(message: &[u8]) -> [u8; 32] {
     Sha256::digest(message).into()
 }
 
-#[test]
-fn dashboard_enrollment_subject_matches_browser() {
-    let id = EnrollmentId::parse("enr_00112233445566778899aabbccddeeff").unwrap();
-    let mut raw = vec![0u8; crate::identity::PUBLIC_KEY_LEN];
-    raw[..32].copy_from_slice(&[
-        255, 226, 21, 236, 34, 22, 21, 33, 96, 43, 12, 232, 195, 50, 185, 174, 36, 48, 199, 167,
-        243, 218, 102, 95, 239, 120, 81, 103, 6, 104, 42, 220,
-    ]);
-    let device = PublicKey::from_slice(&raw).unwrap();
-    let digest = ObjectDigest::enrollment_parts(&id, &device, "laptop", "41c9-1be2-2393-71a8");
-    use crate::policy::{GrantScope, GrantSpec, Hostname, PortRange, approval_digest};
-    let scopes = [
-        GrantScope::Http(Hostname::parse("app.example.com").unwrap()),
-        GrantScope::Tcp(PortRange::new(8000, 8000).unwrap()),
-    ];
-    let grants = scopes.map(|scope| GrantSpec {
-        scope,
-        consent: crate::Consent::Confirm,
-        private_network: false,
-        persistent: false,
-        max_lifetime: 3600,
-        quota: 1,
-        expires_at: 1800000000,
-    });
-    assert_eq!(
-        hex(crate::policy::access_extension_digest(digest, &id, &grants).as_bytes()),
-        "84e31aa005bccf71ec3dbf4a3897aad39d2453082cd0c77269d522f874342ddd"
-    );
-    assert_eq!(
-        hex(approval_digest(digest, &id, &grants).as_bytes()),
-        "faf160ef498e378797c4f63ab6c514c66c8106b6176ca7aacabc6666ecd9321f"
-    );
-    assert_eq!(
-        hex(digest.as_bytes()),
-        "2bcc094af98d541a5edd02ed9b8c2f9731040f8b2539406023cd4b306ef458cb"
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dashboard_enrollment_subject_matches_browser() {
+        let id = EnrollmentId::parse("enr_00112233445566778899aabbccddeeff").unwrap();
+        let mut raw = vec![0u8; crate::identity::PUBLIC_KEY_LEN];
+        raw[..32].copy_from_slice(&[
+            255, 226, 21, 236, 34, 22, 21, 33, 96, 43, 12, 232, 195, 50, 185, 174, 36, 48, 199,
+            167, 243, 218, 102, 95, 239, 120, 81, 103, 6, 104, 42, 220,
+        ]);
+        let device = PublicKey::from_slice(&raw).unwrap();
+        let digest = ObjectDigest::enrollment_parts(&id, &device, "laptop", "41c9-1be2-2393-71a8");
+        use crate::policy::{GrantScope, GrantSpec, Hostname, PortRange, approval_digest};
+        let scopes = [
+            GrantScope::Http(Hostname::parse("app.example.com").unwrap()),
+            GrantScope::Tcp(PortRange::new(8000, 8000).unwrap()),
+        ];
+        let grants = scopes.map(|scope| GrantSpec {
+            scope,
+            consent: crate::Consent::Confirm,
+            private_network: false,
+            persistent: false,
+            max_lifetime: 3600,
+            quota: 1,
+            expires_at: 1800000000,
+        });
+        assert_eq!(
+            hex(crate::policy::access_extension_digest(digest, &id, &grants).as_bytes()),
+            "84e31aa005bccf71ec3dbf4a3897aad39d2453082cd0c77269d522f874342ddd"
+        );
+        assert_eq!(
+            hex(approval_digest(digest, &id, &grants).as_bytes()),
+            "faf160ef498e378797c4f63ab6c514c66c8106b6176ca7aacabc6666ecd9321f"
+        );
+        assert_eq!(
+            hex(digest.as_bytes()),
+            "2bcc094af98d541a5edd02ed9b8c2f9731040f8b2539406023cd4b306ef458cb"
+        );
+    }
 }

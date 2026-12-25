@@ -283,7 +283,7 @@ pub async fn login(
         Some(_) => return Err("invalid device label"),
         None => default_device_label(),
     };
-    let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let roots = crate::tls_config::webpki_roots();
     let (id, phrase) = pair(discovery, state, &resolved_label, confirm, roots, None).await?;
     Ok((id, phrase, resolved_label))
 }

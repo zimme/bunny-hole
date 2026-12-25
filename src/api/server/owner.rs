@@ -41,13 +41,47 @@ pub(super) struct AssertionInput {
 }
 
 fn reply(status: StatusCode, body: Value) -> Response<Full<Bytes>> {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::CACHE_CONTROL, "no-store")
-        .header("x-content-type-options", "nosniff")
-        .body(Full::new(body.to_string().into()))
-        .unwrap()
+    let mut res = Response::new(Full::new(body.to_string().into()));
+    *res.status_mut() = status;
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/json"),
+    );
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    res.headers_mut().insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        header::HeaderValue::from_static("nosniff"),
+    );
+    res
+}
+
+fn no_content() -> Response<Full<Bytes>> {
+    let mut res = Response::new(Full::new(Bytes::new()));
+    *res.status_mut() = StatusCode::NO_CONTENT;
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    res
+}
+
+fn no_content_with_rotation(
+    rotated: Option<crate::owner::SessionToken>,
+    expires_at: u64,
+    now: u64,
+) -> Response<Full<Bytes>> {
+    let mut res = no_content();
+    if let Some(token) = rotated {
+        let rem = expires_at.saturating_sub(now);
+        if let Ok(value) = header::HeaderValue::from_str(&crate::owner::session_cookie(&token, rem))
+        {
+            res.headers_mut().append(header::SET_COOKIE, value);
+        }
+    }
+    res
 }
 
 fn error(status: StatusCode, code: &str) -> Response<Full<Bytes>> {
@@ -303,20 +337,21 @@ pub(super) async fn handle(
                     Ok(v) => v,
                     Err(e) => return owner_status(e),
                 };
-                Response::builder()
-                    .status(StatusCode::NO_CONTENT)
-                    .header(header::CACHE_CONTROL, "no-store")
-                    .header("Set-Cookie", session.cookie(now))
-                    .header(
-                        header::SET_COOKIE,
-                        resume_cookie(
-                            &session.csrf.expose(),
-                            session.expires_at.saturating_sub(now),
-                        ),
-                    )
-                    .header("X-Carrothole-CSRF", session.csrf.expose())
-                    .body(Full::new(Bytes::new()))
-                    .unwrap()
+                let mut res = no_content();
+                if let Ok(cookie) = header::HeaderValue::from_str(&session.cookie(now)) {
+                    res.headers_mut().append(header::SET_COOKIE, cookie);
+                }
+                if let Ok(cookie) = header::HeaderValue::from_str(&resume_cookie(
+                    &session.csrf.expose(),
+                    session.expires_at.saturating_sub(now),
+                )) {
+                    res.headers_mut().append(header::SET_COOKIE, cookie);
+                }
+                if let Ok(csrf) = header::HeaderValue::from_str(&session.csrf.expose()) {
+                    res.headers_mut()
+                        .insert(header::HeaderName::from_static("x-carrothole-csrf"), csrf);
+                }
+                res
             })
             .await;
     }
@@ -352,20 +387,22 @@ pub(super) async fn handle(
                     Ok(value) => value,
                     Err(err) => return owner_status(err),
                 };
-                let mut response = Response::builder()
-                    .status(StatusCode::NO_CONTENT)
-                    .header(header::CACHE_CONTROL, "no-store")
-                    .header("X-Carrothole-CSRF", resume);
-                if let Some(token) = checked.rotated {
-                    response = response.header(
-                        header::SET_COOKIE,
-                        crate::owner::session_cookie(
+                let mut response = no_content();
+                if let Ok(csrf) = header::HeaderValue::from_str(&resume) {
+                    response
+                        .headers_mut()
+                        .insert(header::HeaderName::from_static("x-carrothole-csrf"), csrf);
+                }
+                if let Some(token) = checked.rotated
+                    && let Ok(cookie) =
+                        header::HeaderValue::from_str(&crate::owner::session_cookie(
                             &token,
                             checked.session.expires_at().saturating_sub(now),
-                        ),
-                    );
+                        ))
+                {
+                    response.headers_mut().insert(header::SET_COOKIE, cookie);
                 }
-                response.body(Full::new(Bytes::new())).unwrap()
+                response
             })
             .await;
     }
@@ -407,13 +444,14 @@ pub(super) async fn handle(
                 if let Err(e) = authority.sign_out(store, session, now) {
                     return owner_status(e);
                 }
-                Response::builder()
-                    .status(StatusCode::NO_CONTENT)
-                    .header(header::CACHE_CONTROL, "no-store")
-                    .header("Set-Cookie", clear_session_cookie())
-                    .header(header::SET_COOKIE, resume_cookie("", 0))
-                    .body(Full::new(Bytes::new()))
-                    .unwrap()
+                let mut res = no_content();
+                if let Ok(cookie) = header::HeaderValue::from_str(&clear_session_cookie()) {
+                    res.headers_mut().append(header::SET_COOKIE, cookie);
+                }
+                if let Ok(cookie) = header::HeaderValue::from_str(&resume_cookie("", 0)) {
+                    res.headers_mut().append(header::SET_COOKIE, cookie);
+                }
+                res
             })
             .await;
     }
@@ -543,7 +581,7 @@ async fn first_passkey(
             }
             Setup::Finish(id,attestation)=>{
                 match owner.finish_registration(store,None,&id,&attestation,now){
-                    Ok(_)=>Response::builder().status(204).header(header::CACHE_CONTROL,"no-store").body(Full::new(Bytes::new())).unwrap(),
+                    Ok(_)=>no_content(),
                     Err(e)=>owner_status(e)
                 }
             }
@@ -782,22 +820,7 @@ pub(super) async fn passkeys(site: &Management, req: Request<Incoming>) -> Respo
                     &attestation,
                     now,
                 ) {
-                    Ok(_) => {
-                        let mut res = Response::builder()
-                            .status(204)
-                            .header(header::CACHE_CONTROL, "no-store")
-                            .body(Full::new(Bytes::new()))
-                            .unwrap();
-                        if let Some(rotated) = auth.rotated {
-                            let rem = auth.session.expires_at().saturating_sub(now);
-                            if let Ok(v) = header::HeaderValue::from_str(
-                                &crate::owner::session_cookie(&rotated, rem),
-                            ) {
-                                res.headers_mut().append(header::SET_COOKIE, v);
-                            }
-                        }
-                        res
-                    }
+                    Ok(_) => no_content_with_rotation(auth.rotated, auth.session.expires_at(), now),
                     Err(e) => owner_status(e),
                 }
             })
@@ -886,22 +909,11 @@ pub(super) async fn passkeys(site: &Management, req: Request<Incoming>) -> Respo
                     return reject(409, "conflict");
                 }
                 match authority.remove_credential(store, command, now) {
-                    Ok(()) => {
-                        let mut res = Response::builder()
-                            .status(204)
-                            .header(header::CACHE_CONTROL, "no-store")
-                            .body(Full::new(Bytes::new()))
-                            .unwrap();
-                        if let Some(rotated) = auth.rotated {
-                            let rem = auth.session.expires_at().saturating_sub(now);
-                            if let Ok(v) = header::HeaderValue::from_str(&crate::owner::session_cookie(
-                                &rotated, rem,
-                            )) {
-                                res.headers_mut().append(header::SET_COOKIE, v);
-                            }
-                        }
-                        res
-                    }
+                    Ok(()) => no_content_with_rotation(
+                        auth.rotated,
+                        auth.session.expires_at(),
+                        now,
+                    ),
                     Err(e) => owner_status(e),
                 }
             })

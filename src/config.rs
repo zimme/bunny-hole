@@ -342,26 +342,10 @@ impl HostConfig {
                 }
             }
         }
-        let public_http = match optional(&get, PUBLIC_HTTP)?.as_deref() {
-            None | Some("false") => false,
-            Some("true") => true,
-            _ => return Err(ConfigError::Invalid(PUBLIC_HTTP, Invalid::NotBoolean)),
-        };
-        let udp_loopback = match optional(&get, UDP_LOOPBACK)?.as_deref() {
-            None | Some("false") => false,
-            Some("true") => true,
-            _ => return Err(ConfigError::Invalid(UDP_LOOPBACK, Invalid::NotBoolean)),
-        };
-        let tcp_loopback = match optional(&get, TCP_LOOPBACK)?.as_deref() {
-            None | Some("false") => false,
-            Some("true") => true,
-            _ => return Err(ConfigError::Invalid(TCP_LOOPBACK, Invalid::NotBoolean)),
-        };
-        let ephemeral = match optional(&get, QUIC_EPHEMERAL)?.as_deref() {
-            None | Some("false") => false,
-            Some("true") => true,
-            _ => return Err(ConfigError::Invalid(QUIC_EPHEMERAL, Invalid::NotBoolean)),
-        };
+        let public_http = optional_bool(&get, PUBLIC_HTTP)?;
+        let udp_loopback = optional_bool(&get, UDP_LOOPBACK)?;
+        let tcp_loopback = optional_bool(&get, TCP_LOOPBACK)?;
+        let ephemeral = optional_bool(&get, QUIC_EPHEMERAL)?;
         let tcp_ports = optional(&get, PUBLIC_TCP_PORTS)?;
         let udp_ports = optional(&get, PUBLIC_UDP_PORTS)?;
         let reserved = |listen: SocketAddr| {
@@ -482,6 +466,27 @@ fn optional(
     }
 }
 
+fn optional_bool(
+    get: &impl Fn(&str) -> Option<String>,
+    key: &'static str,
+) -> Result<bool, ConfigError> {
+    match optional(get, key)?.as_deref() {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        _ => Err(ConfigError::Invalid(key, Invalid::NotBoolean)),
+    }
+}
+
+fn resolve_control_socket(
+    get: &impl Fn(&str) -> Option<String>,
+    state_dir: &std::path::Path,
+) -> Result<PathBuf, ConfigError> {
+    match get(CONTROL_SOCKET) {
+        Some(value) => absolute(CONTROL_SOCKET, &value),
+        None => Ok(state_dir.join("control.sock")),
+    }
+}
+
 /// Connector settings. Destinations are never configured here: the connector
 /// resolves only locally approved destinations.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -496,10 +501,7 @@ impl ConnectorConfig {
 
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let state_dir = absolute(STATE_DIR, &required(&get, STATE_DIR)?)?;
-        let control_socket = match get(CONTROL_SOCKET) {
-            Some(value) => absolute(CONTROL_SOCKET, &value)?,
-            None => state_dir.join("control.sock"),
-        };
+        let control_socket = resolve_control_socket(&get, &state_dir)?;
         Ok(Self {
             state_dir,
             control_socket,
@@ -519,10 +521,7 @@ impl ConnectorConfig {
             return Self::from_lookup(get);
         }
         let state_dir = default_state_dir(&get).ok_or(ConfigError::Missing(STATE_DIR))?;
-        let control_socket = match get(CONTROL_SOCKET) {
-            Some(value) => absolute(CONTROL_SOCKET, &value)?,
-            None => state_dir.join("control.sock"),
-        };
+        let control_socket = resolve_control_socket(&get, &state_dir)?;
         Ok(Self {
             state_dir,
             control_socket,
@@ -598,34 +597,11 @@ fn socket(
 }
 
 fn public_key(key: &'static str, value: &str) -> Result<OwnerKeyCommitment, ConfigError> {
-    let invalid = ConfigError::Invalid(key, Invalid::NotPublicKey);
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(invalid);
-    }
-    let mut bytes = [0; 32];
-    for (i, out) in bytes.iter_mut().enumerate() {
-        *out = u8::from_str_radix(&value[2 * i..2 * i + 2], 16).map_err(|_| invalid.clone())?;
-    }
-    Ok(OwnerKeyCommitment::from_bytes(bytes))
+    crate::identity::decode_hex::<32>(value)
+        .map(OwnerKeyCommitment::from_bytes)
+        .ok_or(ConfigError::Invalid(key, Invalid::NotPublicKey))
 }
 
 fn valid_domain(value: &str) -> bool {
-    if value.len() > 253 {
-        return false;
-    }
-    let labels: Vec<&str> = value.split('.').collect();
-    labels.len() >= 2
-        && labels.iter().all(|l| {
-            (1..=63).contains(&l.len())
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
-        // An all-numeric final label would make this an address, not a name.
-        && !labels[labels.len() - 1].bytes().all(|b| b.is_ascii_digit())
+    crate::names::is_fqdn(value)
 }

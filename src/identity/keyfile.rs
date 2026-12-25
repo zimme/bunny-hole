@@ -138,20 +138,24 @@ fn remove_abandoned(dir: &Path) -> Result<(), IdentityError> {
     Ok(())
 }
 
-#[cfg(unix)]
-#[test]
-fn effective_identity_matches_the_kernel_file_owner() {
-    let mut random = [0; 16];
-    getrandom::fill(&mut random).unwrap();
-    let path = std::env::temp_dir().join(crate::identity::hex(&random));
-    let file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&path)
-        .unwrap();
-    fs::remove_file(path).unwrap();
-    assert_eq!(effective_uid(), Some(file.metadata().unwrap().uid()));
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_identity_matches_the_kernel_file_owner() {
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).unwrap();
+        let path = std::env::temp_dir().join(crate::identity::hex(&random));
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(effective_uid(), Some(file.metadata().unwrap().uid()));
+    }
 }
 
 #[cfg(unix)]

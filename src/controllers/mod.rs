@@ -73,20 +73,7 @@ impl RouteDeclaration {
 }
 
 fn valid_hostname(name: &str) -> bool {
-    name.len() <= 253
-        && name.split('.').count() >= 2
-        && !name
-            .rsplit('.')
-            .next()
-            .is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()))
-        && name.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
+    crate::names::is_fqdn(name)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -210,11 +197,7 @@ pub fn operation_id(key: &RouteKey, revision: u64, route: &RouteDeclaration) -> 
     hash.update(revision.to_be_bytes());
     hash.update(serde_json::to_vec(route).unwrap_or_default());
     let digest = hash.finalize();
-    let id = digest[..16]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    format!("op_{id}")
+    format!("op_{}", crate::identity::hex(&digest[..16]))
 }
 
 impl ControllerCommand {
@@ -613,11 +596,9 @@ impl Reconciler {
                 .cloned()
                 .collect();
             for key in absent {
-                let old = self
-                    .applied
-                    .get(&key)
-                    .expect("key came from applied map")
-                    .clone();
+                let Some(old) = self.applied.get(&key).cloned() else {
+                    continue;
+                };
                 match executor.remove(&old) {
                     Ok(()) => {
                         self.applied.remove(&key);

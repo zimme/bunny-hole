@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use carrothole::controllers::{
     Adapter, ApplyState, Binding, Condition, ControllerCommand, Executor, PrivateRoutes,
     Reconciler, RouteDeclaration, RouteKey, Snapshot, compose, kubernetes,

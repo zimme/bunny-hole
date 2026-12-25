@@ -24,12 +24,167 @@ async fn paired_device_uses_signed_ephemeral_bundle_for_wss_sessions() {
 
 #[tokio::test]
 async fn auto_connector_falls_back_to_wss_when_quic_is_unreachable() {
-    exercise_connector_pref(
-        true,
-        crate::identity::descriptor::Transport::Wss,
-        connector::TransportPreference::Auto,
+    let mut random = [0; 12];
+    getrandom::fill(&mut random).unwrap();
+    let dir = std::env::temp_dir().join(hex(&random));
+    let state = dir.join("client");
+    let name = "carrothole.example.test";
+    let discovery = Discovery::parse("example.test").unwrap();
+    let cert = rcgen::generate_simple_self_signed(vec![name.to_owned()]).unwrap();
+    let der = cert.cert.der().clone();
+    let mut roots = RootCertStore::empty();
+    roots.add(der.clone()).unwrap();
+    let tls =
+        crate::tls_config::server(&[der], &cert.signing_key.serialize_der(), b"http/1.1").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = Some(listener.local_addr().unwrap());
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = backend.local_addr().unwrap();
+    drop(backend);
+    let gateway = tokio::spawn(async move {
+        let acceptor = TlsAcceptor::from(Arc::new(tls));
+        while let Ok((socket, _)) = listener.accept().await {
+            let tls = acceptor.clone();
+            tokio::spawn(async move {
+                if let Ok(mut stream) = tls.accept(socket).await {
+                    let mut origin = TcpStream::connect(target).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut origin).await;
+                }
+            });
+        }
+    });
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let direct = udp.local_addr().unwrap();
+    drop(udp);
+    let app_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let app_listen = app_listener.local_addr().unwrap();
+    drop(app_listener);
+    let owner_id = HostIdentity::from_seed(&zeroize::Zeroizing::new([7; SEED_LEN])).unwrap();
+    let owner_key = OwnerKeyCommitment::from_public_key(&owner_id.public_key());
+    let config = HostConfig {
+        domain: "example.test".into(),
+        quic: Some(crate::config::QuicHostConfig {
+            tcp: crate::config::PortExposure::Loopback,
+            udp: crate::config::PortExposure::Loopback,
+            listen: direct,
+            credentials: crate::config::QuicCredentials::Ephemeral,
+            authority: format!("quic.example.test:{}", direct.port()),
+        }),
+        trusted_http_zone: None,
+        integrated: None,
+        provision_public_key: None,
+        state_dir: dir.join("host"),
+        management_listen: target,
+        application_listen: app_listen,
+        public_http: false,
+        websocket_hosts: Default::default(),
+        owner_public_key: owner_key,
+    };
+    let host = tokio::spawn(server::run(config.clone()));
+    for _ in 0..50 {
+        if TcpStream::connect(target).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (_, _) = pair(
+        &discovery,
+        &state,
+        "auto-test",
+        |_, _| true,
+        roots.clone(),
+        address,
     )
-    .await;
+    .await
+    .unwrap();
+    let (pin, id, key) = status::registration(&state).unwrap();
+    host.abort();
+    let _ = host.await;
+    {
+        use crate::identity::{OfflineOwnerProof, VerifiedStatusQuery, status_request_message};
+        use crate::owner::{ObjectDigest, OwnerAction, OwnerAuthority, RelyingParty};
+        let mut stored = crate::store::open_host_state(
+            &config.state_dir,
+            &mut OsEntropy,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let owner = OwnerAuthority::bootstrap(
+            &mut stored.store,
+            owner_key,
+            RelyingParty::for_management_host("carrothole.example.test").unwrap(),
+            now,
+        )
+        .unwrap()
+        .0;
+        let device = key.public_key();
+        let sig = key.sign(&status_request_message(&pin.host_key, &device, &id, now));
+        let query =
+            VerifiedStatusQuery::verify(&pin.host_key, device.as_bytes(), id, now, &sig, now)
+                .unwrap();
+        let view = stored.store.device_enrollment_status(&query, now).unwrap();
+        let cmd = owner
+            .begin_key_command(
+                &mut stored.store,
+                OwnerAction::ApproveEnrollment,
+                ObjectDigest::enrollment(&view),
+                0,
+                now,
+                &mut OsEntropy,
+            )
+            .unwrap();
+        let proof = OfflineOwnerProof {
+            public_key: owner_id.public_key(),
+            signature: owner_id.sign(&cmd.message(&pin.host_key)),
+        };
+        let proof = owner
+            .finish_key_command(&mut stored.store, &cmd.ceremony, &proof, now)
+            .unwrap();
+        stored.store.approve_device(proof, &id, now).unwrap();
+    }
+    let host = tokio::spawn(server::run(config.clone()));
+    for _ in 0..50 {
+        if TcpStream::connect(target).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let local = crate::config::ConnectorConfig {
+        state_dir: state.clone(),
+        control_socket: state.join("auto.sock"),
+    };
+    let client_state = local.clone();
+    let management_roots = roots.clone();
+    let connector = tokio::spawn(async move {
+        connector::run_at_preference(
+            &client_state,
+            connector::TrustSource::Discovery(management_roots, address),
+            address,
+            connector::TransportPreference::Auto,
+            move |chosen| {
+                let _ = ready_tx.send(chosen);
+            },
+        )
+        .await
+    });
+    let chosen = timeout(Duration::from_secs(10), ready_rx)
+        .await
+        .expect("auto connector did not become ready")
+        .expect("auto connector exited early");
+    assert_eq!(chosen, crate::identity::descriptor::Transport::Wss);
+    assert!(list_tunnels(&local).await.unwrap().is_empty());
+    connector.abort();
+    let _ = connector.await;
+    host.abort();
+    let _ = host.await;
+    gateway.abort();
+    let _ = gateway.await;
+    let _ = fs::remove_dir_all(dir);
 }
 
 async fn exercise_connector(discover: bool, transport: crate::identity::descriptor::Transport) {

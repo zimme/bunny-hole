@@ -1,5 +1,6 @@
 //! A04 behavior: durable grants, route requests and owner approvals. Synthetic owner
 //! keys and passkeys, deterministic entropy, a fake clock and temporary databases.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
 use std::net::SocketAddr;

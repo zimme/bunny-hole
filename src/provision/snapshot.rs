@@ -30,6 +30,10 @@ pub fn snapshot_request(
     now: u64,
 ) -> Vec<u8> {
     let signature = key.sign(&request_bytes(host, &nonce, now));
+    #[expect(
+        clippy::expect_used,
+        reason = "Poll contains only infallible hex strings and u64"
+    )]
     serde_json::to_vec(&Poll {
         public_key: hex(key.public_key().as_bytes()),
         nonce: hex(&nonce),

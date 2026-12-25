@@ -277,11 +277,10 @@ pub(super) fn policy_error(failure: PolicyError) -> Output {
 }
 
 fn rotated(mut result: Output, token: Option<SessionToken>, remaining: u64) -> Output {
-    if let Some(token) = token {
-        result.headers_mut().insert(
-            header::SET_COOKIE,
-            session_cookie(&token, remaining).parse().unwrap(),
-        );
+    if let Some(token) = token
+        && let Ok(value) = header::HeaderValue::from_str(&session_cookie(&token, remaining))
+    {
+        result.headers_mut().insert(header::SET_COOKIE, value);
     }
     result
 }
@@ -424,15 +423,16 @@ pub(super) async fn handle(site: &Management, req: Request<Incoming>) -> Output 
                     now,
                 )
             } else if path == LIST {
+                let Some(query) = query else {
+                    return invalid();
+                };
                 match pages.lock() {
-                    Ok(mut pages) => {
-                        pages.page(query.expect("enrollment list query"), &suggestions, || {
-                            store
-                                .dashboard_enrollments(&checked.session, now, ITEMS + 1)
-                                .ok()
-                                .and_then(|items| device_summaries(store, &items, now))
-                        })
-                    }
+                    Ok(mut pages) => pages.page(query, &suggestions, || {
+                        store
+                            .dashboard_enrollments(&checked.session, now, ITEMS + 1)
+                            .ok()
+                            .and_then(|items| device_summaries(store, &items, now))
+                    }),
                     Err(_) => internal(),
                 }
             } else if route_list {

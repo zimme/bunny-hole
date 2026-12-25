@@ -167,17 +167,34 @@ async fn handle(
     mut req: Request<Incoming>,
     management: Option<&Management>,
 ) -> Response<Full<Bytes>> {
-    let reply = |status, mime, body| {
-        Response::builder()
-            .status(status)
-            .header(header::CACHE_CONTROL, "no-store")
-            .header(header::CONTENT_TYPE, mime)
-            .header("x-content-type-options", "nosniff")
-            .header("referrer-policy","no-referrer")
-            .header("x-frame-options","DENY")
-            .header("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-            .body(Full::new(body))
-            .unwrap()
+    let reply = |status, mime: &'static str, body: Bytes| {
+        let mut res = Response::new(Full::new(body));
+        *res.status_mut() = status;
+        let headers = res.headers_mut();
+        headers.insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(mime));
+        headers.insert(
+            header::HeaderName::from_static("x-content-type-options"),
+            header::HeaderValue::from_static("nosniff"),
+        );
+        headers.insert(
+            header::HeaderName::from_static("referrer-policy"),
+            header::HeaderValue::from_static("no-referrer"),
+        );
+        headers.insert(
+            header::HeaderName::from_static("x-frame-options"),
+            header::HeaderValue::from_static("DENY"),
+        );
+        headers.insert(
+            header::HeaderName::from_static("content-security-policy"),
+            header::HeaderValue::from_static(
+                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            ),
+        );
+        res
     };
     let missing = || reply(StatusCode::NOT_FOUND, "text/plain", Bytes::new());
     let Some(site) = management else {

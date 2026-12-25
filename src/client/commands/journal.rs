@@ -173,62 +173,67 @@ impl LocalRoutes {
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn journal_requires_matching_pairing_private_file_and_explicit_start() {
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
     use std::os::unix::fs::PermissionsExt;
-    let mut random = [0; 16];
-    getrandom::fill(&mut random).unwrap();
-    let dir = std::env::temp_dir().join(crate::identity::hex(&random));
-    std::fs::create_dir(&dir).unwrap();
-    let management = "https://carrothole.example.test";
-    let open = |owner: &str| LocalRoutes::open(&dir, management, owner.to_string());
-    let mut saved = open("first").unwrap();
-    let id = RequestId::from_bytes([1; 16]);
-    for (id, persistent, private_ip) in [
-        (id, true, None),
-        (RequestId::from_bytes([2; 16]), false, None),
-        (
-            RequestId::from_bytes([3; 16]),
-            true,
-            Some("10.2.0.5".parse().unwrap()),
-        ),
-    ] {
-        let command = Command::TcpV1 {
-            private_ip,
-            local: Port::new(3000).unwrap(),
-            public: Port::new(31001),
-            persistent,
-            operation: "fixture".into(),
-        };
-        let route = LocalRoute::new(&command, &id.to_string(), "tcp/31001", management).unwrap();
-        saved.routes.insert(id, route);
+
+    #[test]
+    fn journal_requires_matching_pairing_private_file_and_explicit_start() {
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).unwrap();
+        let dir = std::env::temp_dir().join(crate::identity::hex(&random));
+        std::fs::create_dir(&dir).unwrap();
+        let management = "https://carrothole.example.test";
+        let open = |owner: &str| LocalRoutes::open(&dir, management, owner.to_string());
+        let mut saved = open("first").unwrap();
+        let id = RequestId::from_bytes([1; 16]);
+        for (id, persistent, private_ip) in [
+            (id, true, None),
+            (RequestId::from_bytes([2; 16]), false, None),
+            (
+                RequestId::from_bytes([3; 16]),
+                true,
+                Some("10.2.0.5".parse().unwrap()),
+            ),
+        ] {
+            let command = Command::TcpV1 {
+                private_ip,
+                local: Port::new(3000).unwrap(),
+                public: Port::new(31001),
+                persistent,
+                operation: "fixture".into(),
+            };
+            let route =
+                LocalRoute::new(&command, &id.to_string(), "tcp/31001", management).unwrap();
+            saved.routes.insert(id, route);
+        }
+        let assigned = saved.assign_number(id);
+        assert_eq!(assigned, 1);
+        saved.save().unwrap();
+        assert!(open("replacement").is_err());
+        let mut loaded = open("first").unwrap();
+        assert_eq!(loaded.routes.len(), 1);
+        assert_eq!(loaded.number_of(&id), Some(1));
+        assert!(!loaded.routes[&id].resume);
+        loaded.routes.get_mut(&id).unwrap().resume = true;
+        loaded.save().unwrap();
+        let reopened = open("first").unwrap();
+        assert!(reopened.routes[&id].resume);
+        assert_eq!(reopened.number_of(&id), Some(1));
+        let mut cleared = reopened;
+        cleared.routes.remove(&id);
+        cleared.forget_number(&id);
+        cleared.save().unwrap();
+        let after_delete = open("first").unwrap();
+        assert!(after_delete.routes.is_empty());
+        assert_eq!(after_delete.next_number, 2);
+        let path = dir.join(NAME);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(open("first").is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&path, b"{").unwrap();
+        assert!(open("first").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
-    let assigned = saved.assign_number(id);
-    assert_eq!(assigned, 1);
-    saved.save().unwrap();
-    assert!(open("replacement").is_err());
-    let mut loaded = open("first").unwrap();
-    assert_eq!(loaded.routes.len(), 1);
-    assert_eq!(loaded.number_of(&id), Some(1));
-    assert!(!loaded.routes[&id].resume);
-    loaded.routes.get_mut(&id).unwrap().resume = true;
-    loaded.save().unwrap();
-    let reopened = open("first").unwrap();
-    assert!(reopened.routes[&id].resume);
-    assert_eq!(reopened.number_of(&id), Some(1));
-    let mut cleared = reopened;
-    cleared.routes.remove(&id);
-    cleared.forget_number(&id);
-    cleared.save().unwrap();
-    let after_delete = open("first").unwrap();
-    assert!(after_delete.routes.is_empty());
-    assert_eq!(after_delete.next_number, 2);
-    let path = dir.join(NAME);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(open("first").is_err());
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::fs::write(&path, b"{").unwrap();
-    assert!(open("first").is_err());
-    std::fs::remove_dir_all(dir).unwrap();
 }

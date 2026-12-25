@@ -92,34 +92,27 @@ Treat that proof as secret and use it only in the matching dashboard ceremony. T
 enrollment phrases and host fingerprints as pairing information; do not put them in logs
 or public tickets. See docs/development.md for runtime, transport and host provisioning.";
 
+fn load_config(json_mode: bool, err_msg: &str) -> Result<carrothole::config::ConnectorConfig, ()> {
+    carrothole::config::ConnectorConfig::from_lookup_or_default(|k| std::env::var(k).ok()).map_err(
+        |_| {
+            emit_error(json_mode, err_msg);
+        },
+    )
+}
+
 fn format_tunnels(tunnels: &[carrothole::client::TunnelSummary]) -> String {
     if tunnels.is_empty() {
         return "No active tunnels.".to_owned();
     }
-    let num_w = tunnels
-        .iter()
-        .map(|t| t.number.to_string().len())
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let state_w = tunnels
-        .iter()
-        .map(|t| t.state.len())
-        .max()
-        .unwrap_or(5)
-        .max(5);
-    let pub_w = tunnels
-        .iter()
-        .map(|t| t.binding.len())
-        .max()
-        .unwrap_or(6)
-        .max(6);
-    let local_w = tunnels
-        .iter()
-        .map(|t| t.local.len())
-        .max()
-        .unwrap_or(5)
-        .max(5);
+    let (num_w, state_w, pub_w, local_w) =
+        tunnels.iter().fold((1, 5, 6, 5), |(nw, sw, pw, lw), t| {
+            (
+                nw.max(t.number.to_string().len()),
+                sw.max(t.state.len()),
+                pw.max(t.binding.len()),
+                lw.max(t.local.len()),
+            )
+        });
     let mut out = format!(
         "{:<num_w$}  {:<state_w$}  {:<pub_w$}  {:<local_w$}  ID",
         "#", "STATE", "PUBLIC", "LOCAL"
@@ -172,10 +165,10 @@ async fn main() -> ExitCode {
         | ["connector", "--wss"]
         | ["connector", "--quic"]
         | ["connector", "--trust-cert", _] => {
-            let Ok(config) = carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
-                std::env::var(k).ok()
-            }) else {
-                eprintln!("carrothole: connector requires a private absolute CARROTHOLE_STATE_DIR");
+            let Ok(config) = load_config(
+                false,
+                "connector requires a private absolute CARROTHOLE_STATE_DIR",
+            ) else {
                 return ExitCode::from(78);
             };
             let ready = |transport: carrothole::identity::descriptor::Transport| {
@@ -216,10 +209,8 @@ async fn main() -> ExitCode {
         ["owner-init"] | ["owner-init", "--json"] | ["--json", "owner-init"] => {
             use carrothole::client::bootstrap;
             let json_mode = args.contains(&"--json");
-            let Ok(config) = carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
-                std::env::var(k).ok()
-            }) else {
-                emit_error(json_mode, "set a private absolute CARROTHOLE_STATE_DIR");
+            let Ok(config) = load_config(json_mode, "set a private absolute CARROTHOLE_STATE_DIR")
+            else {
                 return ExitCode::from(78);
             };
             match bootstrap::initialize(&config.state_dir) {
@@ -236,10 +227,8 @@ async fn main() -> ExitCode {
         ["owner-passkey"] => {
             use carrothole::client::bootstrap;
             use std::io::{BufRead, IsTerminal, Read};
-            let Ok(config) = carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
-                std::env::var(k).ok()
-            }) else {
-                eprintln!("carrothole: set a private absolute CARROTHOLE_STATE_DIR");
+            let Ok(config) = load_config(false, "set a private absolute CARROTHOLE_STATE_DIR")
+            else {
                 return ExitCode::from(78);
             };
             let input = std::io::stdin();
@@ -281,15 +270,10 @@ async fn main() -> ExitCode {
                 }
                 Ok(parsed) => match parsed.intent {
                     Intent::Login { discovery, label } => {
-                        let Ok(config) =
-                            carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
-                                std::env::var(k).ok()
-                            })
-                        else {
-                            emit_error(
-                                parsed.json,
-                                "login requires a private absolute CARROTHOLE_STATE_DIR",
-                            );
+                        let Ok(config) = load_config(
+                            parsed.json,
+                            "login requires a private absolute CARROTHOLE_STATE_DIR",
+                        ) else {
                             return ExitCode::from(78);
                         };
                         match carrothole::client::login(
@@ -325,15 +309,10 @@ async fn main() -> ExitCode {
                         }
                     }
                     Intent::List => {
-                        let Ok(config) =
-                            carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
-                                std::env::var(k).ok()
-                            })
-                        else {
-                            emit_error(
-                                parsed.json,
-                                "connector unavailable without CARROTHOLE_STATE_DIR",
-                            );
+                        let Ok(config) = load_config(
+                            parsed.json,
+                            "connector unavailable without CARROTHOLE_STATE_DIR",
+                        ) else {
                             return ExitCode::from(69);
                         };
                         match carrothole::client::list_tunnels(&config).await {
@@ -348,15 +327,10 @@ async fn main() -> ExitCode {
                         }
                     }
                     Intent::Status => {
-                        let Ok(config) =
-                            carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
-                                std::env::var(k).ok()
-                            })
-                        else {
-                            emit_error(
-                                parsed.json,
-                                "enrollment status unavailable without CARROTHOLE_STATE_DIR",
-                            );
+                        let Ok(config) = load_config(
+                            parsed.json,
+                            "enrollment status unavailable without CARROTHOLE_STATE_DIR",
+                        ) else {
                             return ExitCode::from(69);
                         };
                         match carrothole::client::status(&config.state_dir).await {
@@ -391,15 +365,10 @@ async fn main() -> ExitCode {
                         }
                     }
                     Intent::StopAll => {
-                        let Ok(config) =
-                            carrothole::config::ConnectorConfig::from_lookup_or_default(|k| {
-                                std::env::var(k).ok()
-                            })
-                        else {
-                            emit_error(
-                                parsed.json,
-                                "connector unavailable without CARROTHOLE_STATE_DIR",
-                            );
+                        let Ok(config) = load_config(
+                            parsed.json,
+                            "connector unavailable without CARROTHOLE_STATE_DIR",
+                        ) else {
                             return ExitCode::from(69);
                         };
                         let tunnels = match carrothole::client::list_tunnels(&config).await {

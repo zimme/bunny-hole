@@ -100,12 +100,7 @@ pub(super) fn registration_with_label(
 }
 
 pub async fn status(state: &Path) -> Result<(EnrollmentId, &'static str), &'static str> {
-    query(
-        state,
-        RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
-        None,
-    )
-    .await
+    query(state, crate::tls_config::webpki_roots(), None).await
 }
 
 pub(super) async fn query(

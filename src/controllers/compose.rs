@@ -315,13 +315,8 @@ fn parse_port(text: &str) -> Result<NonZeroU16, Error> {
     NonZeroU16::new(port).ok_or(Error::InvalidRoute)
 }
 fn valid_label(text: &str) -> bool {
-    (1..=63).contains(&text.len())
-        && !text.starts_with('-')
-        && !text.ends_with('-')
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    crate::names::is_dns_label(text)
 }
 fn valid_zone(text: &str) -> bool {
-    text.split('.').count() >= 2 && text.split('.').all(valid_label)
+    crate::names::is_fqdn(text)
 }

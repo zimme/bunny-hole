@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use carrothole::{Consent, Decision, Device, Endpoint, Route};
 
 const KEY: [u8; 32] = [7; 32];

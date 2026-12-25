@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use carrothole::Endpoint;
 use carrothole::transport::*;
 use std::io::Read;

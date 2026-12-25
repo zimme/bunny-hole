@@ -203,11 +203,12 @@ impl PublicKey {
     /// (empty context, FIPS 204) must accept their respective signature slices.
     pub fn verify(&self, message: &[u8], signature: &Signature) -> bool {
         let sig = signature.as_bytes();
-        let ed_bytes: &[u8; ED25519_PUBLIC_KEY_LEN] = self.0[..ED25519_PUBLIC_KEY_LEN]
-            .try_into()
-            .expect("32 bytes");
-        let ed_sig_bytes: &[u8; ED25519_SIGNATURE_LEN] =
-            sig[..ED25519_SIGNATURE_LEN].try_into().expect("64 bytes");
+        let (Ok(ed_bytes), Ok(ed_sig_bytes)) = (
+            <&[u8; ED25519_PUBLIC_KEY_LEN]>::try_from(&self.0[..ED25519_PUBLIC_KEY_LEN]),
+            <&[u8; ED25519_SIGNATURE_LEN]>::try_from(&sig[..ED25519_SIGNATURE_LEN]),
+        ) else {
+            return false;
+        };
         let ed_ok = Ed25519VerifyingKey::from_bytes(ed_bytes)
             .map(|key| {
                 key.verify_strict(message, &Ed25519Signature::from_bytes(ed_sig_bytes))
@@ -334,6 +335,10 @@ pub struct HostIdentity {
 }
 
 impl HostIdentity {
+    #[expect(
+        clippy::expect_used,
+        reason = "SEED_LEN is 64 bytes (32 Ed25519 + 32 ML-DSA-65)"
+    )]
     pub fn from_seed(seed: &Zeroizing<[u8; SEED_LEN]>) -> Result<Self, KeyError> {
         let ed_seed: &[u8; 32] = seed[..32].try_into().expect("32 bytes");
         let mldsa_seed_bytes: &[u8; 32] = seed[32..].try_into().expect("32 bytes");
@@ -365,6 +370,10 @@ impl HostIdentity {
         let mut out = Box::new([0u8; SIGNATURE_LEN]);
         let ed_sig = self.ed25519.sign(message);
         out[..ED25519_SIGNATURE_LEN].copy_from_slice(&ed_sig.to_bytes());
+        #[expect(
+            clippy::expect_used,
+            reason = "empty context is guaranteed valid for ML-DSA-65 (FIPS 204)"
+        )]
         let mldsa_sig = self
             .mldsa
             .expanded_key()
@@ -497,21 +506,7 @@ impl EnrollmentId {
 
     pub fn parse(text: &str) -> Option<Self> {
         let digits = text.strip_prefix("enr_")?;
-        if digits.len() != 32 {
-            return None;
-        }
-        let mut id = [0; 16];
-        for (i, out) in id.iter_mut().enumerate() {
-            let pair = digits.get(2 * i..2 * i + 2)?;
-            if !pair
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
-                return None;
-            }
-            *out = u8::from_str_radix(pair, 16).ok()?;
-        }
-        Some(Self(id))
+        decode_hex::<16>(digits).map(Self)
     }
 
     pub fn as_bytes(&self) -> &[u8; 16] {
@@ -617,6 +612,10 @@ fn fresh(issued_at: u64, now: u64) -> Result<(), RequestError> {
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "protocol transcript fields are bounded well below u16::MAX"
+)]
 pub(crate) fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     let len = u16::try_from(bytes.len()).expect("bounded field");
     out.extend_from_slice(&len.to_be_bytes());
@@ -624,7 +623,13 @@ pub(crate) fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const TABLE: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(TABLE[(b >> 4) as usize] as char);
+        out.push(TABLE[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 pub(crate) fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {

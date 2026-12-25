@@ -166,14 +166,9 @@ fn discover_inventory_by_kind(
 
 fn valid_namespace_scope(namespaces: &BTreeSet<String>) -> bool {
     (1..=16).contains(&namespaces.len())
-        && namespaces.iter().all(|name| {
-            (1..=63).contains(&name.len())
-                && !name.starts_with('-')
-                && !name.ends_with('-')
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
+        && namespaces
+            .iter()
+            .all(|name| crate::names::is_dns_label(name))
 }
 
 fn resource_identity(item: &Value, cluster_scoped: bool) -> Option<(&str, &str)> {

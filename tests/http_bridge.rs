@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use carrothole::http_bridge::{HttpLimits, HttpRoute, OriginScheme, bridge_http1};
 use carrothole::quic::cancel_pair;
 use carrothole::stream::ReliableStream;

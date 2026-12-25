@@ -1,6 +1,7 @@
 //! A03 behavior: owner key bootstrap, purpose-separated proofs, one-use challenges,
 //! WebAuthn ceremonies, owner sessions and verified owner commands. Synthetic
 //! authenticators, a fake clock, deterministic entropy and temporary directories.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;

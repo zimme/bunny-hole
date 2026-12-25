@@ -871,6 +871,32 @@ fn finish_renewal(
     }
 }
 
+fn resolve_ipc_command(
+    command: IpcCommand,
+    routes: &mut LocalRoutes,
+    registry: &super::relay::Registry,
+) -> Result<Command, IpcReply> {
+    let (number, wrap): (NonZeroU64, fn(String) -> Command) = match command {
+        IpcCommand::Wire(cmd) => return Ok(cmd),
+        IpcCommand::List => {
+            return Err(IpcReply::List {
+                tunnels: routes.list(registry),
+            });
+        }
+        IpcCommand::StartByNumber { number } => (number, |request| Command::StartV1 { request }),
+        IpcCommand::QueryByNumber { number } => (number, |request| Command::QueryV1 { request }),
+        IpcCommand::ReleaseByNumber { number } => {
+            (number, |request| Command::ReleaseV1 { request })
+        }
+    };
+    let Some(id) = routes.resolve_number(number.get(), registry) else {
+        return Err(IpcReply::UnknownTunnel {
+            number: number.get(),
+        });
+    };
+    Ok(wrap(id.to_string()))
+}
+
 async fn relay_call(
     session: &impl ReliableSession,
     registry: &super::relay::Registry,
@@ -881,46 +907,12 @@ async fn relay_call(
     if call.reply.is_closed() {
         return;
     }
-    let command = match call.command {
-        IpcCommand::List => {
-            let tunnels = routes.list(registry);
-            let _ = call.reply.send(IpcReply::List { tunnels });
+    let command = match resolve_ipc_command(call.command, routes, registry) {
+        Ok(cmd) => cmd,
+        Err(reply) => {
+            let _ = call.reply.send(reply);
             return;
         }
-        IpcCommand::StartByNumber { number } => {
-            let Some(id) = routes.resolve_number(number.get(), registry) else {
-                let _ = call.reply.send(IpcReply::UnknownTunnel {
-                    number: number.get(),
-                });
-                return;
-            };
-            Command::StartV1 {
-                request: id.to_string(),
-            }
-        }
-        IpcCommand::QueryByNumber { number } => {
-            let Some(id) = routes.resolve_number(number.get(), registry) else {
-                let _ = call.reply.send(IpcReply::UnknownTunnel {
-                    number: number.get(),
-                });
-                return;
-            };
-            Command::QueryV1 {
-                request: id.to_string(),
-            }
-        }
-        IpcCommand::ReleaseByNumber { number } => {
-            let Some(id) = routes.resolve_number(number.get(), registry) else {
-                let _ = call.reply.send(IpcReply::UnknownTunnel {
-                    number: number.get(),
-                });
-                return;
-            };
-            Command::ReleaseV1 {
-                request: id.to_string(),
-            }
-        }
-        IpcCommand::Wire(cmd) => cmd,
     };
     if matches!(
         command,
@@ -1530,6 +1522,13 @@ pub struct CommandOutcome {
     pub message: String,
 }
 
+fn format_tunnel_message(number: Option<u64>, request: &str, detail: String) -> String {
+    match number {
+        Some(n) => format!("#{n} {detail} ({request})"),
+        None => format!("{request} {detail}"),
+    }
+}
+
 fn outcome_from_reply(reply: Reply, number: Option<u64>) -> Result<CommandOutcome, &'static str> {
     match reply {
         Reply::ServingV1 {
@@ -1538,43 +1537,22 @@ fn outcome_from_reply(reply: Reply, number: Option<u64>) -> Result<CommandOutcom
             publication,
             ..
         } if RequestId::parse(&request).is_some() && Hostname::parse(&hostname).is_ok() => {
-            let (ok, state, pub_state, message) = match publication {
-                None => (
-                    true,
-                    "serving",
-                    Some("ready"),
-                    match number {
-                        Some(n) => format!("#{n} serving {hostname} ({request})"),
-                        None => format!("{request} serving {hostname}"),
-                    },
-                ),
+            let (ok, state, pub_state, detail) = match publication {
+                None => (true, "serving", "ready", format!("serving {hostname}")),
                 Some(Publication::Pending) => (
                     true,
                     "publishing",
-                    Some("pending"),
-                    match number {
-                        Some(n) => {
-                            format!(
-                                "#{n} publishing {hostname} (DNS and HTTPS pending) ({request})"
-                            )
-                        }
-                        None => format!("{request} publishing {hostname} (DNS and HTTPS pending)"),
-                    },
+                    "pending",
+                    format!("publishing {hostname} (DNS and HTTPS pending)"),
                 ),
                 Some(Publication::Blocked) => (
                     false,
                     "blocked",
-                    Some("blocked"),
-                    match number {
-                        Some(n) => format!(
-                            "#{n} blocked {hostname} (check DNS and Pull Zone ownership) ({request})"
-                        ),
-                        None => format!(
-                            "{request} blocked {hostname} (check DNS and Pull Zone ownership)"
-                        ),
-                    },
+                    "blocked",
+                    format!("blocked {hostname} (check DNS and Pull Zone ownership)"),
                 ),
             };
+            let message = format_tunnel_message(number, &request, detail);
             Ok(CommandOutcome {
                 ok,
                 number,
@@ -1584,44 +1562,44 @@ fn outcome_from_reply(reply: Reply, number: Option<u64>) -> Result<CommandOutcom
                 hostname: Some(hostname),
                 public_port: None,
                 protocol: Some("http".to_owned()),
-                publication: pub_state.map(str::to_owned),
+                publication: Some(pub_state.to_owned()),
                 message,
             })
         }
         Reply::ListeningV1 {
-            request, public, ..
-        } if RequestId::parse(&request).is_some() => Ok(CommandOutcome {
-            ok: true,
-            number,
-            request_id: Some(request.clone()),
-            state: "listening".to_owned(),
-            binding: Some(format!("tcp/{public}")),
-            hostname: None,
-            public_port: Some(public.get()),
-            protocol: Some("tcp".to_owned()),
-            publication: None,
-            message: match number {
-                Some(n) => format!("#{n} listening on host TCP port {public} ({request})"),
-                None => format!("{request} listening on host TCP port {public}"),
-            },
-        }),
-        Reply::DatagramV1 {
-            request, public, ..
-        } if RequestId::parse(&request).is_some() => Ok(CommandOutcome {
-            ok: true,
-            number,
-            request_id: Some(request.clone()),
-            state: "listening".to_owned(),
-            binding: Some(format!("udp/{public}")),
-            hostname: None,
-            public_port: Some(public.get()),
-            protocol: Some("udp".to_owned()),
-            publication: None,
-            message: match number {
-                Some(n) => format!("#{n} listening on host UDP port {public} ({request})"),
-                None => format!("{request} listening on host UDP port {public}"),
-            },
-        }),
+            ref request,
+            public,
+            ..
+        }
+        | Reply::DatagramV1 {
+            ref request,
+            public,
+            ..
+        } if RequestId::parse(request).is_some() => {
+            let is_udp = matches!(reply, Reply::DatagramV1 { .. });
+            let (proto, upper) = if is_udp {
+                ("udp", "UDP")
+            } else {
+                ("tcp", "TCP")
+            };
+            let message = format_tunnel_message(
+                number,
+                request,
+                format!("listening on host {upper} port {public}"),
+            );
+            Ok(CommandOutcome {
+                ok: true,
+                number,
+                request_id: Some(request.clone()),
+                state: "listening".to_owned(),
+                binding: Some(format!("{proto}/{public}")),
+                hostname: None,
+                public_port: Some(public.get()),
+                protocol: Some(proto.to_owned()),
+                publication: None,
+                message,
+            })
+        }
         Reply::RequestV1 {
             request,
             binding,
@@ -1638,10 +1616,7 @@ fn outcome_from_reply(reply: Reply, number: Option<u64>) -> Result<CommandOutcom
                 status,
                 Decision::Denied | Decision::Expired | Decision::Revoked
             );
-            let message = match number {
-                Some(n) => format!("#{n} {binding} {status:?} ({request})"),
-                None => format!("{request} {binding} {status:?}"),
-            };
+            let message = format_tunnel_message(number, &request, format!("{binding} {status:?}"));
             Ok(CommandOutcome {
                 ok,
                 number,

@@ -1,5 +1,6 @@
 //! R02 behavior tests: real loopback QUIC with generated ephemeral certificates. No
 //! network, DNS, Compose or Bunny credentials. A05 is replaced by synthetic admissions.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use carrothole::Endpoint;
 use carrothole::quic::{

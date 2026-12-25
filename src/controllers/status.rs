@@ -333,16 +333,7 @@ fn parent_status(
 }
 
 fn valid_name(name: &str, limit: usize) -> bool {
-    !name.is_empty()
-        && name.len() <= limit
-        && name.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
+    crate::names::is_k8s_subdomain(name, limit)
 }
 
 fn valid_token(token: &str) -> bool {

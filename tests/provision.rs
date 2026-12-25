@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use carrothole::identity::{HostIdentity, SEED_LEN};
 use carrothole::provision::{
     Authority, Error, Intent, Ledger, Observation, Operation, Outcome, Provider, ProviderError,

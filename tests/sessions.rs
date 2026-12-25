@@ -1,6 +1,7 @@
 //! A05 behavior: authenticated connector sessions over real loopback QUIC (R02) with
 //! generated certificates, a temporary SQLite store, synthetic owner and device keys
 //! and a fake policy clock. No network, DNS, Compose or credentials.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};

@@ -313,13 +313,7 @@ fn parse_port(value: &str) -> Result<NonZeroU16, ParseError> {
 }
 
 fn valid_label(label: &str) -> bool {
-    let bytes = label.as_bytes();
-    (1..=63).contains(&bytes.len())
-        && bytes[0] != b'-'
-        && bytes[bytes.len() - 1] != b'-'
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+    crate::names::is_dns_label(label)
 }
 
 #[cfg(test)]

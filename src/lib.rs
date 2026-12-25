@@ -25,6 +25,7 @@ pub mod udp;
 pub mod wss;
 
 pub(crate) mod fs_private;
+pub(crate) mod names;
 mod shutdown;
 mod tls_config;
 

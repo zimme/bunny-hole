@@ -1,5 +1,6 @@
 //! A02 behavior: host bootstrap, signed discovery descriptor and pending enrollment.
 //! Synthetic keys, a fake clock, deterministic entropy and temporary directories only.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};

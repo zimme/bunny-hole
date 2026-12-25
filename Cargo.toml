@@ -17,6 +17,14 @@ path = "src/bin/carrothole.rs"
 name = "carrothole-host"
 path = "src/bin/carrothole-host.rs"
 
+[[bin]]
+name = "carrothole-controller"
+path = "src/bin/carrothole-controller.rs"
+
+[[bin]]
+name = "carrothole-provision"
+path = "src/bin/carrothole-provision.rs"
+
 # Every addition needs a reviewed entry in the dependency
 # inventory in docs/development.md. Git, path and wildcard requirements are
 # rejected by scripts/check-delivery.sh.
@@ -57,3 +65,14 @@ rustix = { version = "1.1.6", default-features = false, features = ["process"] }
 # Builds the small-order-R signature vector that strict verification must reject.
 curve25519-dalek = { version = "5.1.0", default-features = false }
 tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt", "io-util", "time", "sync", "net", "test-util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

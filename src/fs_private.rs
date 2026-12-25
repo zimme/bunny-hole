@@ -72,7 +72,7 @@ mod imp {
     pub(crate) fn write_private_atomic(dir: &Path, filename: &str, bytes: &[u8]) -> io::Result<()> {
         let mut nonce = [0u8; 8];
         getrandom::fill(&mut nonce).map_err(|_| io::Error::other("entropy unavailable"))?;
-        let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let suffix = crate::identity::hex(&nonce);
         let temp = dir.join(format!(".{filename}.{suffix}.tmp"));
         let target = dir.join(filename);
         let write_res = (|| {
@@ -210,7 +210,7 @@ mod imp {
     pub(crate) fn write_private_atomic(dir: &Path, filename: &str, bytes: &[u8]) -> io::Result<()> {
         let mut nonce = [0u8; 8];
         getrandom::fill(&mut nonce).map_err(|_| io::Error::other("entropy unavailable"))?;
-        let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let suffix = crate::identity::hex(&nonce);
         let temp = dir.join(format!(".{filename}.{suffix}.tmp"));
         let target = dir.join(filename);
         let write_res = (|| {

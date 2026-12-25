@@ -82,10 +82,7 @@ async fn run_discovered_pref(
 ) -> Result<(), &'static str> {
     run_at_preference(
         config,
-        TrustSource::Discovery(
-            RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
-            None,
-        ),
+        TrustSource::Discovery(crate::tls_config::webpki_roots(), None),
         None,
         preference,
         ready,
@@ -245,7 +242,7 @@ async fn resolve_trust_and_descriptor(
         TrustSource::File(path) => Ok((
             pinned.clone(),
             trust(path).map_err(ConnectError::Fatal)?,
-            RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
+            crate::tls_config::webpki_roots(),
         )),
         TrustSource::Discovery(roots, management_address) => {
             let bundle_url = format!(

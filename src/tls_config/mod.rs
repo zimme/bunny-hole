@@ -6,14 +6,14 @@ mod pq_kx;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::sync::Arc;
 
-pub(crate) fn client(
-    trust_root: &CertificateDer<'static>,
+pub(crate) fn webpki_roots() -> rustls::RootCertStore {
+    rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
+}
+
+fn client_with_roots(
+    roots: rustls::RootCertStore,
     alpn: &[u8],
 ) -> Result<rustls::ClientConfig, &'static str> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots
-        .add(trust_root.clone())
-        .map_err(|_| "trust root is not a valid certificate")?;
     let mut config = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|_| "TLS 1.3 unavailable")?
@@ -25,19 +25,22 @@ pub(crate) fn client(
     Ok(config)
 }
 
+pub(crate) fn client(
+    trust_root: &CertificateDer<'static>,
+    alpn: &[u8],
+) -> Result<rustls::ClientConfig, &'static str> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(trust_root.clone())
+        .map_err(|_| "trust root is not a valid certificate")?;
+    client_with_roots(roots, alpn)
+}
+
 /// Shared TLS 1.3 HTTPS/1.1 client configuration (no session resumption or 0-RTT).
 pub(crate) fn https_client_config(
     roots: rustls::RootCertStore,
 ) -> Result<rustls::ClientConfig, &'static str> {
-    let mut config = rustls::ClientConfig::builder_with_provider(provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|_| "TLS 1.3 unavailable")?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    config.resumption = rustls::client::Resumption::disabled();
-    config.enable_early_data = false;
-    Ok(config)
+    client_with_roots(roots, b"http/1.1")
 }
 
 pub(crate) fn server(

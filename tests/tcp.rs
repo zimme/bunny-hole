@@ -1,5 +1,6 @@
 //! R04 behavior: one admitted TCP stream forwards to only the destination in its
 //! authorization, with bounded buffers, half-close, deadlines and route cancellation.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
 use std::net::SocketAddr;

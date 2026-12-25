@@ -10,7 +10,7 @@ use bytes::Bytes;
 use http::{HeaderValue, Method, Request, StatusCode, header};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper_util::rt::TokioIo;
-use rustls::{RootCertStore, pki_types::ServerName};
+use rustls::pki_types::ServerName;
 use std::{
     io::Read,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -67,10 +67,8 @@ impl NativeRunner {
         if resolvers.is_empty() {
             return Err(ProviderError::Transient);
         }
-        let tls = crate::tls_config::https_client_config(RootCertStore::from_iter(
-            webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-        ))
-        .map_err(|_| ProviderError::Denied)?;
+        let tls = crate::tls_config::https_client_config(crate::tls_config::webpki_roots())
+            .map_err(|_| ProviderError::Denied)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

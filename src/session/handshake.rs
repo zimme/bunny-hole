@@ -643,12 +643,7 @@ impl<K: DeviceSigner> ConnectorAuthenticator<K> {
             challenge_ms: expires_in_ms,
         };
         let signature = self.signer.sign_proof(&device_proof_message(&transcript));
-        let mut device_bytes = vec![0u8; crate::identity::PUBLIC_KEY_LEN];
-        device_bytes.copy_from_slice(device.as_bytes());
-        let device_box: Box<[u8; crate::identity::PUBLIC_KEY_LEN]> = device_bytes
-            .into_boxed_slice()
-            .try_into()
-            .expect("fixed public key length");
+        let device_box = Box::new(*device.as_bytes());
         send(
             control,
             &Message::Authenticate {

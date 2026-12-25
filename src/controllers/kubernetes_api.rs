@@ -356,13 +356,7 @@ fn is_not_found(status: u16, body: &Value) -> bool {
 }
 
 fn valid_k8s_name(name: &str, max_len: usize) -> bool {
-    !name.is_empty()
-        && name.len() <= max_len
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+    crate::names::is_k8s_subdomain(name, max_len)
 }
 
 fn load_ca_roots(path: &Path) -> Result<RootCertStore, &'static str> {
@@ -414,7 +408,7 @@ mod tests {
     fn test_temp_dir(label: &str) -> PathBuf {
         let mut raw = [0u8; 8];
         getrandom::fill(&mut raw).unwrap();
-        let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = crate::identity::hex(&raw);
         let dir = std::env::temp_dir().join(format!("ch-k8s-{label}-{hex}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
