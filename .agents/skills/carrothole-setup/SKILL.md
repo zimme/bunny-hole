@@ -75,6 +75,8 @@ Everyday `carrothole --help` stays focused on tunneling. Operator commands are:
   `carrothole` binary.
 - Never run secret-producing shell commands (`bunny config show`,
   `bunny storage zones credentials`, or raw `POST /apikey/scoped` in shell).
+- Never query, inspect, or use any Bunny CLI profile other than the single profile
+  explicitly authorized by the user.
 - GitHub holds only public `carrothole.json` and the webhook URL/HMAC secret; zero
   Bunny API keys live in GitHub.
 - The running Carrothole host container holds zero `MagicContainers.Update` permissions.

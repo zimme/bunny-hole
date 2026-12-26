@@ -46,6 +46,8 @@ When the user asks to set up Carrothole on `<domain>` from an empty folder:
   PAT handoff stay inside the compiled `carrothole` binary. Never run secret-producing
   shell pipes (`bunny storage zones credentials`, `bunny config show`, or raw
   `POST /apikey/scoped` via shell).
+- Never query, inspect, or use any Bunny CLI profile other than the single profile
+  explicitly authorized by the user.
 - GitHub holds only public `carrothole.json` plus the webhook URL/HMAC secret; zero
   Bunny API keys live in GitHub.
 - The running Carrothole host container holds zero `MagicContainers.Update` permissions.
