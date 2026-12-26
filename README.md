@@ -114,8 +114,8 @@ automatic Bunny DNS/HTTPS). Replace `example.com` with your domain.
 carrothole login example.com
 ```
 
-State defaults to `~/.carrothole` (or `$XDG_STATE_HOME/carrothole` on Unix;
-`%LOCALAPPDATA%\carrothole` on Windows). Pass `--label <name>` to customize the device
+State defaults to `~/.config/carrothole` (or `$XDG_CONFIG_HOME/carrothole` on Unix;
+`%APPDATA%\carrothole` on Windows). Pass `--label <name>` to customize the device
 name shown in the dashboard, or set `CARROTHOLE_STATE_DIR` to use a different directory.
 
 Verify the host fingerprint independently. In the dashboard, compare the pairing phrase

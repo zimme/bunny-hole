@@ -23,7 +23,7 @@ carrothole --initial-setup \
 `carrothole --initial-setup` performs these steps inside the compiled Rust binary:
 
 1. Initializes the hybrid `Ed25519 + ML-DSA-65` offline owner identity in
-   `~/.carrothole-owner` and writes only the 64-hex public commitment into
+   `~/.config/carrothole/offline-owner` and writes only the 64-hex public commitment into
    `carrothole.json`.
 2. Writes the minimal repo files (`carrothole.json`, `README.md`, `AGENTS.md`,
    `.gitignore`, `.github/workflows/check.yml`, and

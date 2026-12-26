@@ -1,6 +1,6 @@
 [package]
 name = "carrothole"
-version = "1.0.0-rc.36"
+version = "1.0.0-rc.37"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT"

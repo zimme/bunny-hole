@@ -78,12 +78,11 @@ fn default_owner_dir() -> Result<PathBuf, String> {
     {
         return Ok(PathBuf::from(dir));
     }
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))
-        && !home.is_empty()
-    {
-        return Ok(PathBuf::from(home).join(".carrothole-owner"));
-    }
-    Err("could not determine default owner state dir; pass --owner-state-dir".to_owned())
+    crate::config::ConnectorConfig::from_lookup_or_default(|k| std::env::var(k).ok())
+        .map(|c| c.state_dir)
+        .map_err(|_| {
+            "could not determine default owner state dir; pass --owner-state-dir".to_owned()
+        })
 }
 
 fn print_err(json_mode: bool, err: &str) {
@@ -541,6 +540,11 @@ pub fn run_initial_setup(args: &[&str]) -> bool {
                         g["webhook_url"].as_str().unwrap_or_default()
                     );
                 }
+                let mgmt_url = d["management_url"].as_str().unwrap_or_default();
+                println!(
+                    "  Next: open {mgmt_url}, expand \"Register the first owner passkey\", and run `carrothole owner-passkey` in a private terminal."
+                );
+                println!("  Back up ~/.config/carrothole/offline-owner offline.");
             }
             true
         }

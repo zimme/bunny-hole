@@ -23,7 +23,7 @@ If missing, install the native binary for the platform (all installers verify `S
 
 ## 2. Check pairing & connector state
 
-Always pass `--json` so output is structured and unambiguous. State defaults to `~/.carrothole` (or `$XDG_STATE_HOME/carrothole` on Unix; `%LOCALAPPDATA%\carrothole` on Windows), and `CARROTHOLE_STATE_DIR` overrides it if needed.
+Always pass `--json` so output is structured and unambiguous. State defaults to `~/.config/carrothole` (or `$XDG_CONFIG_HOME/carrothole` on Unix; `%APPDATA%\carrothole` on Windows), and `CARROTHOLE_STATE_DIR` overrides it if needed.
 
 ```sh
 carrothole status --json

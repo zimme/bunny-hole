@@ -509,9 +509,9 @@ impl ConnectorConfig {
     }
 
     /// Resolve CLI/connector state directory from `CARROTHOLE_STATE_DIR` if set,
-    /// otherwise default to a private per-user directory (`$XDG_STATE_HOME/carrothole`
-    /// or `$HOME/.carrothole` on Unix; `%LOCALAPPDATA%\carrothole` or
-    /// `%USERPROFILE%\.carrothole` on Windows).
+    /// otherwise default to a private per-user directory (`$XDG_CONFIG_HOME/carrothole`
+    /// or `$HOME/.config/carrothole` on Unix; `%APPDATA%\carrothole`,
+    /// `%LOCALAPPDATA%\carrothole`, or `%USERPROFILE%\.config\carrothole` on Windows).
     pub fn from_lookup_or_default(
         get: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, ConfigError> {
@@ -538,17 +538,20 @@ fn default_state_dir(get: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     };
     #[cfg(unix)]
     {
-        if let Some(xdg) = abs("XDG_STATE_HOME") {
+        if let Some(xdg) = abs("XDG_CONFIG_HOME") {
             return Some(xdg.join("carrothole"));
         }
-        abs("HOME").map(|home| home.join(".carrothole"))
+        abs("HOME").map(|home| home.join(".config").join("carrothole"))
     }
     #[cfg(windows)]
     {
+        if let Some(appdata) = abs("APPDATA") {
+            return Some(appdata.join("carrothole"));
+        }
         if let Some(local) = abs("LOCALAPPDATA") {
             return Some(local.join("carrothole"));
         }
-        abs("USERPROFILE").map(|profile| profile.join(".carrothole"))
+        abs("USERPROFILE").map(|profile| profile.join(".config").join("carrothole"))
     }
 }
 

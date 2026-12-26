@@ -5,8 +5,8 @@ Implemented. Supplements the [management contract](control.openapi.yaml).
 ## Trust boundary
 
 The owner runs `carrothole owner-init` on a private device (Linux, macOS arm64, or Windows
-amd64) with a private, dedicated `CARROTHOLE_STATE_DIR` (for example
-`$HOME/.carrothole-owner`). The command prints only the 64-hex SHA-256 commitment
+amd64), which defaults to `$XDG_CONFIG_HOME/carrothole` (`~/.config/carrothole` on Unix;
+override with `CARROTHOLE_STATE_DIR`). The command prints only the 64-hex SHA-256 commitment
 (`OwnerKeyCommitment`) to the hybrid `Ed25519 + ML-DSA-65` offline owner key. Configure
 that public commitment as `CARROTHOLE_OWNER_PUBLIC_KEY` on the host. Keep the
 entire `offline-owner` directory on the owner device and back it up privately. Its

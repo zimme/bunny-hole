@@ -259,7 +259,7 @@ fn connector_default_state_dir_respects_override_and_fallbacks() {
     let explicit = ConnectorConfig::from_lookup_or_default(|k| match k {
         STATE_DIR => Some("/custom/state".into()),
         "HOME" => Some("/home/alice".into()),
-        "XDG_STATE_HOME" => Some("/xdg/state".into()),
+        "XDG_CONFIG_HOME" => Some("/xdg/config".into()),
         _ => None,
     })
     .unwrap();
@@ -271,19 +271,22 @@ fn connector_default_state_dir_respects_override_and_fallbacks() {
     #[cfg(unix)]
     {
         let xdg = ConnectorConfig::from_lookup_or_default(|k| match k {
-            "XDG_STATE_HOME" => Some("/xdg/state".into()),
+            "XDG_CONFIG_HOME" => Some("/xdg/config".into()),
             "HOME" => Some("/home/alice".into()),
             _ => None,
         })
         .unwrap();
-        assert_eq!(xdg.state_dir.to_str(), Some("/xdg/state/carrothole"));
+        assert_eq!(xdg.state_dir.to_str(), Some("/xdg/config/carrothole"));
         let home = ConnectorConfig::from_lookup_or_default(|k| match k {
-            "XDG_STATE_HOME" => Some("relative/state".into()),
+            "XDG_CONFIG_HOME" => Some("relative/config".into()),
             "HOME" => Some("/home/alice".into()),
             _ => None,
         })
         .unwrap();
-        assert_eq!(home.state_dir.to_str(), Some("/home/alice/.carrothole"));
+        assert_eq!(
+            home.state_dir.to_str(),
+            Some("/home/alice/.config/carrothole")
+        );
         assert_eq!(
             ConnectorConfig::from_lookup_or_default(|k| (k == "HOME").then(|| "relative".into())),
             Err(ConfigError::Missing(STATE_DIR))

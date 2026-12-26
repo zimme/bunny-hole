@@ -23,7 +23,7 @@ carrothole --initial-setup \
 The command handles everything in one leak-free pass:
 
 - Generates your offline hybrid `Ed25519 + ML-DSA-65` owner identity under
-  `~/.carrothole-owner` and writes only the 64-hex public commitment to
+  `~/.config/carrothole/offline-owner` and writes only the 64-hex public commitment to
   `carrothole.json`.
 - Creates or updates the Bunny DNS zone (when `manage_dns` is `true`), Magic
   Containers app, and hardened management/application Pull Zones (no cache, no retries,
@@ -38,6 +38,19 @@ The command handles everything in one leak-free pass:
 Pass `--public-repo` for public deployment repositories (no GitHub read token needed),
 `--no-gitops` to skip the Edge Script and manage deploys manually via
 `carrothole --deploy`, or `--scaffold-only` to generate files without touching Bunny.
+
+## Claim ownership and first tunnel
+
+1. Back up `~/.config/carrothole/offline-owner` privately offline (keep
+   `~/.config/carrothole` out of any dotfiles repo).
+2. Open `https://carrothole.<domain>`, expand **Register the first owner passkey**,
+   and click **Create registration challenge**.
+3. In a private terminal, run `carrothole owner-passkey`, paste the challenge JSON,
+   verify the host fingerprint, type `yes`, and paste the returned one-time signature
+   back into the dashboard to register your passkey.
+4. Click **Continue with passkey** to sign in.
+5. Run `carrothole login <domain>`, approve the device in the dashboard, start
+   `carrothole connector`, and expose a service (for example `carrothole http 3000`).
 
 ## Day 1+ changes (declarative GitOps)
 

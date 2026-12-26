@@ -55,6 +55,26 @@ Once approved:
    `carrothole --deploy carrothole.json --bunny-profile <profile>` once to finish TLS
    issuance and `ForceSSL`.
 
+## Post-setup handoff to the user
+
+Once live verification passes, give the user concise step-by-step instructions for:
+
+1. **Backing up the offline owner key:** back up `~/.config/carrothole/offline-owner`
+   privately offline, and keep `~/.config/carrothole` out of any dotfiles repo.
+2. **Claiming ownership (registering the first owner passkey):**
+   - Open `https://carrothole.<domain>`, expand **Register the first owner passkey**,
+     and click **Create registration challenge**.
+   - In a private terminal, run `carrothole owner-passkey` (no extra env var needed).
+   - Paste the single-line challenge JSON, compare the displayed host fingerprint, type
+     `yes`, and paste the returned one-time signature back into the browser form to
+     register the passkey.
+   - Click **Continue with passkey** to sign in.
+3. **Pairing a device and exposing a local service:**
+   - Run `carrothole login <domain>` in a private terminal, verify the host fingerprint
+     and pairing phrase, and approve the device in the dashboard.
+   - Start `carrothole connector` and expose a local service (for example
+     `carrothole http 3000`).
+
 ## Hidden operator commands
 
 Everyday `carrothole --help` stays focused on tunneling. Operator commands are:

@@ -22,8 +22,8 @@ Usage
   carrothole stop <number|request-id|--all> [--json]
   carrothole instructions [--json]
 
-State defaults to ~/.carrothole (or $XDG_STATE_HOME/carrothole on Unix,
-%LOCALAPPDATA%\\carrothole on Windows). Set CARROTHOLE_STATE_DIR to override.
+State defaults to ~/.config/carrothole (or $XDG_CONFIG_HOME/carrothole on Unix,
+%APPDATA%\\carrothole on Windows). Set CARROTHOLE_STATE_DIR to override.
 After pairing, run one connector (auto-selects QUIC or falls back to WSS), then
 request tunnels in another terminal.
 A local port selects the service on this device. A public port requires a host grant.
@@ -35,8 +35,8 @@ Use --json for machine-readable output (recommended for AI agents and scripts).
 Run carrothole instructions for setup, approval and security guidance.";
 
 const INSTRUCTIONS: &str = "Safe setup
-  State defaults to a private absolute directory (~/.carrothole or $XDG_STATE_HOME/carrothole
-  on Unix; %LOCALAPPDATA%\\carrothole on Windows). Set CARROTHOLE_STATE_DIR to override.
+  State defaults to a private absolute directory (~/.config/carrothole or $XDG_CONFIG_HOME/carrothole
+  on Unix; %APPDATA%\\carrothole on Windows). Set CARROTHOLE_STATE_DIR to override.
   Keep it on persistent storage. It contains the device identity and pinned host.
   Run carrothole login example.com (optionally with --label <name> for dashboard clarity).
   Verify the displayed host fingerprint independently before typing yes.
