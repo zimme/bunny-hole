@@ -4,8 +4,10 @@ use std::process::{Command, Output};
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_carrothole"))
         .env_remove("CARROTHOLE_STATE_DIR")
+        .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
         .env_remove("HOME")
+        .env_remove("APPDATA")
         .env_remove("LOCALAPPDATA")
         .env_remove("USERPROFILE")
         .args(args)

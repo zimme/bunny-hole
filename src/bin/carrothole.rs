@@ -32,6 +32,7 @@ Manage tunnels:
 
 State defaults to ~/.config/carrothole (or $XDG_CONFIG_HOME/carrothole on Unix,
 %APPDATA%\\carrothole on Windows). Set CARROTHOLE_STATE_DIR to override.
+Approval does not mean forwarding is live.
 Use --wait to block until DNS/HTTPS publishing completes.
 Use --json for machine-readable output (recommended for AI agents and scripts).";
 
