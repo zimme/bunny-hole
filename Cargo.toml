@@ -29,7 +29,7 @@ path = "src/bin/carrothole-provision.rs"
 # inventory in docs/development.md. Git, path and wildcard requirements are
 # rejected by scripts/check-delivery.sh.
 [dependencies]
-base64 = { version = "0.22.1", default-features = false, features = ["std"] }
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 webpki-roots = { version = "1.0.4", default-features = false }
 serde = { version = "1.0.228", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.145", default-features = false, features = ["std"] }
