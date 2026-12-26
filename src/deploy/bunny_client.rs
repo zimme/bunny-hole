@@ -434,6 +434,28 @@ pub fn set_script_var(
     Ok(())
 }
 
+/// Remove a plain environment variable from a Bunny Edge Script (best-effort when absent).
+pub fn remove_script_var(profile: &str, script_id: u64, name: &str) {
+    if validate_profile(profile).is_err() {
+        return;
+    }
+    let id_str = script_id.to_string();
+    let _ = Command::new("bunny")
+        .args([
+            "scripts",
+            "env",
+            "remove",
+            name,
+            "--id",
+            &id_str,
+            "--no-link",
+            "--force",
+            "-p",
+            profile,
+        ])
+        .output();
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

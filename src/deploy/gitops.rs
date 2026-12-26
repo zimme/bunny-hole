@@ -26,7 +26,8 @@ use zeroize::Zeroizing;
 
 use super::{
     bunny_client::{
-        BunnyTransport, TempSecretFile, push_script_secrets, redact, run_bunny_cli, set_script_var,
+        BunnyTransport, TempSecretFile, push_script_secrets, redact, remove_script_var,
+        run_bunny_cli, set_script_var,
     },
     manifest::{HostManifest, is_valid_repo},
     reconcile::DeployOutcome,
@@ -650,6 +651,8 @@ pub fn setup_gitops(
     set_script_var(profile, script_id, "CARROTHOLE_REPO", &opts.repo)?;
     if let Some(prefix) = &opts.tag_prefix {
         set_script_var(profile, script_id, "CARROTHOLE_TAG_PREFIX", prefix)?;
+    } else {
+        remove_script_var(profile, script_id, "CARROTHOLE_TAG_PREFIX");
     }
     set_script_var(profile, script_id, "CARROTHOLE_APP_ID", &deploy.app_id)?;
     set_script_var(
