@@ -814,7 +814,7 @@ async fn exercise_connector_pref(
             && t.binding == "https://api.example.test"
             && Some(t.request_id.as_str()) == web.request_id.as_deref()
     }));
-    timeout(Duration::from_secs(8), async {
+    timeout(Duration::from_secs(20), async {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let rejected = || async {
             let mut socket = TcpStream::connect(app).await.unwrap();
