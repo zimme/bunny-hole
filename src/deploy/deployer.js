@@ -255,9 +255,14 @@ function pullzonePolicy(websockets) {
     EnableTLS1: false,
     EnableTLS1_1: false,
     OriginRetries: 0,
+    OriginRetryConnectionTimeout: false,
+    OriginRetry5XXResponses: false,
+    OriginRetryResponseTimeout: false,
     CacheControlMaxAgeOverride: 0,
     CacheControlPublicMaxAgeOverride: 0,
     EnableSmartCache: false,
+    CacheErrorResponses: false,
+    EnableCacheSlice: false,
     IgnoreQueryStrings: false,
   };
 }
@@ -294,10 +299,43 @@ async function reconcile(fetchImpl, env, manifest) {
   const mgmtCdn = systemCdnHostname(mgmtPz);
   const envVars = buildEnv(manifest, appPzId, dnsZoneId, appCdn);
   const registryId = app?.containerTemplates?.[0]?.imageRegistryId ?? "1156";
-  const image = `${manifest.image_namespace}/${manifest.image_name}`;
+  const packageId = app?.containerTemplates?.[0]?.packageId ?? "d2c1b95e-65e7-42a3-adb3-d27d9d1a4f72";
+  const containerId = app?.containerTemplates?.[0]?.id;
+
+  const container = {
+    name: "host",
+    packageId,
+    imageNamespace: manifest.image_namespace,
+    imageName: manifest.image_name,
+    imageTag: manifest.version,
+    imageDigest: manifest.image_digest,
+    imageRegistryId: String(registryId),
+    imagePullPolicy: "Always",
+    entryPoint: { command: "", arguments: "", workingDirectory: "" },
+    environmentVariables: envVars,
+    endpoints: [
+      {
+        displayName: "application",
+        cdn: { isSslEnabled: false, stickySessions: null, portMappings: [{ containerPort: 8081 }] },
+      },
+      {
+        displayName: "management",
+        cdn: { isSslEnabled: false, stickySessions: null, portMappings: [{ containerPort: 8080 }] },
+      },
+    ],
+    probes: {
+      liveness: { initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 3, successThreshold: 1, httpGet: { request: { path: "/healthz", portNumber: 8080 }, response: { expectedStatusCode: "OK" } } },
+      readiness: { initialDelaySeconds: 2, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 3, successThreshold: 1, httpGet: { request: { path: "/healthz", portNumber: 8080 }, response: { expectedStatusCode: "OK" } } },
+      startup: { initialDelaySeconds: 2, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 30, successThreshold: 1, httpGet: { request: { path: "/healthz", portNumber: 8080 }, response: { expectedStatusCode: "OK" } } },
+    },
+    volumeMounts: [{ name: "state", mountPath: "/data" }],
+  };
+  if (containerId) container.id = containerId;
 
   const desiredApp = {
+    id: appId,
     name: manifest.application_name,
+    runtimeType: "Shared",
     autoScaling: { min: 1, max: 1 },
     regionSettings: {
       allowedRegionIds: [manifest.region],
@@ -305,34 +343,7 @@ async function reconcile(fetchImpl, env, manifest) {
       maxAllowedRegions: 1,
     },
     volumes: [{ name: "state", size: manifest.volume_size_gb }],
-    containerTemplates: [
-      {
-        name: "host",
-        image,
-        imageNamespace: manifest.image_namespace,
-        imageName: manifest.image_name,
-        imageTag: manifest.version,
-        imageDigest: manifest.image_digest,
-        imageRegistryId: String(registryId),
-        environmentVariables: envVars,
-        endpoints: [
-          {
-            displayName: "application",
-            cdn: { isSslEnabled: false, containerUsesHttps: false, portMappings: [{ containerPort: 8081 }] },
-          },
-          {
-            displayName: "management",
-            cdn: { isSslEnabled: false, containerUsesHttps: false, portMappings: [{ containerPort: 8080 }] },
-          },
-        ],
-        probes: {
-          liveness: { initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 3, successThreshold: 1, httpGet: { request: { path: "/healthz", portNumber: 8080 } } },
-          readiness: { initialDelaySeconds: 2, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 3, successThreshold: 1, httpGet: { request: { path: "/healthz", portNumber: 8080 } } },
-          startup: { initialDelaySeconds: 2, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 30, successThreshold: 1, httpGet: { request: { path: "/healthz", portNumber: 8080 } } },
-        },
-        volumeMounts: [{ name: "state", mountPath: "/data" }],
-      },
-    ],
+    containerTemplates: [container],
   };
 
   await bunnyApi(fetchImpl, apiKey, "PUT", `/mc/apps/${appId}`, desiredApp);

@@ -99,10 +99,13 @@ impl BunnyTransport for BunnyCliTransport {
             .map_err(|err| format!("failed to run bunny CLI: {err}"))?;
         if !output.status.success() {
             let stderr = redact(String::from_utf8_lossy(&output.stderr).trim());
-            let detail = if stderr.is_empty() {
-                format!("exit {:?}", output.status.code())
-            } else {
+            let stdout = redact(String::from_utf8_lossy(&output.stdout).trim());
+            let detail = if !stderr.is_empty() {
                 stderr
+            } else if !stdout.is_empty() {
+                stdout
+            } else {
+                format!("exit {:?}", output.status.code())
             };
             return Err(format!("bunny api {method} {path} failed: {detail}"));
         }
@@ -330,25 +333,31 @@ trait Pipe: Sized {
 impl<T> Pipe for T {}
 
 /// Push one or more secret key/value pairs to a Bunny Edge Script via a `0600` temp file
-/// wiped immediately on Drop.
+/// wiped immediately on Drop using `bunny scripts env push --all --secrets`.
 pub fn push_script_secrets(
     profile: &str,
     script_id: u64,
     entries: &[(&str, &str)],
 ) -> Result<(), String> {
     validate_profile(profile)?;
+    if entries.is_empty() {
+        return Ok(());
+    }
     let mut env_body = Zeroizing::new(String::new());
+    let mut secret_names = Vec::with_capacity(entries.len());
     for (name, value) in entries {
         if value.contains(['\r', '\n']) {
             return Err(format!(
                 "secret '{name}' contains invalid newline characters"
             ));
         }
+        secret_names.push(*name);
         env_body.push_str(name);
         env_body.push('=');
         env_body.push_str(value);
         env_body.push('\n');
     }
+    let names_csv = secret_names.join(",");
     let temp = TempSecretFile::create("secrets.env", env_body.as_bytes())?;
     let id_str = script_id.to_string();
     let path_str = temp
@@ -359,22 +368,25 @@ pub fn push_script_secrets(
         .args([
             "scripts",
             "env",
-            "set",
+            "push",
+            path_str,
             "--id",
             &id_str,
             "--no-link",
-            "--secret",
-            "--from-file",
-            path_str,
+            "--all",
+            "--secrets",
+            &names_csv,
             "-p",
             profile,
         ])
         .output()
-        .map_err(|err| format!("failed to run bunny scripts env set: {err}"))?;
+        .map_err(|err| format!("failed to run bunny scripts env push: {err}"))?;
     if !output.status.success() {
         let stderr = redact(String::from_utf8_lossy(&output.stderr).trim());
+        let stdout = redact(String::from_utf8_lossy(&output.stdout).trim());
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
         return Err(format!(
-            "failed to upload encrypted Edge Script secrets: {stderr}"
+            "failed to upload encrypted Edge Script secrets: {detail}"
         ));
     }
     Ok(())

@@ -50,7 +50,7 @@ pub struct GitOpsOutcome {
     pub script_id: u64,
     pub script_name: String,
     pub webhook_url: String,
-    pub scoped_key_id: Option<u64>,
+    pub scoped_key_id: Option<String>,
     pub github_token_configured: bool,
     pub webhook_registered: bool,
     pub pat_url: String,
@@ -80,7 +80,7 @@ fn mint_scoped_key(
     transport: &mut dyn BunnyTransport,
     name: &str,
     outcome: &DeployOutcome,
-) -> Result<(Option<u64>, Zeroizing<String>), String> {
+) -> Result<(Option<String>, Zeroizing<String>), String> {
     let mut permissions = vec![
         "MagicContainers.Read",
         "MagicContainers.Update",
@@ -89,12 +89,15 @@ fn mint_scoped_key(
     ];
     let mut resources = json!({
         "MagicContainers": [outcome.app_id],
-        "PullZone": [outcome.management_pullzone_id, outcome.application_pullzone_id]
+        "PullZone": [
+            outcome.management_pullzone_id.to_string(),
+            outcome.application_pullzone_id.to_string()
+        ]
     });
     if let Some(zone_id) = outcome.dns_zone_id {
         permissions.push("DnsZone.Read");
         permissions.push("DnsZone.Update");
-        resources["DnsZone"] = json!([zone_id]);
+        resources["DnsZone"] = json!([zone_id.to_string()]);
     }
     let body = json!({
         "Name": name,
@@ -103,10 +106,11 @@ fn mint_scoped_key(
         "Resources": resources
     });
     let resp = transport.request("POST", "/apikey/scoped", Some(&body))?;
-    let key_id = resp
-        .get("Id")
-        .or_else(|| resp.get("id"))
-        .and_then(Value::as_u64);
+    let key_id = resp.get("Id").or_else(|| resp.get("id")).and_then(|v| {
+        v.as_str()
+            .map(str::to_owned)
+            .or_else(|| v.as_u64().map(|n| n.to_string()))
+    });
     let token = resp
         .get("Key")
         .or_else(|| resp.get("key"))
@@ -151,7 +155,9 @@ fn find_script(profile: &str, name: &str) -> Result<Option<(u64, Option<String>)
 fn extract_script_url(item: &Value) -> Option<String> {
     if let Some(host) = item
         .get("DefaultHostname")
+        .or_else(|| item.get("SystemHostname"))
         .or_else(|| item.get("Hostname"))
+        .or_else(|| item.get("hostname"))
         .and_then(Value::as_str)
         && !host.is_empty()
     {

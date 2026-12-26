@@ -159,6 +159,13 @@ fn parse_dns_zone(full: &Value, fallback_id: u64, fallback_domain: &str) -> Exis
     }
 }
 
+fn parse_u64_field(value: Option<&Value>) -> Option<u64> {
+    let v = value?;
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        .filter(|id| *id > 0)
+}
+
 fn extract_endpoint_pz_ids(app: &Value) -> (Option<u64>, Option<u64>) {
     let mut mgmt = None;
     let mut app_pz = None;
@@ -175,11 +182,8 @@ fn extract_endpoint_pz_ids(app: &Value) -> (Option<u64>, Option<u64>) {
                 .or_else(|| ep.get("name"))
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let pz_id = ep
-                .get("cdn")
-                .and_then(|cdn| cdn.get("pullZoneId"))
-                .and_then(Value::as_u64)
-                .filter(|id| *id > 0);
+            let pz_id = parse_u64_field(ep.get("pullZoneId"))
+                .or_else(|| parse_u64_field(ep.get("cdn").and_then(|cdn| cdn.get("pullZoneId"))));
             match name {
                 "management" => mgmt = pz_id,
                 "application" => app_pz = pz_id,
@@ -291,22 +295,27 @@ fn desired_env(
         .collect()
 }
 
+const DEFAULT_MC_PACKAGE_ID: &str = "d2c1b95e-65e7-42a3-adb3-d27d9d1a4f72";
+
 fn desired_mc_payload(
     manifest: &HostManifest,
     registry_id: u64,
     application_pz_id: Option<u64>,
     dns_zone_id: Option<u64>,
     app_cdn_domain: Option<&str>,
+    existing_app: Option<&Value>,
 ) -> Value {
     let app_name = manifest.effective_application_name();
-    let image = format!("{}/{}", manifest.image_namespace, manifest.image_name);
     let probe = json!({
         "initialDelaySeconds": 10,
         "periodSeconds": 10,
         "timeoutSeconds": 3,
         "failureThreshold": 3,
         "successThreshold": 1,
-        "httpGet": { "request": { "path": "/healthz", "portNumber": 8080 } }
+        "httpGet": {
+            "request": { "path": "/healthz", "portNumber": 8080 },
+            "response": { "expectedStatusCode": "OK" }
+        }
     });
     let fast_probe = json!({
         "initialDelaySeconds": 2,
@@ -314,7 +323,10 @@ fn desired_mc_payload(
         "timeoutSeconds": 3,
         "failureThreshold": 3,
         "successThreshold": 1,
-        "httpGet": { "request": { "path": "/healthz", "portNumber": 8080 } }
+        "httpGet": {
+            "request": { "path": "/healthz", "portNumber": 8080 },
+            "response": { "expectedStatusCode": "OK" }
+        }
     });
     let startup_probe = json!({
         "initialDelaySeconds": 2,
@@ -322,11 +334,62 @@ fn desired_mc_payload(
         "timeoutSeconds": 3,
         "failureThreshold": 30,
         "successThreshold": 1,
-        "httpGet": { "request": { "path": "/healthz", "portNumber": 8080 } }
+        "httpGet": {
+            "request": { "path": "/healthz", "portNumber": 8080 },
+            "response": { "expectedStatusCode": "OK" }
+        }
     });
 
-    json!({
+    let mut container = json!({
+        "name": "host",
+        "packageId": DEFAULT_MC_PACKAGE_ID,
+        "imageNamespace": manifest.image_namespace,
+        "imageName": manifest.image_name,
+        "imageTag": manifest.version,
+        "imageDigest": manifest.image_digest,
+        "imageRegistryId": registry_id.to_string(),
+        "imagePullPolicy": "Always",
+        "entryPoint": {
+            "command": "",
+            "arguments": "",
+            "workingDirectory": ""
+        },
+        "environmentVariables": desired_env(manifest, application_pz_id, dns_zone_id, app_cdn_domain),
+        "endpoints": [
+            {
+                "displayName": "application",
+                "cdn": {
+                    "isSslEnabled": false,
+                    "stickySessions": null,
+                    "portMappings": [
+                        { "containerPort": 8081 }
+                    ]
+                }
+            },
+            {
+                "displayName": "management",
+                "cdn": {
+                    "isSslEnabled": false,
+                    "stickySessions": null,
+                    "portMappings": [
+                        { "containerPort": 8080 }
+                    ]
+                }
+            }
+        ],
+        "probes": {
+            "liveness": probe,
+            "readiness": fast_probe,
+            "startup": startup_probe
+        },
+        "volumeMounts": [
+            { "name": "state", "mountPath": "/data" }
+        ]
+    });
+
+    let mut payload = json!({
         "name": app_name,
+        "runtimeType": "Shared",
         "autoScaling": { "min": 1, "max": 1 },
         "regionSettings": {
             "allowedRegionIds": [manifest.region],
@@ -335,50 +398,22 @@ fn desired_mc_payload(
         },
         "volumes": [
             { "name": "state", "size": manifest.volume_size_gb }
-        ],
-        "containerTemplates": [
-            {
-                "name": "host",
-                "image": image,
-                "imageNamespace": manifest.image_namespace,
-                "imageName": manifest.image_name,
-                "imageTag": manifest.version,
-                "imageDigest": manifest.image_digest,
-                "imageRegistryId": registry_id.to_string(),
-                "environmentVariables": desired_env(manifest, application_pz_id, dns_zone_id, app_cdn_domain),
-                "endpoints": [
-                    {
-                        "displayName": "application",
-                        "cdn": {
-                            "isSslEnabled": false,
-                            "containerUsesHttps": false,
-                            "portMappings": [
-                                { "containerPort": 8081 }
-                            ]
-                        }
-                    },
-                    {
-                        "displayName": "management",
-                        "cdn": {
-                            "isSslEnabled": false,
-                            "containerUsesHttps": false,
-                            "portMappings": [
-                                { "containerPort": 8080 }
-                            ]
-                        }
-                    }
-                ],
-                "probes": {
-                    "liveness": probe,
-                    "readiness": fast_probe,
-                    "startup": startup_probe
-                },
-                "volumeMounts": [
-                    { "name": "state", "mountPath": "/data" }
-                ]
-            }
         ]
-    })
+    });
+
+    if let Some(existing) = existing_app {
+        if let Some(id) = existing.get("id").and_then(Value::as_str) {
+            payload["id"] = json!(id);
+        }
+        if let Some(cid) = existing
+            .pointer("/containerTemplates/0/id")
+            .and_then(Value::as_str)
+        {
+            container["id"] = json!(cid);
+        }
+    }
+    payload["containerTemplates"] = json!([container]);
+    payload
 }
 
 fn app_needs_update(existing: &Value, desired: &Value) -> bool {
@@ -431,12 +466,23 @@ fn pullzone_needs_policy_update(pz: &Value, websockets: bool) -> bool {
         || pz.get("EnableTLS1").and_then(Value::as_bool) != Some(false)
         || pz.get("EnableTLS1_1").and_then(Value::as_bool) != Some(false)
         || pz.get("OriginRetries").and_then(Value::as_u64) != Some(0)
+        || pz
+            .get("OriginRetryConnectionTimeout")
+            .and_then(Value::as_bool)
+            != Some(false)
+        || pz.get("OriginRetry5XXResponses").and_then(Value::as_bool) != Some(false)
+        || pz
+            .get("OriginRetryResponseTimeout")
+            .and_then(Value::as_bool)
+            != Some(false)
         || pz.get("CacheControlMaxAgeOverride").and_then(Value::as_i64) != Some(0)
         || pz
             .get("CacheControlPublicMaxAgeOverride")
             .and_then(Value::as_i64)
             != Some(0)
         || pz.get("EnableSmartCache").and_then(Value::as_bool) != Some(false)
+        || pz.get("CacheErrorResponses").and_then(Value::as_bool) != Some(false)
+        || pz.get("EnableCacheSlice").and_then(Value::as_bool) != Some(false)
         || pz.get("IgnoreQueryStrings").and_then(Value::as_bool) != Some(false)
 }
 
@@ -447,9 +493,14 @@ fn pullzone_policy_payload(websockets: bool) -> Value {
         "EnableTLS1": false,
         "EnableTLS1_1": false,
         "OriginRetries": 0,
+        "OriginRetryConnectionTimeout": false,
+        "OriginRetry5XXResponses": false,
+        "OriginRetryResponseTimeout": false,
         "CacheControlMaxAgeOverride": 0,
         "CacheControlPublicMaxAgeOverride": 0,
         "EnableSmartCache": false,
+        "CacheErrorResponses": false,
+        "EnableCacheSlice": false,
         "IgnoreQueryStrings": false
     })
 }
@@ -597,6 +648,7 @@ pub fn plan(manifest: &HostManifest, transport: &mut dyn BunnyTransport) -> Resu
         app_pz_id,
         dns_zone_id,
         app_cdn.as_deref(),
+        app.as_ref().map(|a| &a.raw),
     );
     match &app {
         None => actions.push(PlanAction {
@@ -838,6 +890,7 @@ pub fn apply(
                 existing.application_pz_id,
                 dns_zone.as_ref().map(|z| z.id),
                 app_cdn.as_deref(),
+                Some(&existing.raw),
             );
             if app_needs_update(&existing.raw, &desired) {
                 transport.request("PUT", &format!("/mc/apps/{}", existing.id), Some(&desired))?;
@@ -850,6 +903,7 @@ pub fn apply(
                 registry_id,
                 None,
                 dns_zone.as_ref().map(|z| z.id),
+                None,
                 None,
             );
             let created = transport.request("POST", "/mc/apps", Some(&payload))?;
@@ -939,6 +993,7 @@ pub fn apply(
             Some(app_pz_id),
             dns_zone.as_ref().map(|z| z.id),
             Some(&app_cdn),
+            Some(&app_now),
         );
         if app_needs_update(&app_now, &desired) {
             transport.request("PUT", &format!("/mc/apps/{app_id}"), Some(&desired))?;
@@ -1028,8 +1083,9 @@ mod tests {
                 ("POST", "/mc/apps") => {
                     let mut app = body.unwrap().clone();
                     app["id"] = json!("app-123");
-                    app["containerTemplates"][0]["endpoints"][0]["cdn"]["pullZoneId"] = json!(201);
-                    app["containerTemplates"][0]["endpoints"][1]["cdn"]["pullZoneId"] = json!(202);
+                    app["containerTemplates"][0]["id"] = json!("app-123-host");
+                    app["containerTemplates"][0]["endpoints"][0]["pullZoneId"] = json!("201");
+                    app["containerTemplates"][0]["endpoints"][1]["pullZoneId"] = json!("202");
                     self.apps.push(app.clone());
                     self.pullzones.push(json!({
                         "Id": 201,
