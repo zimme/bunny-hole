@@ -7,32 +7,33 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 const HELP: &str = "Carrothole
 
-Usage
-  carrothole login <domain-or-https-url> [--label <name>] [--json]
-  carrothole connector [--wss|--quic]
-  carrothole connector --trust-cert <absolute-public-der-path>
-  carrothole owner-init [--json]
-  carrothole owner-passkey
+First-time owner setup:
+  carrothole owner-init [--json]              Create offline owner identity
+  carrothole owner-passkey                    Sign a first-passkey challenge
+
+Connect this device:
+  carrothole login <domain-or-url> [--label <name>] [--json]
+                                              Pair this device with a host
+  carrothole connector [--wss|--quic]         Keep the tunnel connection open
+  carrothole connector --trust-cert <path>    Connect using a pinned DER cert
+
+Expose local services (run while connector is open):
   carrothole http <local-port> [--name <label>] [--persistent] [--wait] [--json]
   carrothole tcp <local-port> [--public-port <port>] [--persistent] [--wait] [--json]
   carrothole udp <local-port> [--public-port <port>] [--persistent] [--wait] [--json]
-  carrothole list [--json]
+
+Manage tunnels:
+  carrothole list [--json]                    List active tunnels (with numbers)
   carrothole status [number|request-id] [--json]
+                                              Check device or tunnel status
   carrothole start <number|request-id> [--wait] [--json]
   carrothole stop <number|request-id|--all> [--json]
-  carrothole instructions [--json]
+  carrothole instructions [--json]              Show setup and safety summary
 
 State defaults to ~/.config/carrothole (or $XDG_CONFIG_HOME/carrothole on Unix,
 %APPDATA%\\carrothole on Windows). Set CARROTHOLE_STATE_DIR to override.
-After pairing, run one connector (auto-selects QUIC or falls back to WSS), then
-request tunnels in another terminal.
-A local port selects the service on this device. A public port requires a host grant.
-Approval does not mean forwarding is live.
-Use carrothole list (or ls) to view active tunnels and their numbers.
-Pass either a tunnel number (e.g. 1) or full request ID (req_...) to status, start, or stop.
-Use --wait to block until DNS/HTTPS publishing completes (and auto-start approved persistent routes).
-Use --json for machine-readable output (recommended for AI agents and scripts).
-Run carrothole instructions for setup, approval and security guidance.";
+Use --wait to block until DNS/HTTPS publishing completes.
+Use --json for machine-readable output (recommended for AI agents and scripts).";
 
 const INSTRUCTIONS: &str = "Safe setup
   State defaults to a private absolute directory (~/.config/carrothole or $XDG_CONFIG_HOME/carrothole
@@ -192,7 +193,7 @@ async fn main() -> ExitCode {
                     carrothole::identity::descriptor::Transport::Quic => "QUIC",
                 };
                 println!(
-                    "Connector authenticated ({mode}). List active tunnels with carrothole list."
+                    "Connector connected ({mode}). Keep this terminal open while using tunnels.\nIn another terminal, expose a local service (for example: carrothole http 3000) or run: carrothole list"
                 );
             };
             let result = match args.as_slice() {
@@ -241,7 +242,7 @@ async fn main() -> ExitCode {
         }
         ["owner-passkey"] => {
             use carrothole::client::bootstrap;
-            use std::io::{BufRead, IsTerminal, Read};
+            use std::io::{BufRead, IsTerminal, Read, Write};
             let Ok(config) = load_config(false, "set a private absolute CARROTHOLE_STATE_DIR")
             else {
                 return ExitCode::from(78);
@@ -251,23 +252,52 @@ async fn main() -> ExitCode {
                 eprintln!("carrothole: passkey authorization requires a private terminal");
                 return ExitCode::from(78);
             }
-            eprintln!("Paste the first passkey challenge from the dashboard.");
+            eprintln!(
+                "Step 1 of 3: Copy the challenge JSON from your browser, paste it below, and press Enter:"
+            );
+            eprint!("> ");
+            let _ = std::io::stderr().flush();
             let mut line = String::new();
             if input.lock().take(2049).read_line(&mut line).is_err() {
                 return ExitCode::FAILURE;
             }
-            let result = bootstrap::authorize(&config.state_dir, &line, |fingerprint| {
-                eprintln!("Host fingerprint {fingerprint}");
+            let result = bootstrap::authorize(&config.state_dir, line.trim(), |fingerprint| {
+                eprintln!();
+                eprintln!("Step 2 of 3: Verify host fingerprint");
+                eprintln!("  Host fingerprint: {fingerprint}");
                 eprintln!(
-                    "Compare with a trusted host fingerprint. Type yes to authorize the first passkey."
+                    "  Confirm this matches your Carrothole host, then type yes and press Enter:"
                 );
+                eprint!("> ");
+                let _ = std::io::stderr().flush();
                 let mut answer = String::new();
                 input.read_line(&mut answer).is_ok() && answer.trim() == "yes"
             });
             match result {
-                Ok(value) => println!("{value}"),
+                Ok(value) => {
+                    eprintln!();
+                    eprintln!(
+                        "Step 3 of 3: Copy the single-use signature below (all 7,143 characters) and paste it into the browser."
+                    );
+                    eprintln!(
+                        "Tip: triple-click the signature line below to select all characters cleanly."
+                    );
+                    eprintln!();
+                    eprintln!("--- BEGIN SIGNATURE (do not copy this line) ---");
+                    println!("{value}");
+                    eprintln!("--- END SIGNATURE (do not copy this line) ---");
+                    eprintln!();
+                    eprintln!(
+                        "Next: Paste the signature into the browser form and click \"Register passkey\"."
+                    );
+                }
                 Err(error) => {
                     eprintln!("carrothole: {error}");
+                    if error.contains("challenge") {
+                        eprintln!(
+                            "Hint: click \"Copy challenge\" in the browser, paste the entire JSON on one line, and make sure the 5-minute challenge has not expired."
+                        );
+                    }
                     return ExitCode::FAILURE;
                 }
             }
@@ -312,9 +342,26 @@ async fn main() -> ExitCode {
                                 );
                             }
                             Ok((id, phrase, device_label)) => {
-                                println!("Pending enrollment {id} ({device_label})");
+                                let dashboard_url = discovery
+                                    .primary_url()
+                                    .trim_end_matches("/.well-known/carrothole")
+                                    .trim_end_matches('/');
+                                println!("Device paired and waiting for approval.");
+                                println!("  Device:              {device_label} ({id})");
+                                println!("  Verification phrase: {phrase}");
+                                println!();
+                                println!("Next steps:");
+                                println!("  1. Open {dashboard_url} in your browser.");
                                 println!(
-                                    "Compare this phrase with the owner before approval\n{phrase}"
+                                    "  2. Under Devices, click Review on \"{device_label}\" and confirm the phrase matches:"
+                                );
+                                println!("     {phrase}");
+                                println!("  3. Approve the device with your passkey.");
+                                println!(
+                                    "  4. Start the connector in one terminal:   carrothole connector"
+                                );
+                                println!(
+                                    "  5. Expose a local service in another:     carrothole http 3000"
                                 );
                             }
                             Err(error) => {
@@ -367,9 +414,18 @@ async fn main() -> ExitCode {
                                         })
                                     );
                                 } else {
-                                    println!("Enrollment {id} is {state}");
-                                    if connector_running {
+                                    println!("Device status: {state} ({id})");
+                                    if state == "pending" {
+                                        println!(
+                                            "Next: Open your Carrothole dashboard, click Review on this device, and approve it with your passkey."
+                                        );
+                                    } else if connector_running {
+                                        println!("Connector: running");
                                         println!("\n{}", format_tunnels(&tunnels));
+                                    } else if state == "active" {
+                                        println!(
+                                            "Connector: not running (start it in another terminal with: carrothole connector)"
+                                        );
                                     }
                                 }
                             }
@@ -495,9 +551,13 @@ async fn main() -> ExitCode {
 }
 
 fn confirm_host(origin: &str, fingerprint: &str) -> bool {
-    use std::io::IsTerminal;
-    eprintln!("Management origin {origin}\nHost fingerprint {fingerprint}");
-    eprintln!("Verify independently and type yes to pair.");
+    use std::io::{IsTerminal, Write};
+    eprintln!("Connecting to:    {origin}");
+    eprintln!("Host fingerprint: {fingerprint}");
+    eprintln!();
+    eprintln!("Confirm this fingerprint matches your host, then type yes and press Enter:");
+    eprint!("> ");
+    let _ = std::io::stderr().flush();
     let mut line = String::new();
     std::io::stdin().is_terminal()
         && std::io::stdin().read_line(&mut line).is_ok()

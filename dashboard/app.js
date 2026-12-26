@@ -188,21 +188,131 @@ async function getAssertion(o, signal) {
   if (!c) throw Error("Passkey action cancelled.");
   return assertion(/** @type {PublicKeyCredential & {response: AuthenticatorAssertionResponse}} */ (c));
 }
+const SIGNATURE_LENGTH = 7143;
+const DEFAULT_SIGNATURE_HINT =
+  "Paste the 7,143-character signature printed by your terminal (whitespace is trimmed automatically).";
+
+function hostDomain() {
+  const host = String(location.hostname || "").toLowerCase();
+  return host.startsWith("carrothole.") ? host.slice("carrothole.".length) : host || "example.com";
+}
+
+/** @type {WeakMap<Element, ReturnType<typeof setTimeout>>} */
+const copyTimers = new WeakMap();
+let lastCopyMessage = "";
+
+/** @param {Element} button @param {boolean} ok */
+function reportCopy(button, ok) {
+  const tip = button.nextElementSibling;
+  const prevTimer = copyTimers.get(button);
+  if (prevTimer !== undefined) clearTimeout(prevTimer);
+  button.removeAttribute?.("data-copied");
+  button.removeAttribute?.("data-failed");
+  let message = ok ? "Copied" : "Copy failed";
+  if (message === lastCopyMessage) message += "\u00A0";
+  lastCopyMessage = message;
+  if (tip) tip.textContent = "";
+  button.setAttribute?.(ok ? "data-copied" : "data-failed", "");
+  const writeTip = () => {
+    if (tip) tip.textContent = message;
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(writeTip);
+  else writeTip();
+  copyTimers.set(
+    button,
+    setTimeout(() => {
+      button.removeAttribute?.("data-copied");
+      button.removeAttribute?.("data-failed");
+      if (tip) tip.textContent = "";
+    }, 2000),
+  );
+}
+
+/** @param {Element} button @param {Element} target */
+async function copyFromTarget(button, target) {
+  const isField = target.matches?.("input, textarea");
+  const raw = isField
+    ? /** @type {HTMLInputElement | HTMLTextAreaElement} */ (target).value
+    : target.textContent || "";
+  const value = raw.trim();
+  if (!value) return;
+  try {
+    if (!navigator.clipboard?.writeText) throw Error("clipboard unavailable");
+    await navigator.clipboard.writeText(value);
+    reportCopy(button, true);
+  } catch {
+    reportCopy(button, false);
+  }
+}
+
+if (typeof document.addEventListener === "function") {
+  if ("CommandEvent" in globalThis) {
+    document.addEventListener(
+      "command",
+      (event) => {
+        const cmdEvent = /** @type {Event & {command?: string, source?: Element | null}} */ (event);
+        if (cmdEvent.command === "--copy" && cmdEvent.source && cmdEvent.target instanceof Element) {
+          void copyFromTarget(cmdEvent.source, cmdEvent.target);
+        }
+      },
+      true,
+    );
+  } else {
+    document.addEventListener("click", (event) => {
+      if (event.defaultPrevented) return;
+      const node = event.target;
+      if (!(node instanceof Element)) return;
+      const button = node.closest?.('button[command="--copy"]');
+      if (!button) return;
+      const targetId = button.getAttribute?.("commandfor");
+      const target = targetId ? document.getElementById(targetId) : null;
+      if (target) void copyFromTarget(button, target);
+    });
+  }
+}
+
+function updateSignatureStatus() {
+  const input = $("owner-signature");
+  const status = $("signature-status");
+  const cleaned = input.value.replace(/\s+/g, "");
+  if (cleaned !== input.value) input.value = cleaned;
+  if (!cleaned) {
+    status.textContent = DEFAULT_SIGNATURE_HINT;
+    status.dataset.state = "";
+    input.setAttribute?.("aria-invalid", "false");
+    return;
+  }
+  if (cleaned.length === SIGNATURE_LENGTH && /^[A-Za-z0-9_-]{7143}$/.test(cleaned)) {
+    status.textContent = "Signature ready (7,143 / 7,143 characters). Click Register passkey.";
+    status.dataset.state = "valid";
+    input.setAttribute?.("aria-invalid", "false");
+    return;
+  }
+  status.textContent =
+    `Received ${cleaned.length.toLocaleString()} of 7,143 characters. Copy only the signature line from your terminal (without the BEGIN/END lines).`;
+  status.dataset.state = "invalid";
+  input.setAttribute?.("aria-invalid", "true");
+}
+
 async function registerFirstPasskey() {
   const challengeOutput = $("registration-challenge");
+  const copyChallenge = $("copy-challenge");
   const signatureInput = $("owner-signature");
   const submit = /** @type {HTMLButtonElement} */ ($("registration-form").querySelector("button[type=submit]"));
   signatureInput.value = "";
+  updateSignatureStatus();
   let challenge;
   submit.disabled = true;
+  copyChallenge.disabled = true;
   challengeOutput.value = "";
   $("challenge-button").disabled = true;
   try {
     challenge = await req("/owner/passkeys/challenges", { method: "POST" });
     challengeOutput.value = JSON.stringify(challenge);
+    copyChallenge.disabled = false;
     submit.disabled = false;
     note(
-      "Challenge created. Compare the host fingerprint independently, then sign it in your private terminal.",
+      "Challenge created. Click Copy challenge, run carrothole owner-passkey in your terminal, and paste the signature below.",
     );
   } catch (e) {
     note(failureMessage(e) || "Could not create a registration challenge.", true);
@@ -212,10 +322,14 @@ async function registerFirstPasskey() {
   }
   $("registration-form").onsubmit = async (event) => {
     event.preventDefault();
+    const cleaned = signatureInput.value.replace(/\s+/g, "");
+    if (cleaned !== signatureInput.value) signatureInput.value = cleaned;
     if (!signatureInput.reportValidity()) return;
     const signature = signatureInput.value;
     signatureInput.value = "";
+    updateSignatureStatus();
     submit.disabled = true;
+    copyChallenge.disabled = true;
     $("challenge-button").disabled = true;
     try {
       const options = await req("/owner/passkeys/options", {
@@ -234,7 +348,9 @@ async function registerFirstPasskey() {
       note(failureMessage(e) || "Passkey registration failed.", true);
     } finally {
       signatureInput.value = "";
+      updateSignatureStatus();
       challengeOutput.value = "";
+      copyChallenge.disabled = true;
       $("challenge-button").disabled = false;
     }
   };
@@ -641,8 +757,10 @@ function openApproval(enrollment, suggestions, existing = []) {
   if ($("approval-trusted").disabled) {
     $("approval-scope-message").textContent = available
       ? "Too many endpoints for one approval. Select up to 16 at a time."
-      : "No new suggested endpoints. Add an exact hostname if needed.";
+      : `No public hostnames are pre-configured on this host yet. Enter an exact hostname below (for example app.${hostDomain()}, also added to carrothole.json), or check "Approve this device now without granting any tunnel hostnames yet" and add access later.`;
   }
+  $("approval-trusted").setAttribute?.("aria-pressed", "false");
+  $("approval-restricted").setAttribute?.("aria-pressed", "false");
   approval = { enrollment, choices, dynamicZone, controller: null, committing: false };
   refreshApproval();
   dialog.showModal();
@@ -661,6 +779,8 @@ function appendApprovalScope(scope) {
 /** @param {boolean} trusted */
 function chooseAccess(trusted) {
   if (!approval || approval.controller || (trusted && $("approval-trusted").disabled)) return;
+  $("approval-trusted").setAttribute?.("aria-pressed", String(trusted));
+  $("approval-restricted").setAttribute?.("aria-pressed", String(!trusted));
   for (const { input } of approval.choices) input.checked = trusted && !input.disabled;
   $("approval-dynamic").checked = trusted && Boolean(approval.dynamicZone);
   $("approval-confirm").checked = false;
@@ -1001,7 +1121,16 @@ function renderOverview(data) {
     routes.append(row);
   }
   if (!data.reservations.length) {
-    routes.append(text("p", "empty", "No route reservations."));
+    const empty = text("div", "empty empty-guide", "");
+    empty.append(
+      text("p", "", "No tunnels yet."),
+      text(
+        "p",
+        "meta",
+        "After approving a device, run carrothole connector in one terminal and carrothole http 3000 in another.",
+      ),
+    );
+    routes.append(empty);
   }
   if (data.truncated) {
     routes.append(text("p", "meta", "Showing the first 100 reservations."));
@@ -1063,7 +1192,26 @@ async function load() {
     if (!items.length) {
       detachAccess();
       resetDevices();
-      host.append(text("div", "empty", "No devices yet. Run carrothole login to connect one."));
+      const empty = text("div", "empty empty-guide", "");
+      const cmdId = "login-cmd-snippet";
+      const snippet = text("div", "cmd-snippet", "");
+      const code = text("code", "", `carrothole login ${hostDomain()}`);
+      code.id = cmdId;
+      const wrap = text("span", "copy", "");
+      const copyBtn = text("button", "copy-button", "Copy command");
+      copyBtn.type = "button";
+      copyBtn.setAttribute?.("command", "--copy");
+      copyBtn.setAttribute?.("commandfor", cmdId);
+      const tip = text("span", "tip", "");
+      tip.setAttribute?.("role", "status");
+      wrap.append(copyBtn, tip);
+      snippet.append(code, wrap);
+      empty.append(
+        text("p", "", "No devices paired yet."),
+        snippet,
+        text("p", "meta", "1. Run this command on the device you want to connect. 2. Refresh this page to review and approve it."),
+      );
+      host.append(empty);
       return;
     }
     let restore;
@@ -1262,6 +1410,7 @@ $("passkeys-section").addEventListener("toggle", () => {
   if ($("passkeys-section").open) void loadPasskeys();
 });
 $("add-passkey-button").addEventListener("click", () => { void addOwnerPasskey(); });
+$("owner-signature").addEventListener("input", updateSignatureStatus);
 $("challenge-button").addEventListener("click", registerFirstPasskey);
 $("refresh").addEventListener("click", load);
 $("sign-out").addEventListener("click", async () => {

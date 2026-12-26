@@ -46,6 +46,7 @@ pub fn authorize(
     line: &str,
     confirm: impl FnOnce(&str) -> bool,
 ) -> Result<String, &'static str> {
+    let line = line.trim();
     if line.len() > 2048 {
         return Err(INVALID);
     }

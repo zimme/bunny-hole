@@ -105,8 +105,13 @@ export type Controls = {
   "sign-in-button": HTMLElementTagNameMap["button"];
   "registration": HTMLElementTagNameMap["details"];
   "challenge-button": HTMLElementTagNameMap["button"];
+  "copy-challenge": HTMLElementTagNameMap["button"];
+  "copy-challenge-tip": HTMLElementTagNameMap["span"];
+  "copy-owner-cmd": HTMLElementTagNameMap["button"];
+  "copy-owner-cmd-tip": HTMLElementTagNameMap["span"];
   "registration-challenge": HTMLElementTagNameMap["textarea"];
   "registration-form": HTMLElementTagNameMap["form"];
+  "signature-status": HTMLElementTagNameMap["p"];
   "owner-signature": HTMLElementTagNameMap["input"];
   "refresh": HTMLElementTagNameMap["button"];
   "passkeys-section": HTMLElementTagNameMap["details"];

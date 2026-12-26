@@ -37,3 +37,12 @@ test('typed dashboard controls match the actual HTML elements', async () => {
     assert.match(html, new RegExp('<' + tag + '\\b[^>]*\\bid="' + id + '"'), id);
   }
 });
+
+test('onboarding includes copy buttons, concepts guide, and signature hint', () => {
+  assert.match(html, /command="--copy"\s+commandfor="registration-challenge"/);
+  assert.match(html, /command="--copy"\s+commandfor="owner-cmd"/);
+  assert.match(html, /id="concepts-guide"/);
+  assert.match(html, /id="signature-status"[^>]*aria-live="polite"/);
+  assert.match(html, /aria-describedby="signature-status"/);
+  assert.match(app, /signatureInput\.value\.replace\(\/\\s\+\/g,\s*""\)/);
+});
