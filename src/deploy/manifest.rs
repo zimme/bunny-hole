@@ -7,7 +7,6 @@ use crate::names::is_fqdn;
 
 pub const DEFAULT_IMAGE_NAMESPACE: &str = "zimme";
 pub const DEFAULT_IMAGE_NAME: &str = "carrothole-host";
-pub const DEFAULT_TAG_PREFIX: &str = "deploy-";
 pub const DEFAULT_CONFIG_PATH: &str = "carrothole.json";
 const RESERVED_WORKER_LABELS: [&str; 4] = ["carrothole", "quic", "www", "mail"];
 
@@ -58,12 +57,8 @@ pub struct ProvisioningConfig {
 #[serde(deny_unknown_fields)]
 pub struct GitOpsConfig {
     pub repo: String,
-    #[serde(default = "default_tag_prefix")]
-    pub tag_prefix: String,
-}
-
-fn default_tag_prefix() -> String {
-    DEFAULT_TAG_PREFIX.to_owned()
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_prefix: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -134,11 +129,8 @@ impl HostManifest {
             .unwrap_or_else(|| format!("carrothole-{}", self.domain.replace('.', "-")))
     }
 
-    pub fn effective_tag_prefix(&self) -> &str {
-        self.gitops
-            .as_ref()
-            .map(|g| g.tag_prefix.as_str())
-            .unwrap_or(DEFAULT_TAG_PREFIX)
+    pub fn effective_tag_prefix(&self) -> Option<&str> {
+        self.gitops.as_ref().and_then(|g| g.tag_prefix.as_deref())
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -276,7 +268,9 @@ impl HostManifest {
             if !is_valid_repo(&gitops.repo) {
                 return Err("gitops.repo must be in owner/repo format".to_owned());
             }
-            if !is_valid_tag_prefix(&gitops.tag_prefix) {
+            if let Some(prefix) = &gitops.tag_prefix
+                && !is_valid_tag_prefix(prefix)
+            {
                 return Err(
                     "gitops.tag_prefix must be 1 to 32 ASCII letters, digits, '.', '_', '-', or '/'"
                         .to_owned(),
@@ -499,7 +493,14 @@ mod tests {
         let mut rc = sample();
         rc.channel = ReleaseChannel::Rc;
         rc.version = "1.0.0-rc.33".to_owned();
+        rc.gitops = Some(GitOpsConfig {
+            repo: "zimme/example-deploy".to_owned(),
+            tag_prefix: None,
+        });
         assert!(rc.validate().is_ok());
+        let encoded = rc.to_pretty_json().unwrap();
+        assert!(!encoded.contains("tag_prefix"));
+        assert!(HostManifest::parse_and_validate(&encoded).is_ok());
     }
 
     #[test]

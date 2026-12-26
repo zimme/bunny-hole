@@ -8,7 +8,7 @@ const testableSource = rawSource.replace(
   'import * as BunnySDK from "@bunny.net/edgescript-sdk";',
   'const BunnySDK = undefined;',
 );
-const { handleRequest, validateManifest } = await import(
+const { handleRequest, validateManifest, isVersionTag } = await import(
   'data:text/javascript;base64,' + Buffer.from(testableSource).toString('base64')
 );
 
@@ -23,7 +23,6 @@ function sign(body, secret = SECRET) {
 function baseEnv(overrides = {}) {
   return {
     CARROTHOLE_REPO: 'zimme/example-deploy',
-    CARROTHOLE_TAG_PREFIX: 'deploy-',
     CARROTHOLE_APP_ID: 'app-1',
     CARROTHOLE_MGMT_PZ_ID: '10',
     CARROTHOLE_APP_PZ_ID: '11',
@@ -56,7 +55,7 @@ test('healthz returns ok without auth', async () => {
 });
 
 test('webhook rejects missing or invalid HMAC signature', async () => {
-  const body = JSON.stringify({ ref: 'refs/tags/deploy-1', repository: { full_name: 'zimme/example-deploy' } });
+  const body = JSON.stringify({ ref: 'refs/tags/2026.12.26', repository: { full_name: 'zimme/example-deploy' } });
   const res = await handleRequest(
     new Request('https://deployer.b-cdn.net/webhook', {
       method: 'POST',
@@ -69,7 +68,7 @@ test('webhook rejects missing or invalid HMAC signature', async () => {
 });
 
 test('webhook ignores non-matching tags and rejects wrong repo', async () => {
-  const wrongRepo = JSON.stringify({ ref: 'refs/tags/deploy-1', repository: { full_name: 'evil/repo' } });
+  const wrongRepo = JSON.stringify({ ref: 'refs/tags/2026.12.26', repository: { full_name: 'evil/repo' } });
   const res1 = await handleRequest(
     new Request('https://deployer.b-cdn.net/webhook', {
       method: 'POST',
@@ -80,17 +79,44 @@ test('webhook ignores non-matching tags and rejects wrong repo', async () => {
   );
   assert.equal(res1.status, 403);
 
-  const nonDeploy = JSON.stringify({ ref: 'refs/heads/main', repository: { full_name: 'zimme/example-deploy' } });
-  const res2 = await handleRequest(
+  for (const payload of [
+    { ref: 'refs/heads/main', repository: { full_name: 'zimme/example-deploy' } },
+    { ref: 'refs/tags/wip', repository: { full_name: 'zimme/example-deploy' } },
+    { ref: 'refs/tags/backup-old', repository: { full_name: 'zimme/example-deploy' } },
+    { ref: 'refs/tags/2026.12.26', deleted: true, repository: { full_name: 'zimme/example-deploy' } },
+  ]) {
+    const body = JSON.stringify(payload);
+    const res = await handleRequest(
+      new Request('https://deployer.b-cdn.net/webhook', {
+        method: 'POST',
+        headers: { 'x-github-event': 'push', 'x-hub-signature-256': sign(body) },
+        body,
+      }),
+      baseEnv(),
+    );
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true, ignored: true });
+  }
+
+  // Optional custom prefix still filters strictly when configured.
+  const customIgnored = JSON.stringify({ ref: 'refs/tags/1.0.0', repository: { full_name: 'zimme/example-deploy' } });
+  const res3 = await handleRequest(
     new Request('https://deployer.b-cdn.net/webhook', {
       method: 'POST',
-      headers: { 'x-github-event': 'push', 'x-hub-signature-256': sign(nonDeploy) },
-      body: nonDeploy,
+      headers: { 'x-github-event': 'push', 'x-hub-signature-256': sign(customIgnored) },
+      body: customIgnored,
     }),
-    baseEnv(),
+    baseEnv({ CARROTHOLE_TAG_PREFIX: 'prod-' }),
   );
-  assert.equal(res2.status, 200);
-  assert.deepEqual(await res2.json(), { ok: true, ignored: true });
+  assert.equal(res3.status, 200);
+  assert.deepEqual(await res3.json(), { ok: true, ignored: true });
+
+  for (const tag of ['1.0.0', 'v1.2.3-rc.1', '2026.12.26', '2026-12-26.1']) {
+    assert.equal(isVersionTag(tag), true, tag);
+  }
+  for (const tag of ['wip', 'backup-old', 'deploy-2026-12-26', '2026.13.01']) {
+    assert.equal(isVersionTag(tag), false, tag);
+  }
 });
 
 test('webhook fetches manifest at exact tag and reconciles Bunny without leaking secrets', async () => {
@@ -99,7 +125,7 @@ test('webhook fetches manifest at exact tag and reconciles Bunny without leaking
   const fakeFetch = async (url, init = {}) => {
     calls.push({ url, method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : null });
     if (url.startsWith('https://api.github.com/repos/zimme/example-deploy/contents/carrothole.json')) {
-      assert.ok(url.includes('ref=deploy-2026-12-26'));
+      assert.ok(url.includes('ref=2026.12.26'));
       assert.equal(init.headers.Authorization, 'Bearer ' + 'github_pat' + '_test_never_leaked');
       return new Response(JSON.stringify(manifest), { status: 200 });
     }
@@ -119,7 +145,7 @@ test('webhook fetches manifest at exact tag and reconciles Bunny without leaking
   };
 
   const body = JSON.stringify({
-    ref: 'refs/tags/deploy-2026-12-26',
+    ref: 'refs/tags/2026.12.26',
     repository: { full_name: 'zimme/example-deploy' },
   });
   const res = await handleRequest(
@@ -138,7 +164,7 @@ test('webhook fetches manifest at exact tag and reconciles Bunny without leaking
   assert.ok(!text.includes(SECRET));
   const json = JSON.parse(text);
   assert.equal(json.ok, true);
-  assert.equal(json.tag, 'deploy-2026-12-26');
+  assert.equal(json.tag, '2026.12.26');
   assert.equal(json.version, '1.0.0-rc.33');
   const mgmtPolicy = calls.find((c) => c.url === 'https://api.bunny.net/pullzone/10' && c.method === 'POST');
   const appPolicy = calls.find((c) => c.url === 'https://api.bunny.net/pullzone/11' && c.method === 'POST');
@@ -180,7 +206,7 @@ test('webhook does not enable ForceSSL when loadFreeCertificate fails', async ()
   };
 
   const body = JSON.stringify({
-    ref: 'refs/tags/deploy-2026-12-26',
+    ref: 'refs/tags/2026.12.26',
     repository: { full_name: 'zimme/example-deploy' },
   });
   const res = await handleRequest(

@@ -37,7 +37,7 @@ const DEPLOYER_JS: &str = include_str!("deployer.js");
 #[derive(Clone, Debug)]
 pub struct GitOpsOptions {
     pub repo: String,
-    pub tag_prefix: String,
+    pub tag_prefix: Option<String>,
     pub public_repo: bool,
     pub skip_github_token: bool,
     pub skip_webhook: bool,
@@ -648,12 +648,9 @@ pub fn setup_gitops(
     let webhook_secret = random_hex_32()?;
 
     set_script_var(profile, script_id, "CARROTHOLE_REPO", &opts.repo)?;
-    set_script_var(
-        profile,
-        script_id,
-        "CARROTHOLE_TAG_PREFIX",
-        &opts.tag_prefix,
-    )?;
+    if let Some(prefix) = &opts.tag_prefix {
+        set_script_var(profile, script_id, "CARROTHOLE_TAG_PREFIX", prefix)?;
+    }
     set_script_var(profile, script_id, "CARROTHOLE_APP_ID", &deploy.app_id)?;
     set_script_var(
         profile,

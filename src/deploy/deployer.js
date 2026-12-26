@@ -4,7 +4,7 @@
 //
 // Plain environment variables:
 //   CARROTHOLE_REPO        (owner/repo)
-//   CARROTHOLE_TAG_PREFIX  (default: deploy-)
+//   CARROTHOLE_TAG_PREFIX  (optional custom prefix; defaults to SemVer or CalVer tags)
 //   CARROTHOLE_APP_ID      (Magic Containers app ID)
 //   CARROTHOLE_MGMT_PZ_ID  (management Pull Zone ID)
 //   CARROTHOLE_APP_PZ_ID   (application Pull Zone ID)
@@ -171,20 +171,32 @@ export async function verifySignature(rawBody, signatureHeader, secret) {
   return timingSafeEqualHex(hex, signatureHeader.slice("sha256=".length));
 }
 
+const SEMVER_TAG =
+  /^v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$/;
+const CALVER_TAG =
+  /^v?20[0-9]{2}[.-](?:0?[1-9]|1[0-2])(?:[.-](?:0?[1-9]|[12][0-9]|3[01]))?(?:[.-][0-9A-Za-z-]+)?$/;
+
+export function isVersionTag(tag) {
+  return typeof tag === "string" && (SEMVER_TAG.test(tag) || CALVER_TAG.test(tag));
+}
+
 function extractDeployTag(event, payload, tagPrefix) {
+  let tag = null;
   if (event === "push") {
-    const prefix = `refs/tags/${tagPrefix}`;
-    if (typeof payload.ref === "string" && payload.ref.startsWith(prefix)) {
-      return payload.ref.slice("refs/tags/".length);
+    if (payload?.deleted === true) return null;
+    if (typeof payload?.ref === "string" && payload.ref.startsWith("refs/tags/")) {
+      tag = payload.ref.slice("refs/tags/".length);
     }
-    return null;
+  } else if (event === "release" && payload?.action === "published") {
+    if (typeof payload?.release?.tag_name === "string") {
+      tag = payload.release.tag_name;
+    }
   }
-  if (event === "release" && payload.action === "published") {
-    const tag = payload.release?.tag_name;
-    if (typeof tag === "string" && tag.startsWith(tagPrefix)) return tag;
-    return null;
+  if (typeof tag !== "string" || !tag) return null;
+  if (typeof tagPrefix === "string" && tagPrefix.length > 0) {
+    return tag.startsWith(tagPrefix) ? tag : null;
   }
-  return null;
+  return isVersionTag(tag) ? tag : null;
 }
 
 async function bunnyApi(fetchImpl, apiKey, method, path, body) {
@@ -449,7 +461,7 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
     return jsonResponse(403, { ok: false, error: "repository mismatch" });
   }
   const event = request.headers.get("x-github-event") ?? "";
-  const tagPrefix = env.CARROTHOLE_TAG_PREFIX || "deploy-";
+  const tagPrefix = env.CARROTHOLE_TAG_PREFIX || "";
   const tag = extractDeployTag(event, payload, tagPrefix);
   if (!tag) {
     return jsonResponse(200, { ok: true, ignored: true });

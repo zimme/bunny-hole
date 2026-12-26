@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 
 use crate::client::bootstrap;
 use manifest::{
-    DEFAULT_CONFIG_PATH, DEFAULT_IMAGE_NAME, DEFAULT_IMAGE_NAMESPACE, DEFAULT_TAG_PREFIX,
-    GitOpsConfig, HostManifest, ProvisioningConfig, ReleaseChannel, resolve_release_digest,
+    DEFAULT_CONFIG_PATH, DEFAULT_IMAGE_NAME, DEFAULT_IMAGE_NAMESPACE, GitOpsConfig, HostManifest,
+    ProvisioningConfig, ReleaseChannel, resolve_release_digest,
 };
 
 const INITIAL_SETUP_HELP: &str = "Carrothole initial host setup (operator command)
@@ -34,7 +34,7 @@ Options:
   --channel <stable|rc>     Release channel (default: inferred from version)
   --bunny-profile <name>    Pre-authenticated Bunny CLI profile (no API keys exposed)
   --repo <owner/repo>       GitHub deployment repo for pull-based GitOps Edge Script
-  --tag-prefix <prefix>     Tag prefix that triggers GitOps deploys (default: deploy-)
+  --tag-prefix <prefix>     Optional tag prefix (default: any SemVer or CalVer tag)
   --config <path>           Manifest path (default: carrothole.json)
   --owner-state-dir <path>  Private directory for offline owner identity
   --scaffold-only           Write repo files only (do not touch Bunny or GitHub)
@@ -291,7 +291,7 @@ pub fn run_initial_setup(args: &[&str]) -> bool {
     let mut channel: Option<ReleaseChannel> = None;
     let mut profile: Option<String> = None;
     let mut repo: Option<String> = None;
-    let mut tag_prefix = DEFAULT_TAG_PREFIX.to_owned();
+    let mut tag_prefix: Option<String> = None;
     let mut config_path = PathBuf::from(DEFAULT_CONFIG_PATH);
     let mut owner_state_dir: Option<PathBuf> = None;
     let mut scaffold_only = false;
@@ -339,7 +339,9 @@ pub fn run_initial_setup(args: &[&str]) -> bool {
                     profile = Some(next_value(args, &mut i, "--bunny-profile")?.to_owned())
                 }
                 "--repo" => repo = Some(next_value(args, &mut i, "--repo")?.to_owned()),
-                "--tag-prefix" => tag_prefix = next_value(args, &mut i, "--tag-prefix")?.to_owned(),
+                "--tag-prefix" => {
+                    tag_prefix = Some(next_value(args, &mut i, "--tag-prefix")?.to_owned())
+                }
                 "--config" => config_path = PathBuf::from(next_value(args, &mut i, "--config")?),
                 "--owner-state-dir" => {
                     owner_state_dir = Some(PathBuf::from(next_value(
@@ -480,7 +482,7 @@ pub fn run_initial_setup(args: &[&str]) -> bool {
                     &mut transport,
                     &gitops::GitOpsOptions {
                         repo: repo_name,
-                        tag_prefix: manifest.effective_tag_prefix().to_owned(),
+                        tag_prefix: manifest.effective_tag_prefix().map(str::to_owned),
                         public_repo,
                         skip_github_token,
                         skip_webhook,

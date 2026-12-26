@@ -58,9 +58,11 @@ Pass `--public-repo` for public deployment repositories (no GitHub read token ne
    or `provisioning`).
 2. Open a pull request. The secret-free `Check deployment` workflow verifies the release
    manifest with `carrothole --validate carrothole.json`.
-3. Merge and push a `deploy-*` tag (for example `deploy-2026-12-26`) or publish a
-   matching GitHub Release. Bunny's Edge Script verifies the webhook HMAC, fetches
-   `carrothole.json` at that exact tag, validates every invariant, and converges Bunny.
+3. Merge and push a SemVer or CalVer tag (for example `1.0.0` or `2026.12.26`) or
+   publish a matching GitHub Release. Bunny's Edge Script verifies the webhook HMAC,
+   fetches `carrothole.json` at that exact tag, validates every invariant, and converges
+   Bunny. Set optional `gitops.tag_prefix` only if you want a custom prefix such as
+   `prod-`.
 
 To run the same reconciler manually instead of using the webhook:
 
