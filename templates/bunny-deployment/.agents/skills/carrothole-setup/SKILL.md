@@ -19,9 +19,10 @@ When the user asks to set up Carrothole on `<domain>` from an empty folder:
    - `channel`: `stable` (ask only if opting into `rc`)
    - `bunny` CLI profile to authorize (for example `zimme`)
    - GitHub deployment repo (`<owner/repo>`, private by default; pass `--public-repo` if public)
-3. Once approved, run the verified `carrothole --initial-setup` command. Do not ask the
-   user to install OpenTofu or Terraform, do not create an S3 state Storage Zone, and do
-   not put Bunny secrets in GitHub.
+3. Once approved, install the verified `carrothole` CLI if missing (pass
+   `CARROTHOLE_VERSION=<version>` to `install.sh` for `-rc.N` pre-releases) and run
+   `carrothole --initial-setup`. Do not ask the user to install OpenTofu or Terraform,
+   do not create an S3 state Storage Zone, and do not put Bunny secrets in GitHub.
 
 ## Commands
 

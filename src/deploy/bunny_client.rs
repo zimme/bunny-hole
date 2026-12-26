@@ -120,9 +120,9 @@ impl BunnyTransport for BunnyCliTransport {
 }
 
 /// Direct HTTPS transport to `https://api.bunny.net` using `BUNNYNET_API_KEY`.
+#[derive(Clone)]
 pub struct BunnyHttpTransport {
     api_key: Zeroizing<String>,
-    runtime: tokio::runtime::Runtime,
     tls: TlsConnector,
 }
 
@@ -134,13 +134,8 @@ impl BunnyHttpTransport {
         }
         let tls = crate::tls_config::https_client_config(crate::tls_config::webpki_roots())
             .map_err(|err| err.to_owned())?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| format!("failed to initialize HTTPS runtime: {err}"))?;
         Ok(Self {
             api_key: Zeroizing::new(trimmed.to_owned()),
-            runtime,
             tls: TlsConnector::from(Arc::new(tls)),
         })
     }
@@ -231,9 +226,25 @@ impl BunnyHttpTransport {
 
 impl BunnyTransport for BunnyHttpTransport {
     fn request(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
-        self.runtime
-            .block_on(async { timeout(HTTP_TIMEOUT, self.send(method, path, body)).await })
-            .map_err(|_| format!("Bunny API {method} {path} timed out"))?
+        // Run on a dedicated OS thread with its own Tokio runtime so callers inside
+        // `#[tokio::main]` never panic with nested `block_on`.
+        let client = self.clone();
+        let method = method.to_owned();
+        let path = path.to_owned();
+        let body = body.cloned();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|err| format!("failed to initialize HTTPS runtime: {err}"))?;
+            runtime
+                .block_on(async {
+                    timeout(HTTP_TIMEOUT, client.send(&method, &path, body.as_ref())).await
+                })
+                .map_err(|_| format!("Bunny API {method} {path} timed out"))?
+        })
+        .join()
+        .map_err(|_| "Bunny HTTPS request thread terminated unexpectedly".to_owned())?
     }
 }
 
@@ -449,5 +460,18 @@ mod tests {
             p
         };
         assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn http_transport_runs_cleanly_inside_tokio_runtime() {
+        let mut transport =
+            BunnyHttpTransport::new(Zeroizing::new(format!("{}_{}", "bnyscpd", "x".repeat(24))))
+                .unwrap();
+        let err =
+            tokio::task::spawn_blocking(move || transport.request("GET", "missing-slash", None))
+                .await
+                .unwrap()
+                .unwrap_err();
+        assert!(err.contains("must start with '/'"));
     }
 }

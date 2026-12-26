@@ -14,7 +14,7 @@ use hyper_util::rt::TokioIo;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, IsTerminal, Write},
+    io::{self, BufRead, Write},
     process::{Command, Stdio},
     sync::Arc,
 };
@@ -302,7 +302,11 @@ fn try_open_browser(url: &str) {
 
 /// One-shot loopback browser handoff so a private-repo GitHub PAT never touches
 /// AI chat, shell history, argv, or stdout.
-async fn read_token_browser(pat_url: &str) -> Result<Zeroizing<String>, String> {
+async fn read_token_browser(
+    pat_url: &str,
+    open_browser: bool,
+    ready_tx: Option<oneshot::Sender<String>>,
+) -> Result<Zeroizing<String>, String> {
     let nonce = random_hex_32()?;
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -314,7 +318,12 @@ async fn read_token_browser(pat_url: &str) -> Result<Zeroizing<String>, String> 
     let setup_url = format!("http://127.0.0.1:{port}/setup?nonce={}", nonce.as_str());
     eprintln!("Open this local one-shot page to enter your read-only GitHub token:");
     eprintln!("  {setup_url}");
-    try_open_browser(&setup_url);
+    if open_browser {
+        try_open_browser(&setup_url);
+    }
+    if let Some(tx) = ready_tx {
+        let _ = tx.send(setup_url);
+    }
 
     let (tx, rx) = oneshot::channel::<Zeroizing<String>>();
     let tx = Arc::new(Mutex::new(Some(tx)));
@@ -457,51 +466,87 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+/// Run the loopback browser handoff on a dedicated OS thread with its own Tokio runtime
+/// so calling it from inside `#[tokio::main]` never panics with nested `block_on`.
+fn run_browser_handoff_blocking(
+    pat_url: &str,
+    open_browser: bool,
+    ready_tx: Option<oneshot::Sender<String>>,
+) -> Result<Zeroizing<String>, String> {
+    let pat_url = pat_url.to_owned();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|err| format!("failed to start loopback server: {err}"))?;
+        rt.block_on(read_token_browser(&pat_url, open_browser, ready_tx))
+    })
+    .join()
+    .map_err(|_| "loopback token handoff thread terminated unexpectedly".to_owned())?
+}
+
 fn capture_github_token(pat_url: &str, no_browser: bool) -> Result<Zeroizing<String>, String> {
-    if !no_browser && !io::stdin().is_terminal() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| format!("failed to start loopback server: {err}"))?;
-        return rt.block_on(read_token_browser(pat_url));
-    }
-    if io::stdin().is_terminal() && no_browser {
-        return read_token_tty(pat_url);
-    }
     if !no_browser {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| format!("failed to start loopback server: {err}"))?;
-        return rt.block_on(read_token_browser(pat_url));
+        return run_browser_handoff_blocking(pat_url, true, None);
     }
     read_token_tty(pat_url)
 }
 
+fn find_existing_webhook_id(repo: &str, webhook_url: &str) -> Option<u64> {
+    let output = Command::new("gh")
+        .args(["api", &format!("repos/{repo}/hooks")])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let hooks: Value = serde_json::from_slice(&output.stdout).ok()?;
+    hooks.as_array()?.iter().find_map(|hook| {
+        let url = hook.pointer("/config/url").and_then(Value::as_str)?;
+        if url == webhook_url {
+            hook.get("id").and_then(Value::as_u64)
+        } else {
+            None
+        }
+    })
+}
+
 fn register_github_webhook(repo: &str, webhook_url: &str, secret: &str) -> Result<bool, String> {
-    let payload = Zeroizing::new(
-        json!({
-            "name": "web",
-            "active": true,
-            "events": ["push", "release"],
-            "config": {
-                "url": webhook_url,
-                "content_type": "json",
-                "secret": secret,
-                "insecure_ssl": "0"
-            }
-        })
-        .to_string(),
-    );
-    let mut child = match Command::new("gh")
-        .args([
-            "api",
-            &format!("repos/{repo}/hooks"),
-            "--method",
+    let existing_id = find_existing_webhook_id(repo, webhook_url);
+    let (method, endpoint, body_json) = match existing_id {
+        Some(id) => (
+            "PATCH",
+            format!("repos/{repo}/hooks/{id}"),
+            json!({
+                "active": true,
+                "events": ["push", "release"],
+                "config": {
+                    "url": webhook_url,
+                    "content_type": "json",
+                    "secret": secret,
+                    "insecure_ssl": "0"
+                }
+            }),
+        ),
+        None => (
             "POST",
-            "--input",
-            "-",
-        ])
+            format!("repos/{repo}/hooks"),
+            json!({
+                "name": "web",
+                "active": true,
+                "events": ["push", "release"],
+                "config": {
+                    "url": webhook_url,
+                    "content_type": "json",
+                    "secret": secret,
+                    "insecure_ssl": "0"
+                }
+            }),
+        ),
+    };
+    let payload = Zeroizing::new(body_json.to_string());
+    let mut child = match Command::new("gh")
+        .args(["api", &endpoint, "--method", method, "--input", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -525,6 +570,35 @@ fn register_github_webhook(repo: &str, webhook_url: &str, secret: &str) -> Resul
         ));
     }
     Ok(true)
+}
+
+fn cleanup_old_scoped_keys(transport: &mut dyn BunnyTransport, slug: &str, keep_id: Option<&str>) {
+    let prefix = format!("carrothole-gitops-{slug}-");
+    let Ok(resp) = transport.request("GET", "/apikey/scoped", None) else {
+        return;
+    };
+    let Some(items) = resp
+        .get("Items")
+        .or_else(|| resp.get("items"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for item in items {
+        let name = item
+            .get("Name")
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let id = item
+            .get("Id")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !id.is_empty() && name.starts_with(&prefix) && keep_id != Some(id) {
+            let _ = transport.request("DELETE", &format!("/apikey/scoped/{id}"), None);
+        }
+    }
 }
 
 /// Set or rotate only `GITHUB_READ_TOKEN` on the existing Bunny Edge Script.
@@ -571,12 +645,6 @@ pub fn setup_gitops(
     let pat_url = build_pat_url(&opts.repo, &slug);
 
     let (script_id, webhook_url) = ensure_edge_script(profile, &script_name)?;
-    let key_name = format!(
-        "carrothole-gitops-{}-{}",
-        slug,
-        &random_hex_32()?.as_str()[..8]
-    );
-    let (scoped_key_id, scoped_key) = mint_scoped_key(transport, &key_name, deploy)?;
     let webhook_secret = random_hex_32()?;
 
     set_script_var(profile, script_id, "CARROTHOLE_REPO", &opts.repo)?;
@@ -608,10 +676,19 @@ pub fn setup_gitops(
         )?;
     }
 
+    // Capture the private-repo GitHub PAT before minting a scoped Bunny key so an
+    // aborted or timed-out prompt never leaves an orphaned API key behind.
     let mut github_token = None;
     if !opts.public_repo && !opts.skip_github_token {
         github_token = Some(capture_github_token(&pat_url, opts.no_browser)?);
     }
+
+    let key_name = format!(
+        "carrothole-gitops-{}-{}",
+        slug,
+        &random_hex_32()?.as_str()[..8]
+    );
+    let (scoped_key_id, scoped_key) = mint_scoped_key(transport, &key_name, deploy)?;
 
     let mut secrets = vec![
         ("BUNNY_API_KEY", scoped_key.as_str()),
@@ -621,6 +698,7 @@ pub fn setup_gitops(
         secrets.push(("GITHUB_READ_TOKEN", tok));
     }
     push_script_secrets(profile, script_id, &secrets)?;
+    cleanup_old_scoped_keys(transport, &slug, scoped_key_id.as_deref());
 
     let webhook_registered = if opts.skip_webhook {
         false
@@ -660,5 +738,52 @@ mod tests {
             "invalid_prefix_12345678901234567890"
         ));
         assert_eq!(url_decode("a%2Fb+c"), Zeroizing::new("a/b c".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn browser_handoff_runs_cleanly_inside_tokio_runtime() {
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let pat_url = "https://github.com/settings/personal-access-tokens/new";
+        let server_task = tokio::task::spawn_blocking(move || {
+            run_browser_handoff_blocking(pat_url, false, Some(ready_tx))
+        });
+
+        let setup_url = ready_rx.await.unwrap();
+        let (origin, nonce) = setup_url.split_once("/setup?nonce=").unwrap();
+        let addr = origin.strip_prefix("http://").unwrap();
+        let synthetic = format!("{}_{}", "github_pat", "Z".repeat(24));
+
+        // Verify GET /setup serves the HTML form.
+        let mut get_stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let get_req = format!(
+            "GET /setup?nonce={nonce} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        );
+        tokio::io::AsyncWriteExt::write_all(&mut get_stream, get_req.as_bytes())
+            .await
+            .unwrap();
+        let mut get_resp = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut get_stream, &mut get_resp)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&get_resp).contains("200 OK"));
+
+        // Verify POST /submit returns the token cleanly without nested runtime panic.
+        let body = format!("token={synthetic}");
+        let mut post_stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let post_req = format!(
+            "POST /submit?nonce={nonce} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        tokio::io::AsyncWriteExt::write_all(&mut post_stream, post_req.as_bytes())
+            .await
+            .unwrap();
+        let mut post_resp = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut post_stream, &mut post_resp)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&post_resp).contains("200 OK"));
+
+        let captured = server_task.await.unwrap().unwrap();
+        assert_eq!(captured.as_str(), synthetic);
     }
 }

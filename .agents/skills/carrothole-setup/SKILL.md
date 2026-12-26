@@ -41,7 +41,9 @@ defaults:
 Once approved:
 
 1. Install the verified `carrothole` CLI binary if missing
-   (`install.sh` with `CARROTHOLE_VERIFY_ATTESTATION=1`).
+   (`install.sh` with `CARROTHOLE_VERIFY_ATTESTATION=1`; pass
+   `CARROTHOLE_VERSION=<version>` when installing a pre-release `-rc.N` tag since
+   `/releases/latest` only returns stable releases).
 2. Run `carrothole --initial-setup` with the approved arguments. Do **not** ask to
    install OpenTofu or Terraform, do **not** create an S3 state Storage Zone, and do
    **not** add Bunny API keys to GitHub.
