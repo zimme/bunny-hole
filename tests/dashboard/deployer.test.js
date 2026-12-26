@@ -111,7 +111,7 @@ test('webhook ignores non-matching tags and rejects wrong repo', async () => {
   assert.equal(res3.status, 200);
   assert.deepEqual(await res3.json(), { ok: true, ignored: true });
 
-  for (const tag of ['1.0.0', 'v1.2.3-rc.1', '2026.12.26', '2026-12-26.1']) {
+  for (const tag of ['1.0.0', 'v1.2.3-rc.1', '1.0.0+1', '2026.12.26', '2026.12.27.1', '2026-12-26.1']) {
     assert.equal(isVersionTag(tag), true, tag);
   }
   for (const tag of ['wip', 'backup-old', 'deploy-2026-12-26', '2026.13.01']) {

@@ -51,6 +51,10 @@ Once live verification passes, give the user concise step-by-step instructions f
    - Start `carrothole connector` and expose a local service (for example
      `carrothole http 3000`).
 
+For Day-1+ config changes and upgrades in the deployment repo, recommend CalVer tags
+(`YYYY.MM.DD` or `YYYY.MM.DD.N` for same-day deploys; SemVer tags are also accepted)
+while `carrothole.json` pins Carrothole's SemVer `version` and `image_digest`.
+
 ## Commands
 
 - **Initial setup (full Day-0 scaffold + Bunny host + Edge Script GitOps):**

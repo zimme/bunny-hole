@@ -34,7 +34,7 @@ Options:
   --channel <stable|rc>     Release channel (default: inferred from version)
   --bunny-profile <name>    Pre-authenticated Bunny CLI profile (no API keys exposed)
   --repo <owner/repo>       GitHub deployment repo for pull-based GitOps Edge Script
-  --tag-prefix <prefix>     Optional tag prefix (default: any SemVer or CalVer tag)
+  --tag-prefix <prefix>     Optional tag prefix (default: CalVer or SemVer tags)
   --config <path>           Manifest path (default: carrothole.json)
   --owner-state-dir <path>  Private directory for offline owner identity
   --scaffold-only           Write repo files only (do not touch Bunny or GitHub)

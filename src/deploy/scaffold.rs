@@ -35,7 +35,7 @@ carrothole --initial-setup --bunny-profile <profile> --repo <owner/repo>
 
 1. Edit `carrothole.json` (version, `image_digest`, `application_hostnames`, or channel).
 2. Open a PR so the secret-free `Check deployment` workflow runs `carrothole --validate`.
-3. Merge and push a SemVer or CalVer tag (for example `1.0.0` or `2026.12.26`) for pull-based Bunny Edge Script GitOps (set optional `gitops.tag_prefix` for multi-environment repos), or run:
+3. Merge and push a CalVer tag (recommended, for example `2026.12.27` or `2026.12.27.1`; SemVer tags are also accepted) for pull-based Bunny Edge Script GitOps (set optional `gitops.tag_prefix` for multi-environment repos), or run:
 
 ```sh
 carrothole --deploy carrothole.json --plan --bunny-profile <profile>
