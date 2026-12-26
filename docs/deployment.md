@@ -2,8 +2,8 @@
 
 Deploy one Magic Container instance in one region, pinning a published
 `ghcr.io/zimme/carrothole-host` image by `sha256:` digest. Evaluation releases (`-rc.N`)
-require explicit opt-in (`allow_release_candidate=true`). Never mount an older product's
-database.
+require explicit opt-in (`"channel": "rc"` in `carrothole.json`). Never mount an older
+product's database.
 
 Use the [deployment template](../templates/bunny-deployment/README.md)
 (`carrothole.json`, the hidden `carrothole --initial-setup` operator command, and the
@@ -37,9 +37,9 @@ bucket, or Bunny API keys in GitHub are required. With an AI agent, follow
 
 ## Advanced options
 
-- **External DNS vs Bunny DNS:** set `dns_zone_domain = null` and `dns_zone_id = null`
-  to manage CNAME/ALIAS records outside Bunny (no Bunny nameservers required). Set both
-  for Bunny-managed DNS records or automatic hostname provisioning.
+- **External DNS vs Bunny DNS:** set `"manage_dns": false` in `carrothole.json` to
+  manage CNAME/ALIAS records outside Bunny (no Bunny nameservers required). Leave
+  `"manage_dns": true` for Bunny-managed DNS records or automatic hostname provisioning.
 - **Automatic HTTP subdomains:** keep account credentials off the host. For
   [automatic HTTP names](provisioning.md), use a scoped runtime key (or the
   [isolated worker](provision-worker.md)). Static deployments need no host token.

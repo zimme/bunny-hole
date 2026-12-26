@@ -23,6 +23,13 @@ When the user asks to set up Carrothole on `<domain>` from an empty folder:
    `CARROTHOLE_VERSION=<version>` to `install.sh` for `-rc.N` pre-releases) and run
    `carrothole --initial-setup`. Do not ask the user to install OpenTofu or Terraform,
    do not create an S3 state Storage Zone, and do not put Bunny secrets in GitHub.
+4. After `--initial-setup` finishes and the deployment repo is pushed, probe
+   `https://carrothole.<domain>/healthz` and
+   `https://carrothole.<domain>/.well-known/carrothole`. If `pending_tls` is non-empty,
+   check `dig +short NS <domain>` before assuming DNS is not delegated; if Bunny's
+   nameservers are already active, retry
+   `carrothole --deploy carrothole.json --bunny-profile <profile>` once to finish TLS
+   issuance and `ForceSSL`.
 
 ## Commands
 

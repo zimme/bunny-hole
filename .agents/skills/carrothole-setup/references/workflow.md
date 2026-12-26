@@ -19,7 +19,7 @@ management_hostname: carrothole.example.com
 route_hostnames: [service.example]
 origin: http://127.0.0.1:8123
 dns_owner: consumer | another operator
-path: terraform | dashboard
+path: cli | dashboard
 runtime: native | compose | kubernetes
 ```
 
@@ -33,65 +33,20 @@ authentication, transport behavior, or one-instance invariant as part of setup.
 
 ## 2. Inspect the template without credentials
 
-Read the template README, Terraform variables/examples, provider lockfile, workflows,
-and deployment-template documentation. Run only offline/read-only checks first:
+Read the deployment template README, `carrothole.json`, and workflows. Run only
+offline/read-only checks first:
 
-- format and validate Terraform with backend initialization disabled;
+- validate `carrothole.json` offline (`carrothole --validate carrothole.json`);
 - repository docs and static template checks;
 - secret scanning and mutable-reference checks;
 - image digest, port, probe, volume, region, and replica assertions; and
 - a diff review of all generated files.
 
-The template must not contain an API key, registry password, owner private key, device
-key, passkey, Kubernetes Secret, state file, plan file, or session token. Keep
-`.terraform/`, `*.tfstate*`, `*.tfplan`, crash logs, and local variable files ignored.
-Terraform state can contain environment values and resource metadata; use an encrypted,
-locked remote backend selected and secured by the consumer. Backend configuration cannot
-safely be inferred from ordinary variables and must be completed privately.
+The repository must not contain an API key, registry password, owner private key, device
+key, passkey, Kubernetes Secret, webhook secret, GitHub PAT, or session token. Keep
+local state files ignored.
 
-## 3. Choose Terraform or dashboard
-
-### Terraform path
-
-Terraform manages only resources and fields documented by the pinned Bunny provider. Use
-one required and allowed region, `regions_max_allowed = 1`, and min/max replicas of one.
-Keep container, environment, endpoint, and volume blocks in the provider's required
-stable order. Pin the provider and action/tool versions and use the committed lockfile.
-Reference an immutable image digest.
-
-Magic Containers creates a CDN Pull Zone as a side effect for each endpoint. The
-template therefore target-applies only the application, imports the generated management
-and public zones, records their IDs and actual generated names in `bootstrap_handoff`, and
-stops. Commit
-those exact values before the full plan: Pull Zone `name` is replacement-only in the
-pinned provider, so an arbitrary desired name is not a normal convergence change. Treat
-IDs and generated names as public inventory, but do not rename endpoint blocks casually:
-a rename may recreate a Pull Zone. If the application or zone already exists, inspect it
-first and obtain explicit approval before importing/adopting it. First run a reviewed
-full plan with hostname TLS disabled to converge policy and optional Bunny DNS records.
-After DNS propagation is verified, review and approve a separate apply that enables
-managed TLS.
-
-The pinned provider can configure the adopted zones' cache/WebSocket policy, exact
-custom hostnames, managed TLS, and optional records in an existing Bunny DNS zone.
-Configuration is not proof of deployed behavior: verify certificates, DNS, caching, and
-WSS after apply. Record an actual provider gap as a manual item instead of inventing an
-argument.
-
-Do not put a secret in `TF_VAR_*`, a checked-in tfvars file, a plan artifact, an output,
-or a shell argument. The Bunny API key and backend credentials belong only in a
-pre-created protected environment or private terminal. Never run the credential-bearing
-workflow on a PR or a workflow checkout controlled by an untrusted contributor.
-
-When using the template workflows, dispatch `Plan deployment` with the intended
-`bootstrap` or `apply` operation first. Review the plan and record the public commit SHA
-and canonical plan SHA-256 from its summary. The separate protected apply accepts those
-values only when the commit is still the default-branch tip and the reproduced plan has
-the same digest. Any mismatch is a stop condition requiring a new review. Do not export
-or upload the saved plan or its normalized JSON.
-
-After apply, report only app/container/endpoint/pull-zone IDs, region, image digest,
-hostnames, and health status. Keep state and logs private.
+## 3. Choose CLI GitOps or dashboard
 
 ### Bunny CLI and `carrothole --initial-setup`
 
@@ -101,6 +56,13 @@ that profile so all Bunny resource creation, scoped key minting, encrypted Edge 
 secret uploads, webhook registration, and optional loopback PAT handoff stay inside the
 compiled `carrothole` binary.
 
+Magic Containers creates a CDN Pull Zone as a side effect for each endpoint. The
+reconciler waits for both generated zones, hardens their cache/retry/TLS/WebSocket
+policy, attaches the exact hostnames, optionally creates Bunny DNS CNAME records, and
+requests free TLS with retries before enabling `ForceSSL`. If `pending_tls` is still
+non-empty after setup and Bunny nameservers are already active (`dig +short NS <domain>`),
+run `carrothole --deploy carrothole.json --bunny-profile <profile>` once to finish TLS.
+
 For safe read-only lookups, pipe JSON output through `jq` to non-secret fields only:
 
 - `bunny dns zones list -p <profile> -o json | jq '[.[] | {Id, Domain}]'`
@@ -109,6 +71,15 @@ For safe read-only lookups, pipe JSON output through `jq` to non-secret fields o
 
 Never run `bunny config show`, `bunny storage zones credentials`, or raw secret-producing
 pipes inside an agent shell.
+
+For Day-1+ updates, edit `carrothole.json`, verify `Check deployment` passes on a PR,
+then push a `deploy-*` tag (or publish a matching GitHub Release) so the pull-based
+Bunny Edge Script converges the pinned resources. To run the same reconciler manually,
+use `carrothole --deploy carrothole.json --plan --bunny-profile <profile>` followed by
+`carrothole --deploy carrothole.json --plan-hash <sha256:...> --bunny-profile <profile>`.
+
+After apply, report only app/container/endpoint/pull-zone IDs, region, image digest,
+hostnames, and health status. Keep keys and logs private.
 
 ### Dashboard fallback
 
@@ -189,6 +160,6 @@ explicit approval and must include a backup/retention decision for the persisten
 and a warning that it removes identity, enrollments, passkeys, grants, routes, and audit
 history.
 
-For explicit RC evaluation, use the canonical lowercase MAJOR.MINOR.0-rc.N release,
+For explicit RC evaluation, use the canonical lowercase `MAJOR.MINOR.0-rc.N` release,
 verify the attested deployment archive and pinned host digest, and set
-`allow_release_candidate=true`. Stable release use remains the default.
+`"channel": "rc"` in `carrothole.json`. Stable release use remains the default.

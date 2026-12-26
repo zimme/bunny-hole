@@ -789,7 +789,7 @@ fn ensure_dns_record(
     zone: &ExistingDnsZone,
     hostname: &str,
     target: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let rel = relative_dns_name(&zone.domain, hostname);
     let body = json!({
         "Name": rel,
@@ -802,20 +802,73 @@ fn ensure_dns_record(
         "Comment": "carrothole-managed"
     });
     match find_dns_record(zone, &rel) {
-        Some((_, DNS_TYPE_CNAME, val)) if val.eq_ignore_ascii_case(target) => Ok(()),
+        Some((_, DNS_TYPE_CNAME, val)) if val.eq_ignore_ascii_case(target) => Ok(false),
         Some((id, _, _)) => {
             transport.request(
                 "POST",
                 &format!("/dnszone/{}/records/{id}", zone.id),
                 Some(&body),
             )?;
-            Ok(())
+            Ok(true)
         }
         None => {
             transport.request("PUT", &format!("/dnszone/{}/records", zone.id), Some(&body))?;
-            Ok(())
+            Ok(true)
         }
     }
+}
+
+const NEW_DNS_TLS_RETRY_DELAYS: &[Duration] = &[
+    Duration::from_secs(3),
+    Duration::from_secs(5),
+    Duration::from_secs(7),
+];
+const STEADY_TLS_RETRY_DELAYS: &[Duration] = &[Duration::from_secs(3)];
+const POST_GITOPS_TLS_RETRY_DELAYS: &[Duration] = &[Duration::from_secs(3), Duration::from_secs(5)];
+
+fn set_force_ssl(
+    transport: &mut dyn BunnyTransport,
+    pz_id: u64,
+    host: &str,
+    retry_delay: Option<Duration>,
+) -> bool {
+    let path = format!("/pullzone/{pz_id}/setForceSSL");
+    let body = json!({ "Hostname": host, "ForceSSL": true });
+    if transport.request("POST", &path, Some(&body)).is_ok() {
+        return true;
+    }
+    if let Some(delay) = retry_delay {
+        if !delay.is_zero() {
+            thread::sleep(delay);
+        }
+        return transport.request("POST", &path, Some(&body)).is_ok();
+    }
+    false
+}
+
+fn ensure_hostname_tls(
+    transport: &mut dyn BunnyTransport,
+    pz_id: u64,
+    host: &str,
+    retry_delays: &[Duration],
+) -> bool {
+    let force_ssl_retry = retry_delays
+        .first()
+        .copied()
+        .map(|d| d.min(Duration::from_secs(2)));
+    let cert_path = format!("/pullzone/loadFreeCertificate?hostname={host}");
+    for attempt in 0..=retry_delays.len() {
+        if attempt > 0 {
+            let delay = retry_delays[attempt - 1];
+            if !delay.is_zero() {
+                thread::sleep(delay);
+            }
+        }
+        if transport.request("GET", &cert_path, None).is_ok() {
+            return set_force_ssl(transport, pz_id, host, force_ssl_retry);
+        }
+    }
+    false
 }
 
 fn wait_for_pullzones(
@@ -842,6 +895,22 @@ pub fn apply(
     manifest: &HostManifest,
     transport: &mut dyn BunnyTransport,
     expected_plan_hash: Option<&str>,
+) -> Result<DeployOutcome, String> {
+    apply_with_tls_delays(
+        manifest,
+        transport,
+        expected_plan_hash,
+        NEW_DNS_TLS_RETRY_DELAYS,
+        STEADY_TLS_RETRY_DELAYS,
+    )
+}
+
+fn apply_with_tls_delays(
+    manifest: &HostManifest,
+    transport: &mut dyn BunnyTransport,
+    expected_plan_hash: Option<&str>,
+    new_dns_delays: &[Duration],
+    steady_delays: &[Duration],
 ) -> Result<DeployOutcome, String> {
     let current_plan = plan(manifest, transport)?;
     if let Some(expected) = expected_plan_hash
@@ -947,38 +1016,36 @@ pub fn apply(
             app_cdn = cdn.clone();
         }
         for host in &hosts {
-            if !has_hostname(&pz, host) {
+            let hostname_added = !has_hostname(&pz, host);
+            if hostname_added {
                 transport.request(
                     "POST",
                     &format!("/pullzone/{pz_id}/addHostname"),
                     Some(&json!({ "Hostname": host })),
                 )?;
             }
-            if let Some(zone) = &dns_zone {
-                ensure_dns_record(transport, zone, host, &cdn)?;
-            }
+            let dns_changed = match &dns_zone {
+                Some(zone) => ensure_dns_record(transport, zone, host, &cdn)?,
+                None => false,
+            };
+            let delays = if hostname_added || dns_changed {
+                new_dns_delays
+            } else {
+                steady_delays
+            };
             let (has_cert, force_ssl) = hostname_cert_status(&pz, host);
             if !has_cert {
-                match transport.request(
-                    "GET",
-                    &format!("/pullzone/loadFreeCertificate?hostname={host}"),
-                    None,
-                ) {
-                    Ok(_) => {
-                        let _ = transport.request(
-                            "POST",
-                            &format!("/pullzone/{pz_id}/setForceSSL"),
-                            Some(&json!({ "Hostname": host, "ForceSSL": true })),
-                        );
-                    }
-                    Err(_) => pending_tls.push(host.clone()),
+                if !ensure_hostname_tls(transport, pz_id, host, delays) {
+                    pending_tls.push(host.clone());
                 }
             } else if !force_ssl {
-                let _ = transport.request(
-                    "POST",
-                    &format!("/pullzone/{pz_id}/setForceSSL"),
-                    Some(&json!({ "Hostname": host, "ForceSSL": true })),
-                );
+                let retry_delay = delays
+                    .first()
+                    .copied()
+                    .map(|d| d.min(Duration::from_secs(2)));
+                if !set_force_ssl(transport, pz_id, host, retry_delay) {
+                    pending_tls.push(host.clone());
+                }
             }
         }
     }
@@ -1017,6 +1084,59 @@ pub fn apply(
     })
 }
 
+/// Retry free TLS issuance and `ForceSSL` for any hostnames still marked pending
+/// (for example after GitOps setup gave Bunny DNS time to propagate).
+pub fn retry_pending_tls(
+    manifest: &HostManifest,
+    transport: &mut dyn BunnyTransport,
+    outcome: &mut DeployOutcome,
+) {
+    retry_pending_tls_with_delays(manifest, transport, outcome, POST_GITOPS_TLS_RETRY_DELAYS);
+}
+
+fn retry_pending_tls_with_delays(
+    manifest: &HostManifest,
+    transport: &mut dyn BunnyTransport,
+    outcome: &mut DeployOutcome,
+    retry_delays: &[Duration],
+) {
+    if outcome.pending_tls.is_empty() {
+        return;
+    }
+    let mgmt_host = manifest.management_hostname();
+    let force_ssl_retry = retry_delays
+        .first()
+        .copied()
+        .map(|d| d.min(Duration::from_secs(2)));
+    let mut still_pending = Vec::new();
+    for host in outcome.pending_tls.drain(..) {
+        let pz_id = if host.eq_ignore_ascii_case(&mgmt_host) {
+            outcome.management_pullzone_id
+        } else {
+            outcome.application_pullzone_id
+        };
+        let (has_cert, force_ssl) =
+            match transport.request("GET", &format!("/pullzone/{pz_id}"), None) {
+                Ok(pz) => hostname_cert_status(&pz, &host),
+                Err(_) => {
+                    still_pending.push(host);
+                    continue;
+                }
+            };
+        let ok = if has_cert && force_ssl {
+            true
+        } else if has_cert {
+            set_force_ssl(transport, pz_id, &host, force_ssl_retry)
+        } else {
+            ensure_hostname_tls(transport, pz_id, &host, retry_delays)
+        };
+        if !ok {
+            still_pending.push(host);
+        }
+    }
+    outcome.pending_tls = still_pending;
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -1028,6 +1148,8 @@ mod tests {
         pullzones: Vec<Value>,
         zones: Vec<Value>,
         calls: Vec<(String, String)>,
+        fail_tls_attempts: usize,
+        tls_attempts: usize,
     }
 
     impl MockBunny {
@@ -1037,6 +1159,24 @@ mod tests {
                 pullzones: Vec::new(),
                 zones: Vec::new(),
                 calls: Vec::new(),
+                fail_tls_attempts: 0,
+                tls_attempts: 0,
+            }
+        }
+
+        fn set_hostname_flag(&mut self, host: &str, field: &str, value: bool) {
+            for pz in &mut self.pullzones {
+                if let Some(arr) = pz.get_mut("Hostnames").and_then(Value::as_array_mut) {
+                    for entry in arr {
+                        if entry
+                            .get("Value")
+                            .and_then(Value::as_str)
+                            .is_some_and(|v| v.eq_ignore_ascii_case(host))
+                        {
+                            entry[field] = json!(value);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1119,21 +1259,36 @@ mod tests {
                             "Value": h,
                             "IsSystemHostname": false,
                             "IsManagedHostname": false,
-                            "HasCertificate": true,
-                            "ForceSSL": true
+                            "HasCertificate": false,
+                            "ForceSSL": false
                         }));
                     Ok(Value::Null)
                 }
-                ("GET", p) if p.starts_with("/pullzone/loadFreeCertificate") => Ok(Value::Null),
-                ("POST", p) if p.ends_with("/setForceSSL") => Ok(Value::Null),
+                ("GET", p) if p.starts_with("/pullzone/loadFreeCertificate?hostname=") => {
+                    self.tls_attempts += 1;
+                    if self.tls_attempts <= self.fail_tls_attempts {
+                        return Err("DNS not yet propagated".to_owned());
+                    }
+                    let host = p
+                        .strip_prefix("/pullzone/loadFreeCertificate?hostname=")
+                        .unwrap()
+                        .to_owned();
+                    self.set_hostname_flag(&host, "HasCertificate", true);
+                    Ok(Value::Null)
+                }
+                ("POST", p) if p.ends_with("/setForceSSL") => {
+                    let host = body.unwrap()["Hostname"].as_str().unwrap().to_owned();
+                    let force = body.unwrap()["ForceSSL"].as_bool().unwrap();
+                    self.set_hostname_flag(&host, "ForceSSL", force);
+                    Ok(Value::Null)
+                }
                 _ => Err(format!("unexpected mock call: {method} {path}")),
             }
         }
     }
 
-    #[test]
-    fn apply_converges_and_subsequent_plan_is_empty() {
-        let manifest = HostManifest {
+    fn test_manifest() -> HostManifest {
+        HostManifest {
             domain: "example.com".to_owned(),
             region: "SE".to_owned(),
             version: "1.0.0-rc.33".to_owned(),
@@ -1148,15 +1303,82 @@ mod tests {
             image_name: "carrothole-host".to_owned(),
             provisioning: Default::default(),
             gitops: None,
-        };
+        }
+    }
+
+    #[test]
+    fn apply_converges_and_subsequent_plan_is_empty() {
+        let manifest = test_manifest();
         let mut mock = MockBunny::new();
         let first_plan = plan(&manifest, &mut mock).unwrap();
         assert!(!first_plan.actions.is_empty());
 
-        let outcome = apply(&manifest, &mut mock, Some(&first_plan.plan_hash)).unwrap();
+        let outcome = apply_with_tls_delays(
+            &manifest,
+            &mut mock,
+            Some(&first_plan.plan_hash),
+            &[Duration::ZERO, Duration::ZERO],
+            &[Duration::ZERO],
+        )
+        .unwrap();
         assert_eq!(outcome.app_id, "app-123");
         assert_eq!(outcome.management_pullzone_id, 202);
         assert_eq!(outcome.application_pullzone_id, 201);
+        assert!(outcome.pending_tls.is_empty());
+
+        let second_plan = plan(&manifest, &mut mock).unwrap();
+        assert!(
+            second_plan.actions.is_empty(),
+            "expected converged plan: {:?}",
+            second_plan.actions
+        );
+    }
+
+    #[test]
+    fn apply_retries_transient_tls_failure_after_dns_change() {
+        let manifest = test_manifest();
+        let mut mock = MockBunny::new();
+        mock.fail_tls_attempts = 2;
+        let first_plan = plan(&manifest, &mut mock).unwrap();
+
+        let outcome = apply_with_tls_delays(
+            &manifest,
+            &mut mock,
+            Some(&first_plan.plan_hash),
+            &[Duration::ZERO, Duration::ZERO, Duration::ZERO],
+            &[Duration::ZERO],
+        )
+        .unwrap();
+        assert!(outcome.pending_tls.is_empty());
+        assert_eq!(mock.tls_attempts, 4);
+
+        let second_plan = plan(&manifest, &mut mock).unwrap();
+        assert!(
+            second_plan.actions.is_empty(),
+            "expected converged plan: {:?}",
+            second_plan.actions
+        );
+    }
+
+    #[test]
+    fn retry_pending_tls_clears_hosts_once_dns_propagates() {
+        let manifest = test_manifest();
+        let mut mock = MockBunny::new();
+        mock.fail_tls_attempts = 10;
+
+        let mut outcome =
+            apply_with_tls_delays(&manifest, &mut mock, None, &[Duration::ZERO], &[]).unwrap();
+        assert_eq!(
+            outcome.pending_tls,
+            vec![
+                "carrothole.example.com".to_owned(),
+                "api.example.com".to_owned()
+            ]
+        );
+
+        // DNS propagates now.
+        mock.fail_tls_attempts = 0;
+        retry_pending_tls_with_delays(&manifest, &mut mock, &mut outcome, &[Duration::ZERO]);
         assert!(outcome.pending_tls.is_empty());
 
         let second_plan = plan(&manifest, &mut mock).unwrap();

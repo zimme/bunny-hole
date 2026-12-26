@@ -47,6 +47,13 @@ Once approved:
 2. Run `carrothole --initial-setup` with the approved arguments. Do **not** ask to
    install OpenTofu or Terraform, do **not** create an S3 state Storage Zone, and do
    **not** add Bunny API keys to GitHub.
+3. After `--initial-setup` finishes and the deployment repo is pushed, probe
+   `https://carrothole.<domain>/healthz` and
+   `https://carrothole.<domain>/.well-known/carrothole`. If `pending_tls` is non-empty,
+   check `dig +short NS <domain>` before assuming DNS is not delegated; if Bunny's
+   nameservers are already active, retry
+   `carrothole --deploy carrothole.json --bunny-profile <profile>` once to finish TLS
+   issuance and `ForceSSL`.
 
 ## Hidden operator commands
 

@@ -20,9 +20,9 @@ implementation and approves each external action.
 - No `pull_request_target`, unreviewed `workflow_run` artifact, issue-comment command,
   shell interpolation of untrusted event data, or mutable action reference can reach a
   Bunny credential.
-- The API key is treated as full-account access; it exists only in a pre-protected
-  environment or private terminal and is never printed, output, or put in Terraform
-  variables/state intentionally.
+- The Bunny API key is used only by the authorized `--bunny-profile` (or a
+  pre-protected private terminal) and is never printed, logged, committed, or placed in
+  GitHub Actions secrets or `carrothole.json`.
 - Owner private keys, device keys, passkeys, registry credentials, Kubernetes Secrets,
   session tokens, and raw state/plan output never enter agent context.
 - Public routing uses exact hostnames. Wildcards, viewer-selected tunnels, direct
@@ -49,15 +49,14 @@ implementation and approves each external action.
 
 ## Supply-chain review
 
-- Terraform provider, lockfile hashes, CI actions, base image and release
-  image references are pinned to reviewed immutable versions.
-- No `latest`, branch action, floating provider, unreviewed generated plan, or image
-  digest that differs from the tested release is accepted.
-- Terraform validation and static checks run without credentials; plans are not uploaded
-  by default because plans can disclose values and state.
-- Provider schema claims are checked before use. Unsupported WebSocket, cache, custom
-  hostname, TLS, or DNS fields are documented as dashboard/manual work rather than faked
-  in Terraform.
+- CI actions, base images, release versions, and OCI image digests are pinned to
+  reviewed immutable references.
+- No `latest`, branch action, floating reference, unreviewed plan, or image digest that
+  differs from the tested release is accepted.
+- Manifest validation (`carrothole --validate carrothole.json`) and static checks run
+  without credentials; zero Bunny secrets live in GitHub.
+- Any setting not yet reconciled automatically (for example pending DNS delegation or
+  TLS issuance) is recorded as a manual item rather than assumed complete.
 - Endpoint names and generated pull-zone identity are stable. Imports/adoptions and
   resource renames are reviewed for replacement risk.
 

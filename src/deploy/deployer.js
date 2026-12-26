@@ -393,14 +393,31 @@ async function reconcile(fetchImpl, env, manifest) {
       const entry = (pz?.Hostnames ?? []).find((h) => h.Value?.toLowerCase() === host.toLowerCase());
       if (!entry?.HasCertificate) {
         try {
-          await fetchImpl(`${BUNNY_API}/pullzone/loadFreeCertificate?hostname=${encodeURIComponent(host)}`, {
-            headers: { AccessKey: apiKey },
-            signal: AbortSignal.timeout(4000),
-          });
-          actions.push(`requested tls ${host}`);
+          const res = await fetchImpl(
+            `${BUNNY_API}/pullzone/loadFreeCertificate?hostname=${encodeURIComponent(host)}`,
+            {
+              headers: { AccessKey: apiKey },
+              signal: AbortSignal.timeout(25000),
+            },
+          );
+          if (res.ok) {
+            await bunnyApi(fetchImpl, apiKey, "POST", `/pullzone/${pzId}/setForceSSL`, {
+              Hostname: host,
+              ForceSSL: true,
+            });
+            actions.push(`issued tls and enabled ForceSSL for ${host}`);
+          } else {
+            actions.push(`tls pending ${host} (HTTP ${res.status})`);
+          }
         } catch {
           actions.push(`tls pending ${host}`);
         }
+      } else if (!entry?.ForceSSL) {
+        await bunnyApi(fetchImpl, apiKey, "POST", `/pullzone/${pzId}/setForceSSL`, {
+          Hostname: host,
+          ForceSSL: true,
+        });
+        actions.push(`enabled ForceSSL for ${host}`);
       }
     }
   }

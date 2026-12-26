@@ -469,7 +469,7 @@ pub fn run_initial_setup(args: &[&str]) -> bool {
             "--bunny-profile is required unless --scaffold-only is passed".to_owned()
         })?;
         let mut transport = bunny_client::BunnyCliTransport::new(prof)?;
-        let deploy = reconcile::apply(&manifest, &mut transport, None)?;
+        let mut deploy = reconcile::apply(&manifest, &mut transport, None)?;
 
         let gitops_outcome = if !no_gitops {
             let r = repo.or_else(|| manifest.gitops.as_ref().map(|g| g.repo.clone()));
@@ -495,6 +495,10 @@ pub fn run_initial_setup(args: &[&str]) -> bool {
         } else {
             None
         };
+
+        if !deploy.pending_tls.is_empty() {
+            reconcile::retry_pending_tls(&manifest, &mut transport, &mut deploy);
+        }
 
         Ok(json!({
             "ok": true,

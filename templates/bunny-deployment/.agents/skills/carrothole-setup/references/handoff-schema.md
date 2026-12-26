@@ -1,7 +1,7 @@
 # Sanitized handoff schema
 
 Use this record to resume work without transferring credentials. It is a communication
-contract, not Terraform state and not deployment authorization. Values must be public or
+contract, not deployment state or deployment authorization. Values must be public or
 intentionally non-sensitive operational facts.
 
 Replace the release placeholders with the exact verified version and image digest; a
@@ -79,7 +79,7 @@ prove it is adopting, not replacing, those zones.
 
 Reject a handoff containing any API key, backend credential, registry credential, owner
 or device private key, passkey response or credential ID, connector config, Kubernetes
-Secret or token, cookie, session token, raw Terraform state, plan file, secret-bearing
+Secret or token, cookie, session token, raw state or plan file, secret-bearing
 log, or private origin credentials. A handoff never grants authorization to apply,
 import, destroy, approve, or revoke.
 

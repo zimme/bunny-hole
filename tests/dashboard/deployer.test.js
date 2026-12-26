@@ -146,6 +146,57 @@ test('webhook fetches manifest at exact tag and reconciles Bunny without leaking
   assert.equal(appPolicy.body.EnableWebSockets, false);
   assert.equal(mgmtPolicy.body.EnableTLS1, false);
   assert.equal(mgmtPolicy.body.EnableSmartCache, false);
+  const mgmtCert = calls.find((c) => c.url.includes('/pullzone/loadFreeCertificate?hostname=carrothole.example.com'));
+  const mgmtForceSsl = calls.find((c) => c.url === 'https://api.bunny.net/pullzone/10/setForceSSL' && c.method === 'POST');
+  assert.ok(mgmtCert);
+  assert.deepEqual(mgmtForceSsl?.body, { Hostname: 'carrothole.example.com', ForceSSL: true });
+  assert.ok(json.actions.includes('issued tls and enabled ForceSSL for carrothole.example.com'));
+});
+
+test('webhook does not enable ForceSSL when loadFreeCertificate fails', async () => {
+  const calls = [];
+  const manifest = validManifest();
+  const fakeFetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method ?? 'GET' });
+    if (url.startsWith('https://api.github.com/repos/zimme/example-deploy/contents/carrothole.json')) {
+      return new Response(JSON.stringify(manifest), { status: 200 });
+    }
+    if (url === 'https://api.bunny.net/mc/apps/app-1' && (!init.method || init.method === 'GET')) {
+      return new Response(JSON.stringify({ containerTemplates: [{ imageRegistryId: '1156' }] }), { status: 200 });
+    }
+    if (url === 'https://api.bunny.net/pullzone/10' && (!init.method || init.method === 'GET')) {
+      return new Response(JSON.stringify({ Id: 10, Hostnames: [{ Value: 'mgmt.b-cdn.net', IsSystemHostname: true }] }), { status: 200 });
+    }
+    if (url === 'https://api.bunny.net/pullzone/11' && (!init.method || init.method === 'GET')) {
+      return new Response(JSON.stringify({ Id: 11, Hostnames: [{ Value: 'app.b-cdn.net', IsSystemHostname: true }] }), { status: 200 });
+    }
+    if (url === 'https://api.bunny.net/dnszone/20') {
+      return new Response(JSON.stringify({ Id: 20, Records: [] }), { status: 200 });
+    }
+    if (url.startsWith('https://api.bunny.net/pullzone/loadFreeCertificate')) {
+      return new Response('pending', { status: 400 });
+    }
+    return new Response('{}', { status: 200 });
+  };
+
+  const body = JSON.stringify({
+    ref: 'refs/tags/deploy-2026-12-26',
+    repository: { full_name: 'zimme/example-deploy' },
+  });
+  const res = await handleRequest(
+    new Request('https://deployer.b-cdn.net/webhook', {
+      method: 'POST',
+      headers: { 'x-github-event': 'push', 'x-hub-signature-256': sign(body) },
+      body,
+    }),
+    baseEnv(),
+    fakeFetch,
+  );
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.ok, true);
+  assert.ok(json.actions.includes('tls pending carrothole.example.com (HTTP 400)'));
+  assert.ok(!calls.some((c) => c.url.endsWith('/setForceSSL')));
 });
 
 test('validateManifest enforces invariants', () => {
